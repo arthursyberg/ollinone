@@ -79,6 +79,14 @@ type fakePlatform struct {
 	// cut, if set, is called as Start or Rollback begins: the Core
 	// shutting down mid-update.
 	cutStart, cutRollback func()
+	// watch, if set, is called as each of the platform's jobs begins.
+	watch func(job string)
+}
+
+func (f *fakePlatform) begin(job string) {
+	if f.watch != nil {
+		f.watch(job)
+	}
 }
 
 func newFakePlatform() *fakePlatform {
@@ -86,6 +94,7 @@ func newFakePlatform() *fakePlatform {
 }
 
 func (f *fakePlatform) Pull(_ context.Context, images map[string]string) error {
+	f.begin("pull")
 	for _, img := range images {
 		if f.unpullable[img] {
 			return errors.New("manifest unknown")
@@ -98,6 +107,7 @@ func (f *fakePlatform) Pull(_ context.Context, images map[string]string) error {
 func (f *fakePlatform) SaveHubDatabase(context.Context) error { f.saved++; return nil }
 
 func (f *fakePlatform) Start(ctx context.Context, images map[string]string) error {
+	f.begin("start")
 	f.running = images
 	if f.cutStart != nil {
 		f.cutStart()
@@ -110,6 +120,7 @@ func (f *fakePlatform) Start(ctx context.Context, images map[string]string) erro
 }
 
 func (f *fakePlatform) Rollback(ctx context.Context, images map[string]string) error {
+	f.begin("rollback")
 	if f.cutRollback != nil {
 		f.cutRollback()
 		return ctx.Err()
@@ -433,5 +444,52 @@ func TestAReleaseSignedWithAnotherKeyIsRefused(t *testing.T) {
 
 	if err := f.updater().Run(context.Background()); err == nil || len(f.platform.pulled) != 0 {
 		t.Fatalf("a release signed with someone else's key was applied (err %v)", err)
+	}
+}
+
+// The Hub shows Admins these steps while a run lasts.
+func TestTheStatusFileFollowsTheRunUnderWay(t *testing.T) {
+	f := newFixture(t)
+	f.pub.publish(t, "1.0.0", map[string]string{"hub": hubV1})
+	f.run(t)
+	f.platform.broken[hubV2] = true
+	f.pub.publish(t, "1.1.0", map[string]string{"hub": hubV2})
+	var steps []string
+	f.platform.watch = func(job string) {
+		s := f.status(t)
+		if s.Run == nil || !s.Run.StartedAt.Equal(f.now) {
+			t.Fatalf("run during %s = %+v, want one started at %v", job, s.Run, f.now)
+		}
+		steps = append(steps, job+": "+string(s.Run.Step)+" "+s.Run.Release)
+	}
+	started := f.now
+	f.run(t)
+
+	want := "pull: downloading 1.1.0, start: installing 1.1.0, rollback: rolling-back 1.1.0"
+	if got := strings.Join(steps, ", "); got != want {
+		t.Errorf("steps = %s\nwant    %s", got, want)
+	}
+	if s := f.status(t); s.Run != nil || !s.FinishedAt.Equal(started) {
+		t.Errorf("after the run: run %+v, finished %v; want none, %v", s.Run, s.FinishedAt, started)
+	}
+}
+
+func TestARunThatFindsNothingNewOrFailsStillEnds(t *testing.T) {
+	f := newFixture(t)
+	f.pub.publish(t, "1.0.0", map[string]string{"hub": hubV1})
+	f.run(t)
+
+	second := f.now
+	f.run(t)
+	if s := f.status(t); s.Run != nil || !s.FinishedAt.Equal(second) || s.CheckError != "" || len(s.History) != 1 {
+		t.Errorf("status = %+v, want a finished run that changed nothing", s)
+	}
+
+	f.pub.srv.Close()
+	if err := f.updater().Run(context.Background()); err == nil {
+		t.Fatal("Run succeeded without a release server")
+	}
+	if s := f.status(t); s.Run != nil || !s.FinishedAt.Equal(f.now) || s.CheckError == "" {
+		t.Errorf("status = %+v, want a finished run with its error", s)
 	}
 }

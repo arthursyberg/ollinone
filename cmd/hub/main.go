@@ -235,6 +235,7 @@ func run(log *slog.Logger) error {
 		DiskRecoveryKeyFile: cfg.DiskRecoveryKeyFile,
 		SSHKey:              sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow),
 		Updates:             updateStatus,
+		UpdateRequests:      updates.NewRequester(cfg.UpdateRequestDir, updateStatus),
 		Tunnel:              tun,
 		Restart:             func() { restartOnce.Do(func() { close(restart) }) },
 		Ready: func(ctx context.Context) error {
