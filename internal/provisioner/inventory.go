@@ -115,6 +115,24 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 	return out, nil
 }
 
+// Engines returns the database engines each App with kept App Data has a
+// database on, as App Packages name them, by App id.
+func (p *Provisioner) Engines(ctx context.Context) (map[string][]string, error) {
+	rows, err := p.db.Query(ctx, `SELECT app_id, 'postgres' FROM app_databases WHERE NOT pending
+		UNION SELECT app_id, 'redis' FROM app_redis_databases WHERE NOT pending
+		ORDER BY 1, 2`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	var appID, engine string
+	_, err = pgx.ForEachRow(rows, []any{&appID, &engine}, func() error {
+		out[appID] = append(out[appID], engine)
+		return nil
+	})
+	return out, err
+}
+
 // Reopen provisions the App's kept App Data again, as at install, and
 // returns the environment variables its containers receive from it. After
 // a restore has put back older secrets, this sets the App's database

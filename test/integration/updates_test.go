@@ -54,8 +54,14 @@ func newReleaseServer(t *testing.T) *releaseServer {
 }
 
 func (rs *releaseServer) publish(t *testing.T, version, hubImage string) {
-	b, err := json.Marshal(map[string]any{"release": version, "notes": "Fixes for " + version,
-		"images": map[string]string{"hub": hubImage}})
+	t.Helper()
+	rs.publishImages(t, version, map[string]string{"hub": hubImage})
+}
+
+// publishImages publishes a Release of these images, by platform service.
+func (rs *releaseServer) publishImages(t *testing.T, version string, images map[string]string) {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"release": version, "notes": "Fixes for " + version, "images": images})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,6 +363,95 @@ func TestAnAdminAsksTheCoreToUpdateNow(t *testing.T) {
 	}
 	// The Hub has not restarted since the last request.
 	wantError(t, "asking again at once", admin.Post("/api/v1/updates/check", nil), http.StatusTooManyRequests, "too_soon")
+}
+
+// A Release with a newer image of a platform service has Compose replace its
+// container, and the new one is only on the platform's own network.
+func TestAppsReachTheirDatabasesAfterAReleaseReplacesTheServers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	coreDir := filepath.Join(dir, "core")
+	if err := os.MkdirAll(coreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { // the Hub runs as another user
+		t.Fatal(err)
+	}
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source),
+		harness.WithEnv("OLLINONE_CORE_DIR", coreDir), harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
+	installNotes(t, setUpAdminWithSecondFactor(t, hub, "ana").client, notesID)
+	c := hub.Client(t)
+	notes := "https://notes." + harness.Domain
+	if r := c.DoURL(http.MethodPost, notes+"/notes", map[string]string{"text": "from before"}); r.StatusCode >= 300 {
+		t.Fatalf("writing a note: %s %s", r.Status, r.Body)
+	}
+	if r := c.DoURL(http.MethodPut, notes+"/redis?key=k&value=before", nil); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("writing to Redis: %s %s", r.Status, r.Body)
+	}
+
+	reg := startRegistry(t)
+	releases := newReleaseServer(t)
+	core := newCore(t, hub, dir, releases)
+	container := func(service string) string {
+		return strings.TrimSpace(hub.Compose(t, "ps", "--quiet", service))
+	}
+	hubImage := reg.push(t, hub.Image(t), "ollinone/hub:good")
+	for _, release := range []struct {
+		version     string
+		replacesHub bool
+	}{
+		{"1.0.0", true},
+		// The same Hub image: the Hub keeps running, so nothing it does
+		// only at its start helps.
+		{"1.1.0", false},
+	} {
+		services := []string{"postgres", "valkey"}
+		images := map[string]string{"hub": hubImage}
+		before := map[string]string{"hub": container("hub")}
+		for _, service := range services {
+			before[service] = container(service)
+			running := strings.TrimSpace(run(t, "docker", "inspect", "--format", "{{.Config.Image}}", before[service]))
+			images[service] = reg.push(t, rebuilt(t, running, release.version), "ollinone/"+service+":"+release.version)
+		}
+		releases.publishImages(t, release.version, images)
+		core.update(t)
+
+		for _, service := range services {
+			if container(service) == before[service] {
+				t.Fatalf("%s did not replace %s, so this tests nothing", release.version, service)
+			}
+		}
+		if replaced := container("hub") != before["hub"]; replaced != release.replacesHub {
+			t.Fatalf("%s replaced the Hub: %v, want %v", release.version, replaced, release.replacesHub)
+		}
+		var note, redis *harness.Response
+		works := func() bool {
+			note = c.DoURL(http.MethodGet, notes+"/notes", nil)
+			redis = c.DoURL(http.MethodGet, notes+"/redis?key=k", nil)
+			return strings.Contains(string(note.Body), "from before") && strings.Contains(string(redis.Body), "before")
+		}
+		for deadline := time.Now().Add(30 * time.Second); !works(); time.Sleep(500 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("after %s the App does not reach its databases:\nPostgreSQL: %s %s\nRedis: %s %s",
+					release.version, note.Status, note.Body, redis.Status, redis.Body)
+			}
+		}
+	}
+}
+
+// rebuilt builds an image that does what base does but is another image,
+// as a newer build of a database server is.
+func rebuilt(t *testing.T, base, version string) string {
+	t.Helper()
+	tag := "ollinone-rebuilt-it:" + randomSuffix(t)
+	cmd := exec.Command("docker", "build", "--quiet", "--tag", tag, "-")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("FROM %s\nLABEL rebuilt-for=%s\n", base, version))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("rebuilding %s: %v\n%s", base, err, out)
+	}
+	t.Cleanup(func() { exec.Command("docker", "image", "rm", "--force", tag).Run() })
+	return tag
 }
 
 // buildBrokenHub builds a Hub image that exits as soon as it starts.
