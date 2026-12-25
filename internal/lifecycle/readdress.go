@@ -34,21 +34,22 @@ func (e *engine) readdressApp(ctx context.Context, appID string, caddyAliases []
 	if err != nil {
 		return false, fmt.Errorf("lifecycle: docker: %w", err)
 	}
+	// A Release that replaced Caddy left the new one off Apps' networks.
 	var have []string
+	joined := false
 	if in.Container.NetworkSettings != nil {
 		if ep := in.Container.NetworkSettings.Networks[netName]; ep != nil {
-			have = ep.Aliases
+			joined, have = true, ep.Aliases
 		}
 	}
-	if !sameAliases(have, caddyAliases, in.Container.ID) {
-		if _, err := e.cli.NetworkDisconnect(ctx, netName, client.NetworkDisconnectOptions{Container: caddy, Force: true}); err != nil {
-			return false, fmt.Errorf("lifecycle: taking Caddy off the App's network: %w", err)
+	if !joined || !sameAliases(have, caddyAliases, in.Container.ID) {
+		if joined {
+			if _, err := e.cli.NetworkDisconnect(ctx, netName, client.NetworkDisconnectOptions{Container: caddy, Force: true}); err != nil {
+				return false, fmt.Errorf("lifecycle: taking Caddy off the App's network: %w", err)
+			}
 		}
-		if _, err := e.cli.NetworkConnect(ctx, netName, client.NetworkConnectOptions{
-			Container:      caddy,
-			EndpointConfig: &network.EndpointSettings{Aliases: caddyAliases, GwPriority: -1},
-		}); err != nil {
-			return false, fmt.Errorf("lifecycle: joining Caddy to the App's network: %w", err)
+		if err := e.join(ctx, netName, "caddy", caddy, caddyAliases); err != nil {
+			return false, err
 		}
 	}
 

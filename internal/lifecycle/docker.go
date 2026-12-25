@@ -28,11 +28,13 @@ const (
 	labelApp      = platform.LabelApp
 )
 
-// Names Apps reach the database servers by on their own network.
-const (
-	postgresAlias = "postgres"
-	redisAlias    = "redis"
-)
+// databaseServers are the platform's database servers, by the engine an App
+// Package asks for: each one's Compose service, and the name Apps reach it
+// by on their own network.
+var databaseServers = map[string]struct{ service, alias string }{
+	"postgres": {"postgres", "postgres"},
+	"redis":    {"valkey", "redis"},
+}
 
 // appOOMScoreAdj makes App processes the kernel's first choice to kill
 // when the machine runs out of memory (the range is -1000 to 1000).
@@ -172,11 +174,8 @@ func (e *engine) createApp(ctx context.Context, m *apppackage.Manifest, env []st
 	// name the App reaches it by.
 	servers := map[string]string{}
 	for _, d := range m.Needs.Databases {
-		switch d.Engine {
-		case "postgres":
-			servers["postgres"] = postgresAlias
-		case "redis":
-			servers["valkey"] = redisAlias
+		if s, ok := databaseServers[d.Engine]; ok {
+			servers[s.service] = s.alias
 		}
 	}
 	serverIDs := map[string]string{}
@@ -193,23 +192,14 @@ func (e *engine) createApp(ctx context.Context, m *apppackage.Manifest, env []st
 	if err != nil {
 		return fmt.Errorf("lifecycle: creating the App's network: %w", err)
 	}
-	// A negative gateway priority keeps Caddy's and PostgreSQL's default
-	// route on the platform network: were the App's network to take it
-	// over, connections through Caddy's published ports would break.
 	// On the App's network Caddy answers to the Hub's names, so the App's
 	// server reaches the Hub's OIDC endpoints the way browsers do.
-	if _, err := e.cli.NetworkConnect(ctx, nw.ID, client.NetworkConnectOptions{
-		Container:      caddy,
-		EndpointConfig: &network.EndpointSettings{Aliases: caddyAliases, GwPriority: -1},
-	}); err != nil {
-		return fmt.Errorf("lifecycle: joining Caddy to the App's network: %w", err)
+	if err := e.join(ctx, nw.ID, "caddy", caddy, caddyAliases); err != nil {
+		return err
 	}
 	for service, alias := range servers {
-		if _, err := e.cli.NetworkConnect(ctx, nw.ID, client.NetworkConnectOptions{
-			Container:      serverIDs[service],
-			EndpointConfig: &network.EndpointSettings{Aliases: []string{alias}, GwPriority: -1},
-		}); err != nil {
-			return fmt.Errorf("lifecycle: joining %s to the App's network: %w", service, err)
+		if err := e.join(ctx, nw.ID, service, serverIDs[service], []string{alias}); err != nil {
+			return err
 		}
 	}
 

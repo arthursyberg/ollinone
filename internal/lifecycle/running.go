@@ -282,10 +282,21 @@ const unhealthyAfter = 3
 // Watch checks every interval that each installed App an Admin has not
 // stopped is running and passes its health check, raising an AppUnhealthy
 // Alert for one that has failed several checks in a row and clearing it
-// once the App is healthy, stopped or Uninstalled. It runs until ctx ends.
+// once the App is healthy, stopped or Uninstalled. Before each check it
+// puts containers a Release replaced back on Apps' networks. It runs until
+// ctx ends.
 func (l *Lifecycle) Watch(ctx context.Context, interval time.Duration, al *alerts.Alerts) {
 	failures := map[string]int{}
 	alerts.Every(ctx, interval, func() {
+		// An install or update under way joins what it needs itself, and
+		// can take minutes: leave it to the next check.
+		if l.mu.TryLock() {
+			err := l.rejoin(ctx)
+			l.mu.Unlock()
+			if err != nil && ctx.Err() == nil {
+				l.log.Warn("putting the platform's containers back on Apps' networks", "err", err)
+			}
+		}
 		if err := l.checkAll(ctx, al, failures); err != nil && ctx.Err() == nil {
 			l.log.Warn("checking App health", "err", err)
 		}
