@@ -17,6 +17,13 @@ type Status struct {
 	// CheckError why that check or the update after it failed.
 	CheckedAt  time.Time `json:"checkedAt"`
 	CheckError string    `json:"checkError,omitempty"`
+	// Run is the run under way; nil between runs. A run that was killed
+	// leaves it behind until the next one, so readers must not believe one
+	// that is older than a run can last (TimeoutStartSec of
+	// ollinone-update.service).
+	Run *RunStatus `json:"run,omitempty"`
+	// FinishedAt is when the last run ended, whatever came of it.
+	FinishedAt time.Time `json:"finishedAt,omitzero"`
 	// History lists updates, newest first.
 	History []Update `json:"history"`
 	// RolledBack lists versions this Core rolled back and will not try again.
@@ -25,6 +32,27 @@ type Status struct {
 	// interrupted, which the next Run finishes.
 	Pending *Pending `json:"pending,omitempty"`
 }
+
+// RunStatus is how far the run under way has come.
+type RunStatus struct {
+	StartedAt time.Time `json:"startedAt"`
+	Step      Step      `json:"step"`
+	// Release is the version being installed or given up; empty while
+	// checking.
+	Release string `json:"release,omitempty"`
+}
+
+// Step is what a run is doing.
+type Step string
+
+const (
+	StepChecking    Step = "checking"
+	StepDownloading Step = "downloading"
+	// StepInstalling: the containers are being swapped, so the Hub is away
+	// for part of it.
+	StepInstalling  Step = "installing"
+	StepRollingBack Step = "rolling-back"
+)
 
 // Pending is an update not yet settled.
 type Pending struct {

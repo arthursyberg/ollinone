@@ -1,0 +1,12 @@
+# Notices an Admin asking the Hub to update now: the Hub, which may write
+# only here and in the SSH key's directory, leaves a file. Nothing in the
+# file is read: the Core picks the Release and checks its signature, as
+# every night (docs/adr/0015).
+[Unit]
+Description=Watch for the Hub asking for an OllinOne update
+
+[Path]
+PathExists=/var/lib/ollinone/update-request/request
+
+[Install]
+WantedBy=paths.target
