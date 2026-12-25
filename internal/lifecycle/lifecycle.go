@@ -528,6 +528,12 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	for _, id := range uninstalled {
 		errs = append(errs, l.data.Release(ctx, id))
 	}
+	// Before the Apps that follow are started again: they need their
+	// databases. Trouble here must not keep the Hub from starting, and
+	// Watch tries again.
+	if err := l.rejoin(ctx); err != nil {
+		l.log.Error("putting the platform's containers back on Apps' networks", "err", err)
+	}
 	// Routes, and Apps' addresses in case the Hub stopped while the
 	// Tunnel's domain was being set.
 	errs = append(errs, l.readdress(ctx))
