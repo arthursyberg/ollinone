@@ -61,8 +61,8 @@ export function RecoveryKitSheet({ kit, update = false }: { kit: RecoveryKit; up
       </div>
 
       <section className="hidden break-inside-avoid print:block">
-        <p className="font-display text-lg font-black">OllinOne</p>
-        <h1 className="font-display text-3xl font-black">{update ? "Recovery Kit: new key" : "Recovery Kit"}</h1>
+        <p className="font-display text-lg font-extrabold">OllinOne</p>
+        <h1 className="font-display text-3xl font-extrabold">{update ? "Recovery Kit: new key" : "Recovery Kit"}</h1>
         <p className="mt-2 text-sm">
           For the Hub at <strong>{location.host}</strong>, printed {new Date().toLocaleDateString(undefined, { dateStyle: "long" })}.
         </p>

@@ -6,9 +6,11 @@ import { useUser } from "@/session";
 interface AlertsValue {
   /** The Alerts raised, or null until known (and for Users who are not Admins). */
   alerts: Alert[] | null;
+  /** reload asks the Hub again now, such as after a fix. */
+  reload: () => Promise<void>;
 }
 
-const AlertsContext = React.createContext<AlertsValue>({ alerts: null });
+const AlertsContext = React.createContext<AlertsValue>({ alerts: null, reload: async () => {} });
 
 // How often an open page asks the Hub for its Alerts.
 const pollEvery = 60_000;
@@ -22,30 +24,26 @@ export function AlertsProvider({ children }: { children: React.ReactNode }) {
   // Admin screens, Alerts included, open only with a second factor.
   const canSee = user.role === "admin" && user.secondFactor;
   const [alerts, setAlerts] = React.useState<Alert[] | null>(null);
-  React.useEffect(() => {
-    if (!canSee) {
-      setAlerts(null);
-      return;
+  const reload = React.useCallback(async () => {
+    if (!canSee) return setAlerts(null);
+    try {
+      setAlerts((await api.alerts()).alerts);
+    } catch {
+      // Keep what was shown; the next poll tries again.
     }
-    let cancelled = false;
-    const load = () =>
-      api
-        .alerts()
-        .then(({ alerts }) => !cancelled && setAlerts(alerts))
-        .catch(() => {
-          // Keep what was shown; the next poll tries again.
-        });
-    void load();
-    const timer = setInterval(load, pollEvery);
-    const onVisible = () => document.visibilityState === "visible" && void load();
+  }, [canSee]);
+  React.useEffect(() => {
+    void reload();
+    if (!canSee) return;
+    const timer = setInterval(() => void reload(), pollEvery);
+    const onVisible = () => document.visibilityState === "visible" && void reload();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      cancelled = true;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [canSee]);
-  const value = React.useMemo(() => ({ alerts }), [alerts]);
+  }, [canSee, reload]);
+  const value = React.useMemo(() => ({ alerts, reload }), [alerts, reload]);
   return <AlertsContext.Provider value={value}>{children}</AlertsContext.Provider>;
 }
 

@@ -9,7 +9,7 @@ function Select({ className, ...props }: React.ComponentProps<"select">) {
     <div className={cn("relative min-w-0", className)}>
       <select
         data-slot="select"
-        className="h-11 w-full min-w-0 cursor-pointer appearance-none rounded-full border-2 border-input bg-card pr-10 pl-4 text-base text-foreground disabled:opacity-60"
+        className="h-11 w-full min-w-0 cursor-pointer appearance-none rounded-full border-2 border-input bg-card pr-10 [&>option]:bg-popover pl-4 text-base text-foreground disabled:opacity-60"
         {...props}
       />
       <ChevronDown

@@ -4,9 +4,9 @@ import { Link } from "react-router";
 /** PromptCard leads somewhere an Admin should go, saying why. */
 export function PromptCard({ to, icon: Icon, title, detail }: { to: string; icon: LucideIcon; title: string; detail: string }) {
   return (
-    <Link to={to} className="flex items-center gap-3.5 rounded-3xl bg-secondary p-4 hover:bg-secondary/80">
-      <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-card">
-        <Icon className="size-[22px] text-primary" aria-hidden="true" />
+    <Link to={to} className="flex items-center gap-3.5 rounded-3xl bg-card p-4 hover:bg-popover">
+      <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary">
+        <Icon className="size-[22px] text-primary-foreground" aria-hidden="true" />
       </span>
       <span className="min-w-0 flex-1">
         <span className="block font-bold">{title}</span>

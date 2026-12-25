@@ -1,6 +1,6 @@
 import { Check, LockKeyhole, Users } from "lucide-react";
 import * as React from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 
 import { api, type AppRestriction, type InstalledApp } from "@/api";
 import { AppIcon } from "@/components/app-icon";
@@ -24,6 +24,8 @@ type Data =
  * does not see the App and is refused when signing in to it.
  */
 export function RestrictionsPage() {
+  // An App's own page leads here, to that App.
+  const [params] = useSearchParams();
   const [data, setData] = React.useState<Data>({ state: "loading" });
   const load = React.useCallback(() => {
     setData({ state: "loading" });
@@ -61,7 +63,7 @@ export function RestrictionsPage() {
       {data.state === "loaded" && data.apps.length > 0 && (
         <ul className="flex flex-col gap-3">
           {data.apps.map((a) => (
-            <RestrictionCard key={a.id} app={a} usernames={data.usernames} />
+            <RestrictionCard key={a.id} app={a} usernames={data.usernames} open={params.get("app") === a.id} />
           ))}
         </ul>
       )}
@@ -71,9 +73,13 @@ export function RestrictionsPage() {
 
 type Current = { state: "loading" } | { state: "failed"; message: string } | { state: "loaded"; r: AppRestriction };
 
-function RestrictionCard({ app, usernames }: { app: InstalledApp; usernames: string[] }) {
+function RestrictionCard({ app, usernames, open }: { app: InstalledApp; usernames: string[]; open: boolean }) {
   const [current, setCurrent] = React.useState<Current>({ state: "loading" });
-  const [editing, setEditing] = React.useState(false);
+  const [editing, setEditing] = React.useState(open);
+  const item = React.useRef<HTMLLIElement>(null);
+  React.useEffect(() => {
+    if (open) item.current?.scrollIntoView({ block: "center" });
+  }, [open]);
   const [saved, setSaved] = React.useState(false);
   const focus = useFormFocus(editing);
 
@@ -85,10 +91,10 @@ function RestrictionCard({ app, usernames }: { app: InstalledApp; usernames: str
   }, [app.id]);
 
   return (
-    <li>
+    <li ref={item}>
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <AppIcon id={app.id} name={app.name} src={app.icon} className="size-12 rounded-2xl shadow-none" />
+          <AppIcon name={app.name} src={app.icon} className="size-12" />
           <span className="min-w-0 flex-1">
             <span className="block font-bold break-words">{app.name}</span>
             <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -132,7 +138,7 @@ function RestrictionCard({ app, usernames }: { app: InstalledApp; usernames: str
           )}
         </div>
         {current.state === "loaded" && editing && (
-          <div ref={focus.form} className="mt-4 border-t-2 border-border pt-4">
+          <div ref={focus.form} className="mt-4 border-t border-border pt-4">
             <RestrictionForm
               appName={app.name}
               saved={current.r}

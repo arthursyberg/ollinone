@@ -59,7 +59,7 @@ function SshBody({
         <SectionHeading id="repair-key" title="Repair Key" />
         <Card className="flex flex-col gap-4 p-4">
           <div className="flex items-start gap-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary">
               <KeyRound className="size-5 text-primary" aria-hidden="true" />
             </span>
             {current ? (

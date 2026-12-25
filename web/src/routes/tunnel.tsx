@@ -91,7 +91,7 @@ function TunnelStatus({ tunnel }: { tunnel: Tunnel }) {
   return (
     <Card className="flex flex-col gap-4 p-4">
       <div className="flex items-center gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary">
           <Globe className="size-5 text-primary" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -107,7 +107,7 @@ function TunnelStatus({ tunnel }: { tunnel: Tunnel }) {
           </p>
         </div>
       </div>
-      <dl className="grid gap-3 border-t-2 border-border pt-4 text-[15px]">
+      <dl className="grid gap-3 border-t border-border pt-4 text-[15px]">
         <Fact name="Domain" value={tunnel.domain ?? ""} />
         <Fact name="Tunnel id" value={tunnel.tunnelId ?? ""} mono copy />
         <Fact name="Its routes lead to" value={tunnel.origin} mono copy />

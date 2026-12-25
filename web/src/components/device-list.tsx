@@ -2,9 +2,10 @@ import { Smartphone } from "lucide-react";
 import * as React from "react";
 
 import type { Device } from "@/api";
+import { Ago } from "@/components/ago";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { when, whenDay } from "@/lib/format";
+import { whenDay } from "@/lib/format";
 
 /** DeviceList lists phones connected by Pairing, each with a way to disconnect it. */
 export function DeviceList({
@@ -20,10 +21,10 @@ export function DeviceList({
   if (devices.length === 0) return <p className="text-muted-foreground">{empty}</p>;
   return (
     <Card className="overflow-hidden">
-      <ul className="divide-y-2 divide-border">
+      <ul className="divide-y divide-border">
         {devices.map((d) => (
           <li key={d.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary">
               <Smartphone className="size-5 text-primary" aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1">
@@ -32,7 +33,7 @@ export function DeviceList({
               </span>
               <span className="block text-sm text-muted-foreground">
                 Connected {whenDay(d.connectedAt)} · last used{" "}
-                {when(d.lastSeenAt)}
+                <Ago iso={d.lastSeenAt} />
               </span>
             </span>
             <Button

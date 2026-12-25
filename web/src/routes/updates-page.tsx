@@ -2,6 +2,7 @@ import { ArrowRight, CircleCheck, PackageCheck } from "lucide-react";
 import * as React from "react";
 
 import { api, ApiError, type AppUpdate, type Update } from "@/api";
+import { Ago } from "@/components/ago";
 import { LoadedView } from "@/components/loaded-view";
 import { PageHeader, SectionHeading } from "@/components/page-header";
 import { StatusDot } from "@/components/status-dot";
@@ -50,12 +51,12 @@ export function UpdatesPage() {
         {(u) => (
           <Card className="flex flex-col gap-3 p-5">
             <div className="flex items-center gap-3">
-              <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+              <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary">
                 <PackageCheck className="size-6 text-primary" aria-hidden="true" />
               </span>
               <div className="min-w-0">
                 <p className="text-sm text-muted-foreground">This Hub runs</p>
-                <p className="font-display text-xl font-black">
+                <p className="font-display text-xl font-extrabold">
                   {releaseName(u.release)}
                 </p>
               </div>
@@ -71,7 +72,7 @@ export function UpdatesPage() {
               </Alert>
             ) : (
               <p className="text-sm text-muted-foreground">
-                {u.checkedAt ? `Last checked ${when(u.checkedAt)}.` : "The Core has not checked for updates yet."}
+                {u.checkedAt ? <>Last checked <Ago iso={u.checkedAt} />.</> : "The Core has not checked for updates yet."}
               </p>
             )}
           </Card>
@@ -159,7 +160,7 @@ function ReleaseHistory({ history }: { history: Update[] }) {
         <p className="text-muted-foreground">No updates yet.</p>
       ) : (
         <Card className="overflow-hidden">
-          <ul className="divide-y-2 divide-border">
+          <ul className="divide-y divide-border">
             {history.map((e) => (
               <HistoryItem key={`${e.startedAt}/${e.to}`} entry={e} />
             ))}

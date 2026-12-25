@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { ago, whenDay } from "./format.ts";
+
+const now = Date.parse("2026-12-24T12:00:00Z");
+
+test("ago counts in the largest whole unit", () => {
+  assert.equal(ago("2026-12-24T11:59:30Z", now), "just now");
+  assert.equal(ago("2026-12-24T12:00:30Z", now), "just now");
+  assert.equal(ago("2026-12-24T11:59:00Z", now), "1 minute ago");
+  assert.equal(ago("2026-12-24T03:00:00Z", now), "9 hours ago");
+  assert.equal(ago("2026-12-22T11:00:00Z", now), "2 days ago");
+});
+
+test("ago is the day itself from a week on", () => {
+  assert.equal(ago("2026-12-10T12:00:00Z", now), whenDay("2026-12-10T12:00:00Z"));
+});
