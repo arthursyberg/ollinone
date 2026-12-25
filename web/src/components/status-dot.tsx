@@ -15,8 +15,8 @@ export function StatusDot({ tone }: { tone: Tone }) {
       aria-hidden="true"
       className={cn(
         "mt-1.5 size-2.5 shrink-0 rounded-full",
-        tone === "ok" && "bg-shape-c ring-2 ring-shape-c/40",
-        tone === "failed" && "bg-destructive",
+        tone === "ok" && "bg-primary",
+        tone === "failed" && "bg-attention ring-4 ring-attention/30",
         tone === "none" && "border-2 border-muted-foreground",
       )}
     />

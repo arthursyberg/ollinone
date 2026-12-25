@@ -29,3 +29,14 @@ export function needsList(n: AppNeeds): string[] {
     ...n.secrets.map((s) => `Generated secret “${s}”`),
   ];
 }
+
+/** ago is how long before now a moment was, such as "9 hours ago"; from a week on, its day. */
+export function ago(iso: string, now: number): string {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (minutes < 1) return "just now";
+  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (minutes < 60) return count(minutes, "minute");
+  if (minutes < 24 * 60) return count(Math.floor(minutes / 60), "hour");
+  if (minutes < 7 * 24 * 60) return count(Math.floor(minutes / (24 * 60)), "day");
+  return whenDay(iso);
+}

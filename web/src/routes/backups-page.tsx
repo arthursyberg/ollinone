@@ -2,6 +2,7 @@ import { Cloud, HardDrive, type LucideIcon, Network, Plus, Usb } from "lucide-re
 import * as React from "react";
 
 import { api, type Backup, type Backups, type Destination, type DestinationKind } from "@/api";
+import { Ago } from "@/components/ago";
 import { BucketFields, ExternalFields, externalKinds } from "@/components/destination-fields";
 import { ConfirmButton } from "@/components/dialog";
 import { LoadedView } from "@/components/loaded-view";
@@ -151,7 +152,7 @@ function BackupsBody({
         <SectionHeading
           id="destinations"
           title="Where backups go"
-          lede="Keep copies off this machine too: on a drive or a share on your network, and in a bucket you own with an S3-compatible provider such as Backblaze B2. Every week the Hub restores a sampled App from each place, to prove its backups can be read back."
+          lede="Keep a copy off this machine too, in case it dies. Every week the Hub restores a sampled App from each place, to prove the backups work."
         />
         <ul className="flex flex-col gap-3">
           {data.destinations.map((d) => (
@@ -187,7 +188,7 @@ function BackupsBody({
           <p className="text-muted-foreground">No backups yet.</p>
         ) : (
           <Card className="overflow-hidden">
-            <ul className="divide-y-2 divide-border">
+            <ul className="divide-y divide-border">
               {data.backups.backups.map((b) => (
                 <BackupItem key={b.id} backup={b} names={data.names} feedback={feedback} done={done} />
               ))}
@@ -249,7 +250,7 @@ function DestinationItem({
     <li>
       <Card className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-3">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary">
             <Icon className="size-5 text-primary" aria-hidden="true" />
           </span>
           <p className="min-w-0 flex-1 font-semibold break-words">{capitalize(d.description)}</p>
@@ -257,12 +258,12 @@ function DestinationItem({
         <dl className="grid gap-2 sm:grid-cols-2">
           <Glance label="Last backup" tone={toneOf(backup.state)}>
             {backup.state === "never" && "None yet"}
-            {backup.state === "ok" && when(backup.at)}
+            {backup.state === "ok" && <Ago iso={backup.at} />}
             {backup.state === "failed" && (
               <>
-                Failed {when(backup.at)}: {backup.error}
+                Failed <Ago iso={backup.at} />: {backup.error}
                 <span className="block text-muted-foreground">
-                  {backup.lastSuccessAt ? `Last good: ${when(backup.lastSuccessAt)}` : "No good backup here yet"}
+                  {backup.lastSuccessAt ? <>Last good: <Ago iso={backup.lastSuccessAt} /></> : "No good backup here yet"}
                 </span>
               </>
             )}
@@ -271,20 +272,20 @@ function DestinationItem({
             {test.state === "never" && "Not tested yet"}
             {test.state === "ok" && (
               <>
-                {when(test.at)}
+                <Ago iso={test.at} />
                 <span className="block text-muted-foreground">{capitalize(sampleName(test.app))} came back intact</span>
               </>
             )}
             {test.state === "failed" && (
               <>
-                Failed {when(test.at)}: {test.error}
+                Failed <Ago iso={test.at} />: {test.error}
               </>
             )}
           </Glance>
         </dl>
         {d.name !== "hub-disk" &&
           (editing ? (
-            <div ref={focus.form} className="border-t-2 border-border pt-4">
+            <div ref={focus.form} className="border-t border-border pt-4">
               {d.name === "external" ? (
                 <ExternalForm filesystems={filesystems} current={d} onCancel={() => setEditing(false)} done={saved} />
               ) : (
@@ -328,7 +329,7 @@ function Glance({
   children: React.ReactNode;
 }) {
   return (
-    <div className="rounded-2xl bg-secondary/60 px-3.5 py-2.5 text-[15px] leading-snug">
+    <div className="rounded-2xl bg-secondary px-3.5 py-2.5 text-[15px] leading-snug">
       <dt className="flex items-start gap-2.5 text-sm font-semibold text-muted-foreground">
         <StatusDot tone={tone} />
         {label}
@@ -369,7 +370,7 @@ function AddDestination({
           ref={focus.opener}
           type="button"
           onClick={() => setOpen(true)}
-          className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-2xl border-2 border-dashed border-border px-4 py-3 text-left font-semibold hover:bg-secondary"
+          className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-2xl border-2 border-dashed border-input px-4 py-3 text-left font-semibold hover:bg-secondary"
         >
           <Plus className="size-5 text-primary" aria-hidden="true" />
           {label}

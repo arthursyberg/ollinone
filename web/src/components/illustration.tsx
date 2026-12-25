@@ -1,20 +1,29 @@
 import type { LucideIcon } from "lucide-react";
 
+import { Ring } from "@/components/ring";
+import type { Tone } from "@/lib/attention";
 import { cn } from "@/lib/utils";
 
 /**
- * Illustration is the direction's simple picture: soft circles behind a
- * rounded card holding a line icon.
+ * Illustration is a full-screen step's picture: the ring around an icon. In
+ * a flow of several steps the ring closes as they go by.
  */
-export function Illustration({ icon: Icon, className }: { icon: LucideIcon; className?: string }) {
+export function Illustration({
+  icon: Icon,
+  progress,
+  className,
+}: {
+  icon: LucideIcon;
+  progress?: { step: number; of: number };
+  className?: string;
+}) {
+  const tones: Tone[] = progress
+    ? Array.from({ length: progress.of }, (_, i) => (i < progress.step ? "ok" : "off"))
+    : ["ok", "ok", "ok"];
   return (
-    <div className={cn("relative mx-auto h-[150px] w-[200px] shrink-0", className)} aria-hidden="true">
-      <span className="absolute top-[18px] left-[10px] size-[120px] rounded-full bg-shape-a" />
-      <span className="absolute top-0 left-[100px] size-[96px] rounded-full bg-shape-b" />
-      <span className="absolute top-[74px] left-[130px] size-[70px] rounded-full bg-shape-c" />
-      <span className="absolute top-[37px] left-[61px] flex size-[76px] items-center justify-center rounded-3xl bg-card shadow-soft">
-        <Icon className="size-[38px] text-primary" strokeWidth={2} />
-      </span>
+    <div className={cn("relative mx-auto size-[132px] shrink-0", className)} aria-hidden="true">
+      <Ring tones={tones} width={7} />
+      <Icon className="absolute inset-0 m-auto size-12" strokeWidth={2.2} />
     </div>
   );
 }

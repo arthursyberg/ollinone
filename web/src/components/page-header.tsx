@@ -35,7 +35,7 @@ export function PageHeader({
           <h1
             ref={heading}
             tabIndex={-1}
-            className="font-display text-[26px] leading-8 font-black tracking-tight outline-none [overflow-wrap:anywhere]"
+            className="font-display text-3xl leading-[1.1] font-extrabold tracking-tight outline-none [overflow-wrap:anywhere]"
           >
             {title}
           </h1>
@@ -65,7 +65,7 @@ export function BackLink({ to, label }: { to: string; label: string }) {
 export function SectionHeading({ id, title, lede }: { id?: string; title: React.ReactNode; lede?: React.ReactNode }) {
   return (
     <div>
-      <h2 id={id} className="font-display text-xl font-extrabold">
+      <h2 id={id} className="font-display text-xl font-bold tracking-tight">
         {title}
       </h2>
       {lede && <p className="mt-1 max-w-prose text-[15px] leading-relaxed text-muted-foreground">{lede}</p>}
