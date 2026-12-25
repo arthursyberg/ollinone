@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useHubApps } from "@/hub-apps";
 import { whenDay } from "@/lib/format";
 import { useAction } from "@/lib/use-action";
 import { errorText, useSession, useUser } from "@/session";
@@ -267,6 +268,9 @@ function Sessions() {
 }
 
 function Phones() {
+  const { mine, reload } = useHubApps();
+  React.useEffect(() => void reload(), [reload]);
+  const apps = mine.state === "loaded" ? mine.data.filter((a) => a.pairing) : [];
   const [devices, setDevices] = React.useState<Loaded<Device>>({ state: "loading" });
   const load = React.useCallback(() => {
     api
@@ -285,15 +289,7 @@ function Phones() {
       <SectionHeading
         id="phones"
         title="Connected phones"
-        lede={
-          <>
-            Disconnecting a phone signs its app out at once. Connect one from an App on your{" "}
-            <Link to="/" className="rounded-sm font-semibold text-link underline underline-offset-4">
-              home screen
-            </Link>
-            .
-          </>
-        }
+        lede="Disconnecting a phone signs its app out at once."
       />
       {disconnect.error && <Alert variant="destructive">{disconnect.error}</Alert>}
       <LoadedList list={devices} retry={load}>
@@ -301,6 +297,15 @@ function Phones() {
           <DeviceList devices={items} onDisconnect={disconnect.run} />
         )}
       </LoadedList>
+      {apps.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {apps.map((a) => (
+            <Button key={a.id} asChild variant="secondary" size="sm">
+              <Link to={`/pairing/${encodeURIComponent(a.id)}`}>Connect a phone to {a.name}</Link>
+            </Button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
