@@ -14,6 +14,7 @@ import {
 import * as React from "react";
 
 import { api, type Device, type Invite, type Link, type UserDeletion, type UserInfo } from "@/api";
+import { Ago } from "@/components/ago";
 import { DeviceList } from "@/components/device-list";
 import { ConfirmDialog } from "@/components/dialog";
 import { LoadFailed } from "@/components/load-failed";
@@ -165,7 +166,7 @@ export function UsersPage() {
           People
         </h2>
         <Card className="overflow-hidden">
-          <ul className="divide-y-2 divide-border">
+          <ul className="divide-y divide-border">
             {data.users.map((u) => (
               <UserRow
                 key={u.username}
@@ -192,7 +193,7 @@ export function UsersPage() {
           <p className="text-muted-foreground">No open invites.</p>
         ) : (
           <Card className="overflow-hidden">
-            <ul className="divide-y-2 divide-border">
+            <ul className="divide-y divide-border">
               {data.invites.map((i) => (
                 <li key={i.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                   <span className="min-w-0 flex-1">
@@ -277,8 +278,8 @@ function PendingDeletion({ deletion: d, busy, onUndo }: { deletion: UserDeletion
   const who = deletedName(d);
   return (
     <li>
-      <Card className="flex flex-wrap items-center gap-3 border-primary/40 p-4">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+      <Card className="flex flex-wrap items-center gap-3 border-primary p-4">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary">
           <Clock className="size-5 text-primary" aria-hidden="true" />
         </span>
         <span className="min-w-0 flex-1">
@@ -373,7 +374,7 @@ function UserRow({
     <li className="px-4 py-3">
       <div className="flex items-center gap-3">
         <span
-          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-shape-b font-display text-lg font-black uppercase"
+          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary font-display text-lg font-bold text-primary-foreground uppercase"
           aria-hidden="true"
         >
           {u.username.slice(0, 1)}
@@ -393,7 +394,7 @@ function UserRow({
             )}
           </span>
           <span className="block text-sm text-muted-foreground">
-            {u.lastSignInAt ? `Last signed in ${when(u.lastSignInAt)}` : "Never signed in"}
+            {u.lastSignInAt ? <>Last signed in <Ago iso={u.lastSignInAt} /></> : "Never signed in"}
           </span>
         </span>
         <DropdownMenu>
@@ -460,7 +461,7 @@ function UserRow({
         </DropdownMenu>
       </div>
       {phones && (
-        <div className="mt-3 flex flex-col gap-2 rounded-2xl bg-secondary/60 p-3">
+        <div className="mt-3 flex flex-col gap-2 rounded-2xl bg-secondary p-3">
           <div className="flex items-center justify-between gap-2">
             <p className="text-sm font-semibold">Phones {u.username} has connected</p>
             <Button variant="ghost" size="sm" onClick={() => setPhones(null)}>

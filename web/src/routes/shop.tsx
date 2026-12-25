@@ -88,7 +88,7 @@ export function ShopPage() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Shop"
-        lede="Apps from the Official Source are reviewed by OllinOne. Apps from the Community Source pass automated checks but nobody at OllinOne has reviewed them. The Shop refreshes both Sources on its own."
+        lede="Official Apps are reviewed by OllinOne. Community Apps only pass automated checks."
         actions={
           <Button variant="secondary" size="sm" onClick={() => void refresh.run()} disabled={refresh.pending}>
             <RotateCw className={cn("size-4", refresh.pending && "animate-spin")} aria-hidden="true" />
@@ -133,7 +133,7 @@ export function ShopPage() {
       {listing.state === "loaded" && listing.apps.length === 0 && (
         <Card className="flex flex-col items-center gap-2 p-8 text-center">
           <PackageOpen className="size-9 text-primary" aria-hidden="true" />
-          <p className="font-display text-lg font-black">{filtered ? "No App matches" : "The Shop is empty for now"}</p>
+          <p className="font-display text-lg font-extrabold">{filtered ? "No App matches" : "The Shop is empty for now"}</p>
           <p className="text-muted-foreground">
             {filtered ? "Try another search or filter." : "No Source lists any Apps yet. Try Refresh in a while."}
           </p>
@@ -192,12 +192,12 @@ function ShopCard({ app, search }: { app: ShopApp; search: string }) {
     <Link
       to={encodeURIComponent(app.id)}
       state={{ shop: search }}
-      className="flex h-full flex-col gap-3 rounded-2xl border-2 border-border bg-card p-4 transition-colors hover:border-primary/50"
+      className="flex h-full flex-col gap-3 rounded-3xl bg-card p-4 transition-colors hover:border-primary/50"
     >
       <div className="flex items-start gap-3">
-        <AppIcon id={app.id} name={app.name} src={app.icon} className="size-14 rounded-2xl [&_span]:text-2xl" />
+        <AppIcon name={app.name} src={app.icon} className="size-14" />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-lg leading-tight font-black">{app.name}</p>
+          <p className="truncate font-display text-lg leading-tight font-extrabold">{app.name}</p>
           <p className="truncate text-sm text-muted-foreground">{app.author}</p>
           <SourceBadge unreviewed={app.unreviewed} className="mt-1.5" />
         </div>
@@ -276,7 +276,7 @@ function OneShopApp({ id }: { id: string }) {
       <PageHeader
         back={back}
         title={app.name}
-        icon={<AppIcon id={app.id} name={app.name} src={app.icon} />}
+        icon={<AppIcon name={app.name} src={app.icon} />}
         details={
           <>
             <p className="text-muted-foreground">
@@ -291,7 +291,7 @@ function OneShopApp({ id }: { id: string }) {
       />
 
       {app.unreviewed && (
-        <div role="note" className="rounded-2xl border-2 border-shape-a bg-card px-4 py-3 leading-snug">
+        <div role="note" className="rounded-2xl border-2 border-caution bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Not reviewed by OllinOne</p>
           <p className="text-muted-foreground">
             This App comes from the Community Source. It passed OllinOne's automated checks, but nobody at OllinOne has
@@ -314,7 +314,7 @@ function OneShopApp({ id }: { id: string }) {
                     src={src}
                     alt={`Screenshot ${i + 1} of ${app.name}`}
                     loading="lazy"
-                    className="h-64 w-auto max-w-[85vw] rounded-2xl border-2 border-border bg-card object-contain sm:h-80"
+                    className="h-64 w-auto max-w-[85vw] rounded-3xl bg-card object-contain sm:h-80"
                   />
                 </a>
               </li>
@@ -325,7 +325,7 @@ function OneShopApp({ id }: { id: string }) {
 
       <section aria-labelledby="details" className="flex flex-col gap-2">
         <SectionHeading id="details" title="Details" />
-        <dl className="divide-y-2 divide-border rounded-2xl border-2 border-border bg-card">
+        <dl className="divide-y divide-border rounded-3xl bg-card">
           <Detail label="Version">{app.version}</Detail>
           <Detail label="App Author">{app.author}</Detail>
           <Detail label="License">{app.license}</Detail>
@@ -399,7 +399,7 @@ function InstallCard({ app, onInstalled }: { app: ShopApp; onInstalled: () => vo
   if (installed) {
     return (
       <Card className="flex flex-col gap-3 p-5">
-        <p className="flex items-center gap-2 font-display text-lg font-black">
+        <p className="flex items-center gap-2 font-display text-lg font-extrabold">
           <CheckCircle2 className="size-6 text-primary" aria-hidden="true" />
           {installed.app.name} is installed
         </p>

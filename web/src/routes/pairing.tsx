@@ -108,7 +108,7 @@ function ConnectPhone({ app, pairing }: { app: InstalledApp; pairing: Pairing })
           <h1
             ref={heading}
             tabIndex={-1}
-            className="mt-1 font-display text-[30px] leading-9 font-black tracking-tight break-words outline-none"
+            className="mt-1 font-display text-[30px] leading-9 font-extrabold tracking-tight break-words outline-none"
           >
             {title}
           </h1>
@@ -181,7 +181,7 @@ function Connected({ phone, appName }: { phone: Device; appName: string }) {
     <div ref={shown} className="flex scroll-my-4 flex-col items-center gap-3 rounded-3xl bg-secondary p-6 text-center">
       <CheckCircle2 className="size-12 text-primary" aria-hidden="true" />
       <div ref={said} className="flex w-full flex-col gap-3">
-        <p className="font-display text-xl font-black break-words">Connected {phone.name}</p>{" "}
+        <p className="font-display text-xl font-extrabold break-words">Connected {phone.name}</p>{" "}
         <p className="text-muted-foreground">It is signed in to {appName}. You can close this page.</p>
       </div>
       <Button asChild size="lg" className="w-full">

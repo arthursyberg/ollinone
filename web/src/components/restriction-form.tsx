@@ -59,7 +59,7 @@ export function RestrictionForm({
         </Choice>
       </fieldset>
       {restricted && (
-        <fieldset className="flex flex-col gap-1 rounded-2xl bg-secondary/60 p-3" disabled={save.pending}>
+        <fieldset className="flex flex-col gap-1 rounded-2xl bg-secondary p-3" disabled={save.pending}>
           <legend className="sr-only">Users who can open {appName}</legend>
           {usernames.map((u) => (
             <label key={u} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-2 hover:bg-secondary">
@@ -108,7 +108,7 @@ function Choice({
     <label
       className={cn(
         "flex min-h-12 cursor-pointer items-center gap-3 rounded-2xl border-2 px-4",
-        checked ? "border-primary bg-secondary/60" : "border-border",
+        checked ? "border-primary bg-secondary" : "border-border",
       )}
     >
       <input type="radio" name={name} checked={checked} onChange={onChange} className="size-5 shrink-0 accent-primary" />

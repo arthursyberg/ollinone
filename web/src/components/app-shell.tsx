@@ -1,8 +1,10 @@
-import { Bell, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { Bell, LogOut, Search, ShieldCheck } from "lucide-react";
 import * as React from "react";
-import { Link, Outlet, useNavigate } from "react-router";
+import { Link, Outlet, useLocation, useNavigate } from "react-router";
 
 import { AlertsProvider, useAlerts } from "@/alerts";
+import { Loading } from "@/components/flow-screen";
+import { PaletteProvider, usePalette } from "@/components/palette";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -12,31 +14,42 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Loading } from "@/components/flow-screen";
 import { Wordmark } from "@/components/wordmark";
+import { HubAppsProvider } from "@/hub-apps";
+import { areaOf, areas } from "@/lib/sections";
+import { cn } from "@/lib/utils";
 import { useSession, useUser } from "@/session";
 
 /**
- * AppShell frames every screen of a signed-in User: the wordmark home, and
- * for Admins the way to settings and the Alerts indicator.
+ * AppShell frames every screen of a signed-in User: the wordmark home, the
+ * palette, and for Admins the Hub's four areas, at the top or, on a phone,
+ * along the bottom, and the Alerts indicator.
  */
 export function AppShell() {
+  const admin = useUser().role === "admin";
   return (
     <AlertsProvider>
-      <div className="flex min-h-dvh flex-col">
-        <a
-          href="#main"
-          className="sr-only z-50 rounded-full bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
-        >
-          Skip to content
-        </a>
-        <TopBar />
-        <main id="main" tabIndex={-1} className="flex-1 outline-none">
-          <React.Suspense fallback={<Loading />}>
-            <Outlet />
-          </React.Suspense>
-        </main>
-      </div>
+      <HubAppsProvider>
+        <PaletteProvider>
+          <div className="flex min-h-dvh flex-col">
+            <a
+              href="#main"
+              className="sr-only z-50 rounded-full bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+            >
+              Skip to content
+            </a>
+            <TopBar />
+            <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 md:pb-0")}>
+              <React.Suspense fallback={<Loading />}>
+                <Outlet />
+              </React.Suspense>
+            </main>
+            {admin && (
+              <AreaNav className="fixed inset-x-0 bottom-0 z-40 bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:hidden" stacked />
+            )}
+          </div>
+        </PaletteProvider>
+      </HubAppsProvider>
     </AlertsProvider>
   );
 }
@@ -45,16 +58,11 @@ function TopBar() {
   const user = useUser();
   const admin = user.role === "admin";
   return (
-    <header className="sticky top-0 z-40 border-b-2 border-border bg-background/90 backdrop-blur">
-      <div className="mx-auto flex h-16 max-w-6xl items-center gap-2 px-4">
-        <Wordmark className="mr-auto" />
-        {admin && (
-          <Button asChild variant="secondary" size="icon" aria-label="Hub settings">
-            <Link to="/settings">
-              <Settings aria-hidden="true" />
-            </Link>
-          </Button>
-        )}
+    <header className="sticky top-0 z-40 bg-background">
+      <div className="mx-auto flex h-18 max-w-6xl items-center gap-2 px-5">
+        <Wordmark />
+        {admin && <AreaNav className="ml-3 hidden md:block" />}
+        <PaletteButton />
         {admin && <AlertsIndicator />}
         <UserMenu />
       </div>
@@ -62,23 +70,69 @@ function TopBar() {
   );
 }
 
-/** AlertsIndicator is the bell every screen shows an Admin, marked when something needs a look. */
+/** AreaNav leads to the Hub's four areas; stacked puts each one's icon over its name. */
+function AreaNav({ stacked = false, className }: { stacked?: boolean; className?: string }) {
+  const here = areaOf(useLocation().pathname);
+  return (
+    <nav aria-label="Main" className={className}>
+      <ul className="flex gap-1">
+        {areas.map((a) => (
+          <li key={a.area} className="flex-1">
+            <Link
+              to={a.to}
+              aria-current={here === a.area ? "true" : undefined}
+              className={cn(
+                "flex min-h-11 items-center justify-center rounded-full px-4 font-medium",
+                stacked && "min-h-14 flex-col gap-0.5 rounded-[20px] px-1 text-[13px] font-semibold",
+                here === a.area ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
+              )}
+            >
+              {stacked && <a.icon className="size-5" aria-hidden="true" />}
+              {a.label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
+
+function PaletteButton() {
+  const open = usePalette();
+  return (
+    <button
+      type="button"
+      onClick={open}
+      aria-label="Find or do anything"
+      aria-keyshortcuts={onMac ? "Meta+K" : "Control+K"}
+      className="ml-auto flex size-11 shrink-0 cursor-pointer items-center justify-center gap-2.5 rounded-full bg-card text-[15px] font-medium hover:bg-popover lg:w-auto lg:px-4.5"
+    >
+      <Search className="size-5 lg:size-4.5" aria-hidden="true" />
+      <span className="hidden lg:inline">Find or do anything</span>
+      <span className="hidden text-muted-foreground lg:inline">{onMac ? "⌘K" : "Ctrl K"}</span>
+    </button>
+  );
+}
+
+/** AlertsIndicator is the bell every screen shows an Admin, orange with how many things need them. */
 export function AlertsIndicator() {
   const { alerts } = useAlerts();
   const count = alerts?.length ?? 0;
-  const label = alerts === null ? "Alerts" : count === 0 ? "Alerts, nothing needs a look" : `Alerts, ${count} need a look`;
+  const label = alerts === null ? "Alerts" : count === 0 ? "Alerts, nothing needs you" : `Alerts, ${count} need${count === 1 ? "s" : ""} you`;
   return (
-    <Button asChild variant="secondary" size="icon" className="relative" aria-label={label}>
-      <Link to="/settings/alerts">
-        <Bell aria-hidden="true" />
-        {count > 0 && (
-          <span
-            className="absolute top-2 right-2.5 size-2.5 rounded-full border-2 border-secondary bg-primary"
-            aria-hidden="true"
-          />
-        )}
-      </Link>
-    </Button>
+    <Link
+      to="/settings/alerts"
+      aria-label={label}
+      className={cn(
+        "flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full font-bold",
+        count > 0 ? "bg-attention px-3.5 text-attention-foreground hover:bg-attention-hover" : "bg-card hover:bg-popover",
+      )}
+    >
+      <Bell className="size-5" aria-hidden="true" />
+      {count > 0 && <span aria-hidden="true">{count}</span>}
+    </Link>
   );
 }
 
@@ -90,13 +144,9 @@ function UserMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-label={`Signed in as ${user.username}`}
-          className="flex size-11 cursor-pointer items-center justify-center rounded-full bg-shape-b font-display text-lg font-black text-foreground uppercase"
-        >
+        <Button size="icon" aria-label={`Signed in as ${user.username}`} className="text-lg uppercase">
           {user.username.slice(0, 1)}
-        </button>
+        </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuLabel>

@@ -9,13 +9,13 @@ import { ConfirmDialog, Dialog, DialogActions } from "@/components/dialog";
 import { LoadFailed } from "@/components/load-failed";
 import { LoadedView } from "@/components/loaded-view";
 import { BackLink, PageHeader, SectionHeading } from "@/components/page-header";
-import { RestrictionForm } from "@/components/restriction-form";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Working } from "@/components/working";
+import { appTone } from "@/lib/attention";
 import { byteSize, when } from "@/lib/format";
 import { restrictionSummary } from "@/lib/people";
 import { useAction } from "@/lib/use-action";
@@ -101,7 +101,7 @@ export function AppsPage() {
         )}
         {rows !== null && rows.length === 0 && (
           <Card className="flex flex-col items-start gap-3 p-6">
-            <p className="font-display text-lg font-black">No Apps installed yet</p>
+            <p className="font-display text-lg font-extrabold">No Apps installed yet</p>
             <p className="text-muted-foreground">Find Apps for your household in the Shop.</p>
             <Button asChild>
               <Link to="/settings/shop">Browse the Shop</Link>
@@ -109,7 +109,7 @@ export function AppsPage() {
           </Card>
         )}
         {rows !== null && rows.length > 0 && (
-          <ul className="divide-y-2 divide-border overflow-hidden rounded-2xl border-2 border-border bg-card" aria-label="Installed Apps">
+          <ul className="divide-y divide-border overflow-hidden rounded-3xl bg-card" aria-label="Installed Apps">
             {rows.map((r) => (
               <li key={"app" in r ? r.app.id : r.id}>
                 <AppRow row={r} />
@@ -132,7 +132,7 @@ function AppRow({ row }: { row: Row }) {
       to={encodeURIComponent(id)}
       className="focus-inset flex min-h-20 items-center gap-3.5 px-4 py-3 hover:bg-secondary"
     >
-      <AppIcon id={id} name={name} src={icon} className="size-12 rounded-2xl shadow-none [&_span]:text-xl" />
+      <AppIcon name={name} src={icon} tone={"app" in row ? appTone(row.app) : "unknown"} className="size-12" />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-semibold">
           {name}
@@ -191,7 +191,7 @@ function KeptDataSection() {
         <p className="rounded-2xl bg-secondary px-4 py-3 text-[15px]">No App Data is kept. Apps you Uninstall keep theirs here.</p>
       )}
       {kept !== null && kept.length > 0 && (
-        <ul className="divide-y-2 divide-border rounded-2xl border-2 border-border bg-card">
+        <ul className="divide-y divide-border rounded-3xl bg-card">
           {kept.map((k) => (
             <li key={k.appId} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <span className="min-w-52 flex-1">
@@ -366,7 +366,7 @@ function OneApp({ id }: { id: string }) {
       <PageHeader
         back={back}
         title={st.name}
-        icon={<AppIcon id={st.id} name={st.name} src={st.icon} />}
+        icon={<AppIcon name={st.name} src={st.icon} tone={appTone(st)} />}
         details={
           <>
             <p className="text-muted-foreground">Version {st.version}</p>
@@ -519,7 +519,7 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
           </Button>
         </div>
       )}
-      {st.update && st.rollback && <hr className="border-t-2 border-border" />}
+      {st.update && st.rollback && <hr className="border-t border-border" />}
       {st.rollback && (
         <div className="flex flex-col gap-3">
           <p>
@@ -556,29 +556,21 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
   );
 }
 
-/** RestrictionCard shows who may open the App, and changes it. */
+/** RestrictionCard says who may open the App. It is changed in one place, under People. */
 function RestrictionCard({ app }: { app: AppStatus }) {
-  const [data, reload] = useLoad(async () => {
-    const [restriction, { users }] = await Promise.all([api.appRestriction(app.id), api.users()]);
-    return { restriction, usernames: users.map((u) => u.username) };
-  });
-  // What the Hub answered to the last change made here, newer than data.
-  const [changed, setChanged] = React.useState<AppRestriction | null>(null);
+  const [data, reload] = useLoad(() => api.appRestriction(app.id));
   return (
     <CardSection title="Who can open it">
       <LoadedView value={data} retry={reload}>
-        {({ restriction, usernames }) => (
-          <>
-            <p className="text-muted-foreground">
-              {restrictionSummary(changed ?? restriction)} can open it. Users who can't open it don't see it on their home screen.
-            </p>
-            <RestrictionForm
-              appName={app.name}
-              saved={changed ?? restriction}
-              usernames={usernames}
-              onSave={async (r) => setChanged(await api.setAppRestriction(app.id, r))}
-            />
-          </>
+        {(restriction) => (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p>{restrictionSummary(restriction)} can open it.</p>
+            <Button asChild variant="secondary">
+              <Link to={`/settings/restrictions?app=${encodeURIComponent(app.id)}`}>
+                Change<span className="sr-only"> who can open {app.name}</span>
+              </Link>
+            </Button>
+          </div>
         )}
       </LoadedView>
     </CardSection>
@@ -607,7 +599,7 @@ function LogsCard({ appId, onLoaded }: { appId: string; onLoaded: () => void }) 
           tabIndex={0}
           role="log"
           aria-label="Logs"
-          className="max-h-96 overflow-auto rounded-xl bg-[#1d1512] p-3 font-mono text-xs leading-relaxed text-[#fbeee4]"
+          className="max-h-96 overflow-auto rounded-xl bg-log p-3 font-mono text-xs leading-relaxed text-white"
         >
           {lines.length === 0 ? (
             <p>No logs yet.</p>
@@ -617,7 +609,7 @@ function LogsCard({ appId, onLoaded }: { appId: string; onLoaded: () => void }) 
                 <span className="opacity-70">
                   {new Date(l.time).toLocaleString()} {l.container}{" "}
                 </span>
-                <span className={cn(l.stream === "stderr" && "text-[#ff9e84]")}>{l.text}</span>
+                <span className={cn(l.stream === "stderr" && "text-destructive")}>{l.text}</span>
               </p>
             ))
           )}
@@ -668,7 +660,7 @@ function UninstallCard({ st }: { st: AppStatus }) {
   return (
     <section aria-labelledby="uninstall" className="flex flex-col gap-2">
       <SectionHeading id="uninstall" title="Uninstall" />
-      <Card className="flex flex-col gap-3 border-destructive/30 p-5">
+      <Card className="flex flex-col gap-3 p-5">
         <p className="text-muted-foreground">
           Uninstalling removes {st.name} from the Hub and from everyone's home screen. Its App Data ({size}) is kept, so
           installing it again picks it back up.
@@ -700,7 +692,7 @@ function UninstallCard({ st }: { st: AppStatus }) {
           <label className="flex cursor-pointer items-start gap-3 rounded-2xl border-2 border-border p-3">
             <input
               type="checkbox"
-              className="mt-0.5 size-5 shrink-0 accent-destructive"
+              className="mt-0.5 size-5 shrink-0 accent-attention"
               checked={purge}
               disabled={uninstall.pending}
               onChange={(e) => setPurge(e.target.checked)}

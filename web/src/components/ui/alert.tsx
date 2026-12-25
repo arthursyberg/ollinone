@@ -8,7 +8,7 @@ const alertVariants = cva("rounded-2xl px-4 py-3 text-[15px] leading-snug", {
   variants: {
     variant: {
       default: "bg-secondary text-secondary-foreground",
-      destructive: "border-2 border-destructive/40 bg-card text-destructive",
+      destructive: "bg-attention font-medium text-attention-foreground",
     },
   },
   defaultVariants: { variant: "default" },
