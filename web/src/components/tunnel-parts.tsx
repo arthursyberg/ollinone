@@ -66,7 +66,7 @@ export function DomainField({ label, ...props }: { label: string } & React.Compo
 /** TokenGuide says where the Cloudflare dashboard has the token, folded until asked for. */
 export function TokenGuide() {
   return (
-    <details className="rounded-2xl border-2 border-border bg-card px-4 py-3">
+    <details className="rounded-3xl bg-card px-4 py-3">
       <summary className="cursor-pointer rounded-lg py-1 text-[15px] font-semibold text-link">
         Where do I find it?
       </summary>
@@ -119,7 +119,7 @@ export function connectorLogs(err: unknown): string[] {
 export function ConnectorLogs({ lines }: { lines: string[] }) {
   if (lines.length === 0) return null;
   return (
-    <details className="rounded-2xl border-2 border-border bg-card px-4 py-3">
+    <details className="rounded-3xl bg-card px-4 py-3">
       <summary className="cursor-pointer rounded-lg py-1 text-[15px] font-semibold">
         What the connector said
       </summary>

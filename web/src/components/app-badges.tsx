@@ -11,12 +11,12 @@ const badge = "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[1
  */
 export function SourceBadge({ unreviewed, className }: { unreviewed: boolean; className?: string }) {
   return unreviewed ? (
-    <span className={cn(badge, "bg-shape-a text-foreground", className)} title="From the Community Source: not reviewed by OllinOne">
+    <span className={cn(badge, "bg-caution text-caution-foreground", className)} title="From the Community Source: not reviewed by OllinOne">
       <AlertTriangle aria-hidden="true" />
       Unreviewed
     </span>
   ) : (
-    <span className={cn(badge, "bg-shape-c text-foreground", className)} title="From the Official Source: reviewed by OllinOne">
+    <span className={cn(badge, "bg-secondary-hover text-foreground", className)} title="From the Official Source: reviewed by OllinOne">
       <ShieldCheck aria-hidden="true" />
       Official
     </span>
@@ -42,13 +42,13 @@ export function StateBadge({ status, className }: { status: Pick<AppStatus, "sta
   const good = status.state === "running" && status.health !== "unhealthy";
   const tone =
     status.state === "stopped"
-      ? "bg-muted text-muted-foreground"
+      ? "border-2 border-quiet text-muted-foreground"
       : good
-        ? "bg-shape-c text-foreground"
-        : "border-2 border-destructive/50 bg-card text-destructive";
+        ? "bg-primary text-primary-foreground"
+        : "bg-attention text-attention-foreground";
   return (
     <span className={cn(badge, tone, className)}>
-      <span className={cn("size-2 rounded-full", good ? "bg-foreground/70" : "bg-current")} aria-hidden="true" />
+      <span className={"size-2 rounded-full bg-current"} aria-hidden="true" />
       {stateText(status)}
     </span>
   );

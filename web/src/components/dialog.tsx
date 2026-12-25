@@ -52,13 +52,13 @@ export function Dialog({
       onClose={() => open && onClose()}
       onMouseDown={(e) => pressOutside && !busy && isOutside(e) && onClose()}
       className={cn(
-        "fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-3xl border-2 border-border bg-card p-0 text-card-foreground shadow-soft backdrop:bg-black/50",
+        "fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-[28px] bg-popover p-0 text-popover-foreground shadow-soft backdrop:bg-black/50",
         className,
       )}
     >
       {open && (
         <div className="p-6">
-          <h2 id={`${id}-title`} className="font-display text-2xl leading-tight font-black [overflow-wrap:anywhere]">
+          <h2 id={`${id}-title`} className="font-display text-2xl leading-tight font-extrabold tracking-tight [overflow-wrap:anywhere]">
             {title}
           </h2>
           {description && (

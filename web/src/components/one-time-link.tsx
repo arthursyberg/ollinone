@@ -16,9 +16,9 @@ export function OneTimeLink({ title, link, onDismiss }: { title: string; link: L
   const inputId = React.useId();
   const said = useAnnounced<HTMLDivElement>();
   return (
-    <Card className="flex flex-col gap-3 border-primary/40 p-4">
+    <Card className="flex flex-col gap-3 border-primary p-4">
       <div className="flex items-start gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary">
           <LinkIcon className="size-5 text-primary" aria-hidden="true" />
         </span>
         <div ref={said} className="min-w-0 flex-1">

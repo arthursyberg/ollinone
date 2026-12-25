@@ -3,6 +3,7 @@ import * as React from "react";
 import { Link } from "react-router";
 
 import { api, type Device, type SessionInfo } from "@/api";
+import { Ago } from "@/components/ago";
 import { DeviceList } from "@/components/device-list";
 import { LoadFailed } from "@/components/load-failed";
 import { NewPasswordFields, newPassword } from "@/components/new-password";
@@ -13,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { when, whenDay } from "@/lib/format";
+import { whenDay } from "@/lib/format";
 import { useAction } from "@/lib/use-action";
 import { errorText, useSession, useUser } from "@/session";
 
@@ -86,7 +87,7 @@ function SecondFactor() {
       />
       <Card className="flex flex-col gap-4 p-5">
         <div className="flex items-center gap-3">
-          <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary">
             {user.secondFactor ? (
               <ShieldCheck className="size-5 text-primary" aria-hidden="true" />
             ) : (
@@ -106,7 +107,7 @@ function SecondFactor() {
         {start.error && <Alert variant="destructive">{start.error}</Alert>}
 
         {!user.secondFactor && setup && (
-          <div className="flex flex-col gap-4 border-t-2 border-border pt-4">
+          <div className="flex flex-col gap-4 border-t border-border pt-4">
             <ol ref={instructions} tabIndex={-1} className="flex list-decimal flex-col gap-1 pl-5 leading-relaxed">
               <li>Open your authenticator app and add an account.</li>
               <li>Scan this code, or type the key under it by hand.</li>
@@ -132,7 +133,7 @@ function SecondFactor() {
           <p className="text-[15px] text-muted-foreground">Admins must keep it on to manage the Hub.</p>
         )}
         {user.secondFactor && user.role !== "admin" && (
-          <details className="group border-t-2 border-border pt-3">
+          <details className="group border-t border-border pt-3">
             <summary className="flex min-h-11 cursor-pointer list-none items-center font-semibold text-link [&::-webkit-details-marker]:hidden">
               Turn off two-factor sign-in
             </summary>
@@ -229,17 +230,17 @@ function Sessions() {
       <LoadedList list={sessions} retry={load}>
         {(items: SessionInfo[]) => (
           <Card className="overflow-hidden">
-            <ul className="divide-y-2 divide-border">
+            <ul className="divide-y divide-border">
               {items.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-secondary">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary">
                     <Laptop className="size-5 text-primary" aria-hidden="true" />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block font-semibold break-words">{s.device || "Unknown browser"}</span>
                     <span className="block text-sm text-muted-foreground">
                       Signed in {whenDay(s.createdAt)} · last seen{" "}
-                      {when(s.lastSeenAt)}
+                      <Ago iso={s.lastSeenAt} />
                     </span>
                   </span>
                   {s.current ? (
