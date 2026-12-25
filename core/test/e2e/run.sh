@@ -4,7 +4,9 @@
 # Boots the image in QEMU with UEFI Secure Boot and a virtual TPM, installs
 # unattended from answers.txt, then boots the installed Core twice and checks
 # each time that the data partition unlocked by itself, the Hub answers, and
-# SSH lets in only the key the Hub wrote, without a password.
+# SSH lets in only the key the Hub wrote, without a password. On the first
+# boot it also asks for an update as the Hub would, and checks the Core takes
+# the request and runs the updater once, although the check fails.
 # Finally it checks on the disk image that the data partition is LUKS with a
 # TPM and a recovery key, and that Docker's storage is on it.
 #
@@ -113,6 +115,37 @@ check_ssh() {
 	echo "PASS $name: SSH refuses password logins"
 }
 
+# check_update_request: a request left where the Hub leaves it, as the Hub's
+# user, starts one run of the updater. The Core is first pointed at a release
+# address that cannot answer, so the real Release does not replace the
+# fixture, and so the run fails: a request must not loop even then.
+check_update_request() {
+	local name=$1 out
+	local opts=(-p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes)
+	out=$(ssh "${opts[@]}" -o IdentitiesOnly=yes -i "$work/repair-key" root@127.0.0.1 'bash -s' 2>&1 <<'REMOTE'
+set -eu
+requests=/var/lib/ollinone/update-request
+status=/var/lib/ollinone/core/updates.json
+grep -qx "OLLINONE_UPDATE_REQUEST_DIR=$requests" /opt/ollinone/.env
+# The timer's run after the start must not be the one counted.
+systemctl stop ollinone-update.timer
+while [ "$(systemctl show -P ActiveState ollinone-update.service)" = activating ]; do sleep 1; done
+sed -i 's|^OLLINONE_RELEASE_URL=.*|OLLINONE_RELEASE_URL=http://127.0.0.1:9/release.json|' /etc/ollinone/update.env
+rm -f "$status"
+since=$(date +%s)
+setpriv --reuid 10001 --regid 10001 --clear-groups touch "$requests/request"
+for _ in $(seq 60); do grep -q '"finishedAt"' "$status" 2>/dev/null && break; sleep 1; done
+sleep 3
+[ ! -e "$requests/request" ] || { echo "the request was not taken"; exit 1; }
+grep -q '"checkError"' "$status" || { echo "no failed check in the status file"; exit 1; }
+systemctl is-active --quiet ollinone-update-request.path || { echo "the Core stopped listening"; exit 1; }
+runs=$(journalctl --no-pager -o cat -u ollinone-update.service --since "@$since" | grep -c '^Starting ') || true
+[ "$runs" = 1 ] || { echo "$runs runs, want 1"; exit 1; }
+REMOTE
+	) || fail "$name: asking for an update as the Hub does: $out"
+	echo "PASS $name: a request from the Hub starts one run of the updater"
+}
+
 echo "== Install from the image, unattended"
 boot install \
 	-drive if=none,id=cd,media=cdrom,readonly=on,file="$iso" -device ide-cd,drive=cd,bootindex=0 \
@@ -124,6 +157,7 @@ echo "PASS install: $(grep -a -o 'OLLINONE-INSTALL-OK.*' "$work/serial-install.l
 echo "== First boot of the Core"
 boot first-boot
 check_hub first-boot
+check_update_request first-boot
 powerdown
 
 echo "== Reboot: the data partition must unlock unattended again"

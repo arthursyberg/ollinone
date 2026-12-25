@@ -206,6 +206,19 @@ export interface Updates {
   checkedAt: string | null;
   checkError?: string;
   history: Update[];
+  /** Whether the Core can be asked to check now; if not, it still does every night. */
+  canCheckNow: boolean;
+  /** The check or update under way, asked for or nightly. */
+  run: UpdateRun | null;
+  /** When the last check, and any update after it, ended. */
+  finishedAt: string | null;
+}
+
+export interface UpdateRun {
+  startedAt: string;
+  step: "checking" | "downloading" | "installing" | "rolling-back";
+  /** The Release being installed or given up; missing while checking. */
+  release?: string;
 }
 
 export interface ShopApp {
@@ -483,6 +496,8 @@ export const api = {
   revokeInvite: (id: number) => call<void>("DELETE", `/invites/${id}`),
 
   updates: () => call<Updates>("GET", "/updates"),
+  /** Asks the Core to check now, and to install a newer Release if there is one. */
+  checkForUpdates: () => call<{ requestedAt: string }>("POST", "/updates/check"),
   alerts: () => call<{ alerts: Alert[] }>("GET", "/alerts"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
   startTunnelChange: (token: string, domain: string) => call<TunnelChange>("POST", "/tunnel/change", { token, domain }),

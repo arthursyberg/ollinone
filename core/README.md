@@ -54,8 +54,9 @@ start.
 SSH is on for repairs, key-only: an Admin pastes one public key in the Hub's
 first-run setup (or later in its settings), and that key may log in as root,
 from the home network only; passwords never can. The Hub writes the key to
-`/var/lib/ollinone/ssh/authorized_keys`, the one Core directory it may write
-(owned by the Hub's user, 10001), and sshd reads it from there as `nobody`.
+`/var/lib/ollinone/ssh/authorized_keys`, one of the two Core directories it may
+write (owned by the Hub's user, 10001; the other is for update requests, see
+below), and sshd reads it from there as `nobody`.
 Until a key is set nobody can log in. Docker's networks are kept to
 172.16.0.0/12 (`/etc/docker/daemon.json`) and sshd refuses that range, so no
 container, cloudflared included, can log in. Each Core generates its own host
@@ -65,8 +66,8 @@ The Hub's platform is `/opt/ollinone/compose.yaml` (the repo's
 `deploy/compose.yaml` and `deploy/caddy/`), started at boot by `ollinone.service` with
 `docker-compose --project-name ollinone up`. The installer writes
 `/opt/ollinone/.env` with `OLLINONE_HUB_HOSTS` (`<hostname>.local` and the
-machine's IP), `OLLINONE_CORE_DIR`, `OLLINONE_SSH_DIR` and a random
-`OLLINONE_DB_PASSWORD`.
+machine's IP), `OLLINONE_CORE_DIR`, `OLLINONE_SSH_DIR`,
+`OLLINONE_UPDATE_REQUEST_DIR` and a random `OLLINONE_DB_PASSWORD`.
 
 ## Updates
 
@@ -100,13 +101,45 @@ needed, without saving the database again over the good copy.
 
 It records the outcome in `/var/lib/ollinone/core/updates.json`, which the
 Hub reads to show Admins the running Release and the update history, and to
-raise an Alert for each rollback. `/etc/ollinone/update.env` holds the
+raise an Alert for each rollback. While it runs, the file also says what it is
+doing (`run`), and afterwards when it ended (`finishedAt`). `/etc/ollinone/update.env` holds the
 release address (this repo's latest GitHub Release) and OllinOne's minisign
 public key; while the key is empty the Core does not update itself and the
 Hub says so.
 
+An Admin can also ask for a check from the Hub's Updates screen (ADR 0015).
+The Hub leaves an empty file, `/var/lib/ollinone/update-request/request`;
+`ollinone-update-request.path` notices it, and
+`ollinone-update-request.service` removes it and starts
+`ollinone-update.service`, or joins the run already under way. The request
+says nothing about what to install: the steps above decide that.
+
 To run a check by hand: `systemctl start ollinone-update.service`, then
 `journalctl -u ollinone-update`.
+
+### Cores installed before a change to these files
+
+A Release holds only container images, so it never changes the updater, its
+systemd units or `compose.yaml` on an installed Core. The Hub image carries
+the current ones, with a script that installs them. Cores installed from
+OllinOne 0.1.1 need this once for the Updates screen's button; until then
+the Hub does not show it and the Core updates every night as before.
+
+First let the Core update to a Release that has the files (any after 0.1.1).
+Then log in as root with the Repair Key and run:
+
+```sh
+docker cp ollinone-hub-1:/usr/share/ollinone/core /root/ollinone-core
+sh /root/ollinone-core/upgrade.sh
+```
+
+It refuses while an update is under way, keeps the old `compose.yaml` as
+`compose.yaml.old`, and restarts the Hub and its services, not the Apps. It
+does no harm to run it again. `test/update-request/run.sh <hub image>` tests
+it, and the path from a request to a run, under a real systemd in a
+container.
+
+### The Release document
 
 A Release is published as `release.json`:
 

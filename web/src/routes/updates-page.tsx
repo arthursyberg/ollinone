@@ -6,6 +6,7 @@ import { Ago } from "@/components/ago";
 import { LoadedView } from "@/components/loaded-view";
 import { PageHeader, SectionHeading } from "@/components/page-header";
 import { StatusDot } from "@/components/status-dot";
+import { UpdateNow } from "@/components/update-now";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -75,6 +76,7 @@ export function UpdatesPage() {
                 {u.checkedAt ? <>Last checked <Ago iso={u.checkedAt} />.</> : "The Core has not checked for updates yet."}
               </p>
             )}
+            <UpdateNow updates={u} onEnded={reloadRelease} />
           </Card>
         )}
       </LoadedView>

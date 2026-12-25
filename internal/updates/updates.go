@@ -2,8 +2,9 @@
 //
 // The Core, not the Hub, updates the platform (ADR 0008): ollinone-update
 // (core/updater) runs on the Core every night and writes a status file the
-// Hub reads, mounted read-only. This package reads that file and turns
-// rolled-back updates into Alerts. The Hub never contacts OllinOne itself.
+// Hub reads, mounted read-only. This package reads that file, turns
+// rolled-back updates into Alerts, and asks the Core to run now when an
+// Admin wants to (ADR 0015). The Hub never contacts OllinOne itself.
 package updates
 
 import (
@@ -25,8 +26,30 @@ type Status struct {
 	// CheckedAt is the last check for a Release; zero if there was none.
 	CheckedAt  time.Time `json:"checkedAt"`
 	CheckError string    `json:"checkError,omitempty"`
+	// Run is the run the Core last recorded as under way; see UnderWay.
+	Run *Run `json:"run,omitempty"`
+	// FinishedAt is when the last run ended; zero if none has.
+	FinishedAt time.Time `json:"finishedAt,omitzero"`
 	// History lists updates, newest first.
 	History []Update `json:"history"`
+}
+
+// Run is a check for a Release, and the update after it, under way.
+type Run struct {
+	StartedAt time.Time `json:"startedAt"`
+	// Step is "checking", "downloading", "installing" or "rolling-back".
+	Step string `json:"step"`
+	// Release is the one being installed or given up; empty while checking.
+	Release string `json:"release,omitempty"`
+}
+
+// UnderWay is the run under way at now, or nil. A run too old to still be
+// going was cut short; the Core's next one takes over from it.
+func (s Status) UnderWay(now time.Time) *Run {
+	if s.Run == nil || now.Sub(s.Run.StartedAt) > longestRun {
+		return nil
+	}
+	return s.Run
 }
 
 // Update is one attempt to move to a Release.

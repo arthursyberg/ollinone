@@ -19,8 +19,8 @@
 // Two files record the result. The release env file (release.env next to
 // the platform's compose.yaml) holds the running Release's images as
 // OLLINONE_*_IMAGE variables for Compose. The status file is what the Hub
-// reads to show Admins the running Release, the last check and the update
-// history; its format is Status.
+// reads to show Admins the running Release, the last check, the run under
+// way and the update history; its format is Status.
 package updater
 
 import (
@@ -84,6 +84,11 @@ func (u *Updater) Run(ctx context.Context) error {
 	}
 	status.CheckedAt = u.Now().UTC()
 	status.CheckError = ""
+	// The Hub shows Admins the run while it lasts.
+	status.Run = &RunStatus{StartedAt: status.CheckedAt, Step: StepChecking}
+	if err := u.save(status); err != nil {
+		return err
+	}
 
 	var runErr error
 	if status.Pending != nil {
@@ -95,6 +100,8 @@ func (u *Updater) Run(ctx context.Context) error {
 	if runErr != nil && status.CheckError == "" {
 		status.CheckError = runErr.Error()
 	}
+	status.Run = nil
+	status.FinishedAt = u.Now().UTC()
 	if err := u.save(status); err != nil {
 		return errors.Join(runErr, err)
 	}
@@ -102,6 +109,12 @@ func (u *Updater) Run(ctx context.Context) error {
 }
 
 func (u *Updater) save(s Status) error { return writeStatus(u.StatusFile, s) }
+
+// step records what the run is doing now, and to which Release.
+func (u *Updater) step(status *Status, step Step, release string) error {
+	status.Run.Step, status.Run.Release = step, release
+	return u.save(*status)
+}
 
 func (u *Updater) check(ctx context.Context, status *Status, current Release) error {
 	if u.ReleaseURL == "" || u.ReleaseKey == nil {
@@ -120,6 +133,9 @@ func (u *Updater) check(ctx context.Context, status *Status, current Release) er
 		return nil
 	}
 
+	if err := u.step(status, StepDownloading, next.Version); err != nil {
+		return err
+	}
 	if err := u.Platform.Pull(ctx, next.Images); err != nil {
 		return fmt.Errorf("downloading release %s: %w", next.Version, err)
 	}
@@ -131,7 +147,7 @@ func (u *Updater) check(ctx context.Context, status *Status, current Release) er
 	// after a power cut finishes it instead of taking the half-started
 	// Release for the running one.
 	status.Pending = &Pending{From: current, To: next, StartedAt: u.Now().UTC()}
-	if err := u.save(*status); err != nil {
+	if err := u.step(status, StepInstalling, next.Version); err != nil {
 		return err
 	}
 	if err := writeReleaseEnv(u.ReleaseEnv, next); err != nil {
@@ -144,7 +160,13 @@ func (u *Updater) check(ctx context.Context, status *Status, current Release) er
 func (u *Updater) resume(ctx context.Context, status *Status) error {
 	p := status.Pending
 	if p.RollingBack {
+		if err := u.step(status, StepRollingBack, p.To.Version); err != nil {
+			return err
+		}
 		return u.rollback(ctx, status)
+	}
+	if err := u.step(status, StepInstalling, p.To.Version); err != nil {
+		return err
 	}
 	if err := writeReleaseEnv(u.ReleaseEnv, p.To); err != nil {
 		return err
@@ -169,7 +191,7 @@ func (u *Updater) settle(ctx context.Context, status *Status, startErr error) er
 	if !slices.Contains(status.RolledBack, p.To.Version) {
 		status.RolledBack = append(status.RolledBack, p.To.Version)
 	}
-	if err := u.save(*status); err != nil {
+	if err := u.step(status, StepRollingBack, p.To.Version); err != nil {
 		return err
 	}
 	return u.rollback(ctx, status)

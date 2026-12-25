@@ -72,6 +72,9 @@ type Deps struct {
 	DiskRecoveryKeyFile string
 	// Updates is the Core's update status.
 	Updates updates.Reader
+	// UpdateRequests asks the Core to update now; nil where it cannot be
+	// asked.
+	UpdateRequests *updates.Requester
 	// Tunnel is how every device reaches the Hub; first-run setup sets it
 	// up first.
 	Tunnel *tunnel.Service
