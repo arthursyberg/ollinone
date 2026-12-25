@@ -66,9 +66,14 @@ minisign -G -p minisign.pub -s ~/.minisign/ollinone.key
    If it stops after publishing, run it again. Cores refuse a Release whose
    signature does not verify, and look again the next night.
 
-Cores pick it up that night, between 02:00 and 02:45 their time. A Release
+Cores pick it up that night, between 02:00 and 02:45 their time, or when an
+Admin asks for it on the Hub's Updates screen. A Release
 whose Hub does not start is rolled back on each Core and never retried
 there; fix it and publish a newer version.
+
+A Release does not change the updater, its systemd units or `compose.yaml` on
+installed Cores. If a Hub needs a change to those, it must also work without
+it, and the notes should tell Admins to run the upgrade in `core/README.md`.
 
 Do not publish a Release that moves PostgreSQL to a new major version: the
 updater does not migrate its data.

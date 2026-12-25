@@ -99,6 +99,10 @@ type config struct {
 	// OLLINONE_UPDATE_STATUS_FILE: the Core's update status, written by
 	// ollinone-update; absent off a Core.
 	UpdateStatusFile string
+	// OLLINONE_UPDATE_REQUEST_DIR: where the Hub leaves an Admin's request
+	// to update now for the Core; empty where no Core takes them (off a
+	// Core, or on one installed before it could).
+	UpdateRequestDir string
 	// OLLINONE_CLOUDFLARED_IMAGE: the cloudflared image the Hub runs for
 	// the Tunnel.
 	CloudflaredImage string
@@ -173,6 +177,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		DiskRecoveryKeyFile: get("OLLINONE_DISK_RECOVERY_KEY_FILE", "/run/ollinone/core/disk-recovery-key"),
 		SSHKeyFile:          get("OLLINONE_SSH_KEY_FILE", "/run/ollinone/ssh/authorized_keys"),
 		UpdateStatusFile:    get("OLLINONE_UPDATE_STATUS_FILE", "/run/ollinone/core/updates.json"),
+		UpdateRequestDir:    get("OLLINONE_UPDATE_REQUEST_DIR", ""),
 		CloudflaredImage:    get("OLLINONE_CLOUDFLARED_IMAGE", tunnel.DefaultImage),
 		PlatformNetwork:     get("OLLINONE_PLATFORM_NETWORK", ""),
 		BackupKeyFile:       get("OLLINONE_BACKUP_KEY_FILE", "/var/lib/ollinone/hub/backup.key"),

@@ -1,0 +1,16 @@
+# Takes the Hub's request and starts the update. Started by
+# ollinone-update-request.path.
+#
+# It is a unit of its own so that the request is gone before anything about
+# the update can fail: a request that stayed would start this again and
+# again. If even removing it fails, the update is not started, and systemd's
+# start limit ends the loop.
+#
+# systemctl start joins a run already under way instead of starting another.
+[Unit]
+Description=Take the Hub's request for an OllinOne update
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -rf /var/lib/ollinone/update-request/request
+ExecStart=/usr/bin/systemctl start --no-block ollinone-update.service

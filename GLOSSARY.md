@@ -13,7 +13,7 @@ The web app a **Core** serves, where **Users** sign in and an **Admin** manages 
 _Avoid_: Dashboard, server, instance, tenant
 
 **Release**:
-A numbered version of everything a **Core** runs besides Debian: the **Hub** and the services it needs, published and signed by OllinOne. A **Core** moves to a newer **Release** by itself and goes back to the previous one if the new one fails to start.
+A numbered version of everything a **Core** runs besides Debian: the **Hub** and the services it needs, published and signed by OllinOne. A **Core** moves to a newer **Release** by itself, at night or when an **Admin** asks for it, and goes back to the previous one if the new one fails to start.
 _Avoid_: Version bundle, platform version, Core version
 
 **Alert**:

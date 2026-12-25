@@ -56,3 +56,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build --target hub --file deploy/hub/Dockerfile --tag ollinone/hub:ci .
+      - name: An installed Core upgraded from the image takes the Hub's update requests
+        run: core/test/update-request/run.sh ollinone/hub:ci

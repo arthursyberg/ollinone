@@ -161,6 +161,9 @@ type updatesBody struct {
 	History    []struct {
 		From, To, Notes, Outcome, Reason string
 	} `json:"history"`
+	CanCheckNow bool             `json:"canCheckNow"`
+	Run         *json.RawMessage `json:"run"`
+	FinishedAt  *time.Time       `json:"finishedAt"`
 }
 
 type alertsBody struct {
@@ -281,6 +284,79 @@ func TestUpdatesAndAlertsAreForAdminsOnly(t *testing.T) {
 		wantError(t, "User reads "+path, user.Get(path), http.StatusForbidden, "admin_only")
 		wantError(t, "anonymous reads "+path, hub.Client(t).Get(path), http.StatusUnauthorized, "not_signed_in")
 	}
+
+	const check = "/api/v1/updates/check"
+	wantError(t, "User asks for an update", user.Post(check, nil), http.StatusForbidden, "admin_only")
+	wantError(t, "anonymous asks for an update", hub.Client(t).Post(check, nil), http.StatusUnauthorized, "not_signed_in")
+	// This Hub is not on a Core that takes requests.
+	var u updatesBody
+	r := admin.client.Get("/api/v1/updates")
+	wantStatus(t, "updates off a Core", r, http.StatusOK)
+	r.JSON(t, &u)
+	if u.CanCheckNow {
+		t.Errorf("off a Core the Hub offers to check now: %s", r.Body)
+	}
+	wantError(t, "Admin asks off a Core", admin.client.Post(check, nil), http.StatusConflict, "update_requests_unsupported")
+}
+
+func TestAnAdminAsksTheCoreToUpdateNow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	coreDir, requestDir := filepath.Join(dir, "core"), filepath.Join(dir, "update-request")
+	for _, d := range []string{dir, coreDir, requestDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o755); err != nil { // the Hub runs as another user
+			t.Fatal(err)
+		}
+	}
+	// On a Core the directory belongs to the Hub's user.
+	if err := os.Chmod(requestDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	hub := harness.Start(t, harness.WithEnv("OLLINONE_CORE_DIR", coreDir),
+		harness.WithEnv("OLLINONE_UPDATE_REQUEST_DIR", requestDir))
+	admin := setUpAdminWithSecondFactor(t, hub, "ana").client
+
+	// Stands in for ollinone-update-request.path: takes each request. The
+	// test then runs the updater, as the unit would.
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			os.Remove(filepath.Join(requestDir, "request"))
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	releases := newReleaseServer(t)
+	releases.publish(t, "1.0.0", startRegistry(t).push(t, hub.Image(t), "ollinone/hub:good"))
+	c := newCore(t, hub, dir, releases)
+
+	// The second round finds nothing new.
+	for _, round := range []string{"to 1.0.0", "with nothing new"} {
+		r := admin.Post("/api/v1/updates/check", nil)
+		wantStatus(t, "asking for an update "+round, r, http.StatusAccepted)
+		var asked struct {
+			RequestedAt time.Time `json:"requestedAt"`
+		}
+		r.JSON(t, &asked)
+		c.update(t)
+		r = admin.Get("/api/v1/updates")
+		wantStatus(t, "updates "+round, r, http.StatusOK)
+		var u updatesBody
+		r.JSON(t, &u)
+		if u.Release == nil || *u.Release != "1.0.0" || len(u.History) != 1 || !u.CanCheckNow || u.Run != nil ||
+			u.FinishedAt == nil || u.FinishedAt.Before(asked.RequestedAt) {
+			t.Fatalf("after an update %s, asked for at %v: %s", round, asked.RequestedAt, r.Body)
+		}
+	}
+	// The Hub has not restarted since the last request.
+	wantError(t, "asking again at once", admin.Post("/api/v1/updates/check", nil), http.StatusTooManyRequests, "too_soon")
 }
 
 // buildBrokenHub builds a Hub image that exits as soon as it starts.

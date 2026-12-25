@@ -134,3 +134,14 @@ func TestTargetLetsTheHubWriteTheSSHKey(t *testing.T) {
 		t.Errorf("the Hub's SSH directory: %v, %v; want a 0755 directory", fi, err)
 	}
 }
+
+func TestTargetLetsTheHubAskForUpdates(t *testing.T) {
+	root := t.TempDir()
+	if err := WriteTargetConfig(root, Answers{Hostname: "ollinone"}, Layout{}, "192.168.1.20"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, root, "opt/ollinone/.env", "OLLINONE_UPDATE_REQUEST_DIR=/var/lib/ollinone/update-request\n")
+	if fi, err := os.Stat(filepath.Join(root, UpdateRequestDir)); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the Hub's update request directory: %v, %v; want a 0755 directory", fi, err)
+	}
+}

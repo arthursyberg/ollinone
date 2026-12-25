@@ -1,6 +1,8 @@
 // Command ollinone-update checks once for a newer OllinOne Release and
 // applies it, rolling back if it fails to start. On a Core,
-// ollinone-update.timer runs it every night; see package updater.
+// ollinone-update.timer runs it every night, and
+// ollinone-update-request.path when an Admin asks the Hub to; see package
+// updater.
 //
 // It is configured through environment variables, which
 // /etc/ollinone/update.env sets on a Core:
@@ -35,6 +37,12 @@ import (
 )
 
 func main() {
+	// core/upgrade/upgrade.sh asks this first, to learn whether this
+	// binary runs on the Core at all.
+	if len(os.Args) == 2 && os.Args[1] == "-probe" {
+		fmt.Println("ok")
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "ollinone-update:", err)
 		os.Exit(1)
