@@ -366,6 +366,14 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 	// Browser sessions and the App's own tokens still work.
 	wantStatus(t, "admin session after update", admin.Get("/api/v1/session"), http.StatusOK)
 	wantStatus(t, "user session after update", bo.Get("/api/v1/session"), http.StatusOK)
+	// Wait for the Hub to finish reconciling/restarting installed Apps after the update.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if probe := bo.DoURL(http.MethodGet, notesURL+"/healthz", nil); probe.StatusCode == http.StatusOK {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 	if got := continueToApp(t, bo, openApp(t, bo)); got.Subject != boInApp.Subject {
 		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
 	}
