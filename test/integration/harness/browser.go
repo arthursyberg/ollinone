@@ -128,22 +128,35 @@ func (b *Browser) Resize(width, height int) {
 // document to finish loading.
 func (b *Browser) Navigate(path string) {
 	b.t.Helper()
-	target := b.hub.URL + path
-	b.Run(
-		chromedp.Navigate(target),
-		chromedp.WaitReady("body", chromedp.ByQuery),
-	)
+	b.navigate(b.hub.URL + path)
 }
 
 // NavigateHome opens path at the Core's own address (plain HTTP on the home
 // network) and waits for the document to finish loading.
 func (b *Browser) NavigateHome(path string) {
 	b.t.Helper()
-	target := "http://" + b.hub.HomeHost + path
-	b.Run(
-		chromedp.Navigate(target),
-		chromedp.WaitReady("body", chromedp.ByQuery),
-	)
+	b.navigate("http://" + b.hub.HomeHost + path)
+}
+
+func (b *Browser) navigate(target string) {
+	b.t.Helper()
+	var err error
+	for range 4 {
+		ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
+		err = chromedp.Run(ctx,
+			chromedp.Navigate(target),
+			chromedp.WaitReady("body", chromedp.ByQuery),
+		)
+		cancel()
+		if err == nil {
+			return
+		}
+		if !strings.Contains(err.Error(), "ERR_NETWORK_CHANGED") && !strings.Contains(err.Error(), "ERR_CONNECTION_RESET") {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	b.t.Fatalf("browser action: %v", err)
 }
 
 // Eval evaluates a JavaScript expression in the current page and stores the

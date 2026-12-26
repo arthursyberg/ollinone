@@ -138,6 +138,14 @@ func oidcCodeFlow(t *testing.T, hub *harness.Hub, user *harness.Client, clientID
 	wantStatus(t, "approving OIDC sign-in", r, http.StatusOK)
 	var next struct{ Redirect string }
 	r.JSON(t, &next)
+	if strings.HasPrefix(next.Redirect, hub.URL+"/oidc/") {
+		cb := user.DoURL(http.MethodGet, next.Redirect, nil)
+		loc := cb.Header.Get("Location")
+		if cb.StatusCode < 300 || cb.StatusCode >= 400 || loc == "" {
+			t.Fatalf("OIDC callback %s returned %s without Location (%s)", next.Redirect, cb.Status, cb.Body)
+		}
+		next.Redirect = loc
+	}
 	back, err := url.Parse(next.Redirect)
 	if err != nil || !strings.HasPrefix(next.Redirect, redirectURI) || back.Query().Get("state") != state || back.Query().Get("code") == "" {
 		t.Fatalf("unexpected OIDC redirect %q", next.Redirect)
