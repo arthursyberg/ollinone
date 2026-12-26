@@ -163,13 +163,13 @@ const sources = [
 /** SourceFilter picks which Source the Shop shows: both, or one. */
 function SourceFilter({ value, onChange }: { value: SourceChoice; onChange: (v: SourceChoice) => void }) {
   return (
-    <fieldset className="flex h-11 w-full rounded-full border-2 border-input bg-card p-0.5 sm:w-auto">
+    <fieldset className="flex h-11 w-full min-w-0 rounded-full border-2 border-input bg-card p-0.5 sm:w-auto">
       <legend className="sr-only">Source</legend>
       {sources.map((s) => (
         <label
           key={s.value}
           className={cn(
-            "focus-label flex flex-1 cursor-pointer items-center justify-center rounded-full px-3 text-sm font-semibold whitespace-nowrap",
+            "focus-label flex flex-auto cursor-pointer items-center justify-center rounded-full px-2 text-xs font-semibold whitespace-nowrap sm:flex-1 sm:px-3 sm:text-sm",
             value === s.value ? "bg-primary text-primary-foreground" : "text-foreground hover:bg-secondary",
           )}
         >

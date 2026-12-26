@@ -81,6 +81,15 @@ What the harness gives you (`test/integration/harness`):
 - `hub.Inside(t)` plays an App's server inside the Core: plain HTTP to
   Caddy's listener there (`http://<hub.HomeHost>:8082`, which a Core never
   publishes), where the Hub serves only its OpenID Connect issuer.
+- `hub.Browser(t)` launches a headless Chromium browser wired through a
+  local edge proxy to Caddy's Tunnel listener, so pages load at real
+  `https://` addresses with session cookies as a user's browser sees them.
+  Chromium is a test-only dependency (never in the Hub's image), found via
+  `OLLINONE_CHROMIUM`, `google-chrome`/`chromium` on `PATH`, or Playwright's
+  browser cache. Use `SetCookies(c.Cookies())` to carry a session from a
+  `*harness.Client`, `Resize(width, height)` to set viewport dimensions,
+  `Navigate(path)` to open a Hub route, `Eval(expr, &out)` to inspect the
+  rendered DOM, and `Run(actions...)` for `chromedp` actions.
 - `harness.CloudflaredStub(t)` is the stand-in for cloudflared
   (`test/fixtures/cloudflared`) every Hub runs: it answers `/ready` as
   cloudflared does, and never connects with a token whose secret is
