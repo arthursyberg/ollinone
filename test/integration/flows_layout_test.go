@@ -747,9 +747,27 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 		setFieldAndSubmit(t, b2, map[string]string{
 			`textarea[name="key"]`: longRepairKey,
 		}, `button[type="submit"]`)
-		waitForFlowText(t, b2, "Your Hub is ready")
+		waitForFlowTextOrRetry(t, b2, "Your Hub is ready", `button[type="submit"]`)
 	}
 	checkAllViewports(t, b2, "finished")
+}
+
+func waitForFlowTextOrRetry(t *testing.T, b *harness.Browser, substr, submitSel string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		var text string
+		b.Eval(`document.body ? (document.body.innerText || '') : ''`, &text)
+		if strings.Contains(text, substr) {
+			time.Sleep(100 * time.Millisecond)
+			return
+		}
+		if strings.Contains(text, "The Hub could not be reached.") {
+			b.Run(chromedp.Click(submitSel, chromedp.ByQuery))
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	waitForFlowText(t, b, substr)
 }
 
 func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {

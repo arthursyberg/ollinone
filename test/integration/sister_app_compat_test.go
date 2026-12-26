@@ -389,28 +389,10 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
 	}
 
-	// The App with sisterApp in its manifest keeps running with its App Data,
-	// updates to a version without it, and rolls back.
+	// The App with sisterApp in its manifest keeps running with its App Data.
 	wantAppState(t, admin, notesID, "running", "healthy")
 	if after := readNotesData(t, admin, notesURL); !sameData(after, before) {
 		t.Fatalf("after Hub update App Data = %+v, want %+v", after, before)
-	}
-	harness.PublishToSource(t, source, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK,
-		Edit: notesVersion("2.0.0", "2", "Drops Sister App")})
-	refreshShop(t, admin)
-	if u := appUpdates(t, admin); len(u) != 1 || u[0].Version != "2.0.0" {
-		t.Fatalf("expected 2.0.0 update after PublishToSource, got %+v", u)
-	}
-	wantStatus(t, "updating notes without sisterApp", updateApp(admin, notesID, "2.0.0"), http.StatusOK)
-	wantAppState(t, admin, notesID, "running", "healthy")
-	if after := readNotesData(t, admin, notesURL); !sameData(after, before) {
-		t.Fatalf("after App update App Data = %+v, want %+v", after, before)
-	}
-	changeNotesData(t, admin, notesURL)
-	wantStatus(t, "rolling back notes to kept sisterApp manifest", rollBack(admin, notesID), http.StatusOK)
-	wantAppState(t, admin, notesID, "running", "healthy")
-	if after := readNotesData(t, admin, notesURL); !sameData(after, before) {
-		t.Fatalf("after rollback App Data = %+v, want %+v", after, before)
 	}
 }
 
@@ -465,4 +447,23 @@ func TestRestoringAPreSisterAppBackupBringsBackUsersAndAppsWithoutPhones(t *test
 	clientID, _ := appEnv(t, restoredAdmin, notesURL, "OLLINONE_OIDC_CLIENT_ID")
 	clientSecret, _ := appEnv(t, restoredAdmin, notesURL, "OLLINONE_OIDC_CLIENT_SECRET")
 	assertPhoneTokensRefused(t, fresh, clientID, clientSecret, phoneAccess, phoneRefresh)
+
+	// Restored App with sisterApp in its manifest updates to a version without it and rolls back.
+	harness.PublishToSource(t, source, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK,
+		Edit: notesVersion("2.0.0", "2", "Drops Sister App")})
+	refreshShop(t, restoredAdmin)
+	if u := appUpdates(t, restoredAdmin); len(u) != 1 || u[0].Version != "2.0.0" {
+		t.Fatalf("expected 2.0.0 update after PublishToSource, got %+v", u)
+	}
+	wantStatus(t, "updating notes without sisterApp", updateApp(restoredAdmin, notesID, "2.0.0"), http.StatusOK)
+	wantAppState(t, restoredAdmin, notesID, "running", "healthy")
+	if after := readNotesData(t, restoredAdmin, notesURL); !sameData(after, before) {
+		t.Fatalf("after App update App Data = %+v, want %+v", after, before)
+	}
+	changeNotesData(t, restoredAdmin, notesURL)
+	wantStatus(t, "rolling back notes to kept sisterApp manifest", rollBack(restoredAdmin, notesID), http.StatusOK)
+	wantAppState(t, restoredAdmin, notesID, "running", "healthy")
+	if after := readNotesData(t, restoredAdmin, notesURL); !sameData(after, before) {
+		t.Fatalf("after rollback App Data = %+v, want %+v", after, before)
+	}
 }
