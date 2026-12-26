@@ -11,6 +11,15 @@ import { cn } from "@/lib/utils";
  * focus back after. (Radix's dialog locks scrolling with an injected
  * <style>, which the Hub's Content-Security-Policy refuses.)
  */
+function resolveReturnTarget(): HTMLElement | null {
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!active) return null;
+  // When opened from a DropdownMenuItem, the menu unmounts on close; resolve its trigger instead.
+  const triggerId = active.closest('[role="menu"]')?.getAttribute("aria-labelledby");
+  const trigger = triggerId ? document.getElementById(triggerId) : null;
+  return trigger instanceof HTMLElement ? trigger : active;
+}
+
 export function Dialog({
   open,
   onClose,
@@ -39,7 +48,7 @@ export function Dialog({
     const d = ref.current;
     if (!d) return;
     if (open && !d.open) {
-      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      returnTo.current = resolveReturnTarget();
       d.showModal();
     } else if (!open && d.open) {
       d.close();

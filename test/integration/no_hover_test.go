@@ -3,15 +3,12 @@
 package integration
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
 	"github.com/chromedp/cdproto/emulation"
-	"github.com/chromedp/cdproto/input"
-	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
@@ -176,51 +173,42 @@ func TestNothingInTheHubNeedsAMouseHover(t *testing.T) {
 		b := hub.Browser(t)
 		b.SetCookies(admin.Cookies())
 		b.Run(emulation.SetTouchEmulationEnabled(true))
-		b.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(`
-				(() => {
-					const apps = [
-						{ id: "org.example.notes", name: "Notes", url: "#app-notes", icon: "", source: "official" },
-						{ id: "org.example.photos", name: "Photos", url: "#app-photos", icon: "", source: "official" },
-					];
-					const statuses = {
-						"org.example.notes": {
-							id: "org.example.notes", name: "Notes", version: "1.0.0", url: "#app-notes",
-							icon: "", source: "official", state: "running", health: "healthy",
-							dataBytes: 1500000, restricted: false, allowedUsers: [],
-						},
-						"org.example.photos": {
-							id: "org.example.photos", name: "Photos", version: "1.0.0", url: "#app-photos",
-							icon: "", source: "official", state: "stopped", health: "none",
-							dataBytes: 5000000, restricted: false, allowedUsers: [],
-						},
-					};
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						const path = new URL(url, window.location.origin).pathname;
-						if (path === "/api/v1/apps/mine" || path === "/api/v1/apps") {
-							return new Response(JSON.stringify({ apps }), {
-								status: 200,
-								headers: { "Content-Type": "application/json" },
-							});
-						}
-						const prefix = "/api/v1/apps/";
-						if (path.startsWith(prefix)) {
-							const id = decodeURIComponent(path.slice(prefix.length));
-							if (statuses[id]) {
-								return new Response(JSON.stringify({ app: statuses[id] }), {
-									status: 200,
-									headers: { "Content-Type": "application/json" },
-								});
-							}
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`).Do(ctx)
-			return err
-		}))
+		stubFetch(t, b, `
+			const apps = [
+				{ id: "org.example.notes", name: "Notes", url: "#app-notes", icon: "", source: "official" },
+				{ id: "org.example.photos", name: "Photos", url: "#app-photos", icon: "", source: "official" },
+			];
+			const statuses = {
+				"org.example.notes": {
+					id: "org.example.notes", name: "Notes", version: "1.0.0", url: "#app-notes",
+					icon: "", source: "official", state: "running", health: "healthy",
+					dataBytes: 1500000, restricted: false, allowedUsers: [],
+				},
+				"org.example.photos": {
+					id: "org.example.photos", name: "Photos", version: "1.0.0", url: "#app-photos",
+					icon: "", source: "official", state: "stopped", health: "none",
+					dataBytes: 5000000, restricted: false, allowedUsers: [],
+				},
+			};
+			const path = new URL(url, window.location.origin).pathname;
+			if (path === "/api/v1/apps/mine" || path === "/api/v1/apps") {
+				return new Response(JSON.stringify({ apps }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			const prefix = "/api/v1/apps/";
+			if (path.startsWith(prefix)) {
+				const id = decodeURIComponent(path.slice(prefix.length));
+				if (statuses[id]) {
+					return new Response(JSON.stringify({ app: statuses[id] }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+			}
+			return origFetch(input, init);
+		`)
 
 		b.Resize(1280, 800)
 		b.Navigate("/")
@@ -287,63 +275,4 @@ func TestNothingInTheHubNeedsAMouseHover(t *testing.T) {
 			t.Fatalf("expected tapping Notes on the ring to open #app-notes, got hash %q", hash)
 		}
 	})
-}
-
-func waitForSelector(t *testing.T, b *harness.Browser, selector string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		var found bool
-		b.Eval(`Boolean(document.querySelector(`+jsString(selector)+`))`, &found)
-		if found {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("selector %q did not appear within 10s", selector)
-}
-
-func tapSelector(t *testing.T, b *harness.Browser, selector string) {
-	t.Helper()
-	var pt struct {
-		Found bool    `json:"found"`
-		X     float64 `json:"x"`
-		Y     float64 `json:"y"`
-	}
-	b.Eval(`(() => {
-		const el = document.querySelector(`+jsString(selector)+`);
-		if (!el) return { found: false };
-		el.scrollIntoView({ block: 'center', inline: 'center' });
-		const r = el.getBoundingClientRect();
-		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
-	})()`, &pt)
-	if !pt.Found {
-		t.Fatalf("tapSelector: %q not found", selector)
-	}
-	b.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-		if err := input.DispatchTouchEvent(input.TouchStart, []*input.TouchPoint{{X: pt.X, Y: pt.Y}}).Do(ctx); err != nil {
-			return err
-		}
-		return input.DispatchTouchEvent(input.TouchEnd, []*input.TouchPoint{}).Do(ctx)
-	}))
-	time.Sleep(100 * time.Millisecond)
-}
-
-func jsString(s string) string {
-	b := strings.Builder{}
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case '\n':
-			b.WriteString(`\n`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }

@@ -3,14 +3,13 @@
 package integration
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
-	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 )
@@ -51,6 +50,7 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 
 	t.Run("user_menu", func(t *testing.T) {
 		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.SetCookies(admin.Cookies())
 		b.Resize(1280, 800)
 		b.Navigate("/")
@@ -62,25 +62,26 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 
 		for _, vp := range testViewports {
 			b.Resize(vp.width, vp.height)
-			// Open with click/tap, check bounds & items, close by clicking outside.
-			clickSelector(t, b, triggerSel)
-			waitOverlaySelector(t, b, overlaySel)
+			// Open with touch, check bounds & items, close by tapping outside.
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, overlaySel)
 			checkOverlayFits(t, b, "user_menu", vp, overlaySel, overlaySel, itemSel)
-			clickOutsideOverlay(t, b, overlaySel)
-			waitOverlaySelectorGone(t, b, overlaySel)
+			tapOutsideOverlay(t, b, overlaySel)
+			waitForSelectorGone(t, b, overlaySel)
 
 			// Open with keyboard (Enter), close with Escape, verify focus returns to trigger.
 			focusSelector(t, b, triggerSel)
 			pressKey(t, b, "Enter")
-			waitOverlaySelector(t, b, overlaySel)
+			waitForSelector(t, b, overlaySel)
 			pressEscape(t, b)
-			waitOverlaySelectorGone(t, b, overlaySel)
+			waitForSelectorGone(t, b, overlaySel)
 			checkFocusOn(t, b, triggerSel, "user_menu ("+vp.name+")")
 		}
 	})
 
 	t.Run("user_row_menu", func(t *testing.T) {
 		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.SetCookies(admin.Cookies())
 		b.Resize(1280, 800)
 		b.Navigate("/settings/users")
@@ -89,28 +90,28 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 		triggerSel := fmt.Sprintf(`button[aria-label="Actions for %s"]`, longUser)
 		overlaySel := `[role="menu"][data-state="open"]`
 		itemSel := `[role="menu"][data-state="open"] [role="menuitem"]`
-		waitOverlaySelector(t, b, triggerSel)
+		waitForSelector(t, b, triggerSel)
 
 		for _, vp := range testViewports {
 			b.Resize(vp.width, vp.height)
-			scrollIntoView(t, b, triggerSel)
-			clickSelector(t, b, triggerSel)
-			waitOverlaySelector(t, b, overlaySel)
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, overlaySel)
 			checkOverlayFits(t, b, "user_row_menu", vp, overlaySel, overlaySel, itemSel)
-			clickOutsideOverlay(t, b, overlaySel)
-			waitOverlaySelectorGone(t, b, overlaySel)
+			tapOutsideOverlay(t, b, overlaySel)
+			waitForSelectorGone(t, b, overlaySel)
 
 			focusSelector(t, b, triggerSel)
 			pressKey(t, b, "Enter")
-			waitOverlaySelector(t, b, overlaySel)
+			waitForSelector(t, b, overlaySel)
 			pressEscape(t, b)
-			waitOverlaySelectorGone(t, b, overlaySel)
+			waitForSelectorGone(t, b, overlaySel)
 			checkFocusOn(t, b, triggerSel, "user_row_menu ("+vp.name+")")
 		}
 	})
 
 	t.Run("confirm_dialog", func(t *testing.T) {
 		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.SetCookies(admin.Cookies())
 		b.Resize(1280, 800)
 		b.Navigate("/settings/users")
@@ -120,53 +121,56 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 		menuSel := `[role="menu"][data-state="open"]`
 		dialogSel := `dialog[open]`
 		controlSel := `dialog[open] button`
-		waitOverlaySelector(t, b, triggerSel)
+		waitForSelector(t, b, triggerSel)
 
-		openDeleteDialog := func() {
-			scrollIntoView(t, b, triggerSel)
-			clickSelector(t, b, triggerSel)
-			waitOverlaySelector(t, b, menuSel)
-			clickMenuItemText(t, b, "Delete")
-			waitOverlaySelector(t, b, dialogSel)
+		openDeleteDialogByTouch := func() {
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, menuSel)
+			tapMenuItemText(t, b, "Delete")
+			waitForSelector(t, b, dialogSel)
 		}
 
 		for _, vp := range testViewports {
 			b.Resize(vp.width, vp.height)
 
-			// Open, check bounds & buttons, close with Cancel button.
-			openDeleteDialog()
+			// Open with touch, check bounds & buttons, close with Cancel button tap.
+			openDeleteDialogByTouch()
 			checkOverlayFits(t, b, "confirm_dialog", vp, dialogSel, dialogSel, controlSel)
-			clickButtonText(t, b, dialogSel, "Cancel")
-			waitOverlaySelectorGone(t, b, dialogSel)
+			tapButtonText(t, b, dialogSel, "Cancel")
+			waitForSelectorGone(t, b, dialogSel)
 
-			// Open, close with backdrop click.
-			openDeleteDialog()
-			clickDialogBackdrop(t, b, dialogSel)
-			waitOverlaySelectorGone(t, b, dialogSel)
+			// Open with touch, close with backdrop tap.
+			openDeleteDialogByTouch()
+			tapDialogBackdrop(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
 
-			// Open, close with Escape.
-			openDeleteDialog()
+			// Open with keyboard (Enter on trigger -> Delete), close with Escape, verify focus returns.
+			focusSelector(t, b, triggerSel)
+			pressKey(t, b, "Enter")
+			waitForSelector(t, b, menuSel)
+			clickMenuItemText(t, b, "Delete")
+			waitForSelector(t, b, dialogSel)
 			pressEscape(t, b)
-			waitOverlaySelectorGone(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
+			checkFocusOn(t, b, triggerSel, "confirm_dialog ("+vp.name+")")
 		}
 	})
 
 	t.Run("form_dialog", func(t *testing.T) {
 		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.SetCookies(admin.Cookies())
 		installAppStubs(t, b, longAppID, longAppName)
 		b.Resize(1280, 800)
 		b.Navigate("/settings/apps/" + longAppID)
 		waitForScreenReady(t, b)
 
-		triggerSel := fmt.Sprintf(`button:has(svg)` /* fallback handled below */)
-		_ = triggerSel
 		dialogSel := `dialog[open]`
 		controlSel := `dialog[open] button, dialog[open] input`
 
 		openUninstallDialog := func() {
-			clickButtonContaining(t, b, "#main", "Uninstall ")
-			waitOverlaySelector(t, b, dialogSel)
+			tapButtonContaining(t, b, "#main", "Uninstall ")
+			waitForSelector(t, b, dialogSel)
 			// Check "Also Purge its App Data" so the ConfirmName form input appears too.
 			var checked bool
 			b.Eval(`(() => {
@@ -184,21 +188,22 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 			b.Resize(vp.width, vp.height)
 			openUninstallDialog()
 			checkOverlayFits(t, b, "form_dialog", vp, dialogSel, dialogSel, controlSel)
-			clickButtonText(t, b, dialogSel, "Cancel")
-			waitOverlaySelectorGone(t, b, dialogSel)
+			tapButtonText(t, b, dialogSel, "Cancel")
+			waitForSelectorGone(t, b, dialogSel)
 
 			// Escape dismisses and returns focus to the Uninstall trigger button.
 			focusButtonContaining(t, b, "#main", "Uninstall ")
 			pressKey(t, b, "Enter")
-			waitOverlaySelector(t, b, dialogSel)
+			waitForSelector(t, b, dialogSel)
 			pressEscape(t, b)
-			waitOverlaySelectorGone(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
 			checkFocusContains(t, b, "Uninstall ", "form_dialog ("+vp.name+")")
 		}
 	})
 
 	t.Run("palette", func(t *testing.T) {
 		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.SetCookies(admin.Cookies())
 		installAppStubs(t, b, longAppID, longAppName)
 		b.Resize(1280, 800)
@@ -213,86 +218,28 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 		for _, vp := range testViewports {
 			b.Resize(vp.width, vp.height)
 
-			// Open with click/tap, check bounds & controls, close with Close button.
-			clickSelector(t, b, triggerSel)
-			waitOverlaySelector(t, b, dialogSel)
+			// Open with touch, check bounds & controls, close with Close button tap.
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, dialogSel)
 			checkOverlayFits(t, b, "palette", vp, dialogSel, scrollSel, controlSel)
-			clickButtonText(t, b, dialogSel, "Close")
-			waitOverlaySelectorGone(t, b, dialogSel)
+			tapButtonText(t, b, dialogSel, "Close")
+			waitForSelectorGone(t, b, dialogSel)
 
-			// Open with click, close with backdrop click.
-			clickSelector(t, b, triggerSel)
-			waitOverlaySelector(t, b, dialogSel)
-			clickDialogBackdrop(t, b, dialogSel)
-			waitOverlaySelectorGone(t, b, dialogSel)
+			// Open with touch, close with backdrop tap.
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, dialogSel)
+			tapDialogBackdrop(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
 
 			// Open with keyboard (Enter on trigger), close with Escape, check focus returns.
 			focusSelector(t, b, triggerSel)
 			pressKey(t, b, "Enter")
-			waitOverlaySelector(t, b, dialogSel)
+			waitForSelector(t, b, dialogSel)
 			pressEscape(t, b)
-			waitOverlaySelectorGone(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
 			checkFocusOn(t, b, triggerSel, "palette ("+vp.name+")")
 		}
 	})
-}
-
-// installAppStubs stubs /api/v1/apps* in the browser so Uninstall and Purge
-// form dialogs and Palette App results can be exercised without a Docker registry.
-func installAppStubs(t *testing.T, b *harness.Browser, appID, appName string) {
-	t.Helper()
-	b.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-		script := fmt.Sprintf(`(() => {
-			const appID = %q;
-			const appName = %q;
-			const apps = Array.from({ length: 8 }, (_, i) => ({
-				id: i === 0 ? appID : appID + "-" + i,
-				name: i === 0 ? appName : appName + " " + i,
-				icon: "",
-				url: "https://example.invalid/" + i,
-				version: "1.0.0",
-			}));
-			const status = {
-				id: appID,
-				name: appName,
-				icon: "",
-				url: "https://example.invalid/0",
-				version: "1.0.0",
-				state: "running",
-				health: "healthy",
-				source: "official",
-				bytes: 1048576,
-				startedAt: new Date().toISOString(),
-			};
-			const origFetch = window.fetch.bind(window);
-			window.fetch = async (input, init) => {
-				const raw = typeof input === "string" ? input : (input && input.url) || "";
-				const u = new URL(raw, location.origin);
-				const ok = (body) => new Response(JSON.stringify(body), {
-					status: 200,
-					headers: { "Content-Type": "application/json" },
-				});
-				if (u.pathname === "/api/v1/apps") {
-					return ok({ apps });
-				}
-				if (u.pathname === "/api/v1/apps/updates") {
-					return ok({ updates: [] });
-				}
-				if (u.pathname === "/api/v1/apps/" + encodeURIComponent(appID)) {
-					return ok({ app: status });
-				}
-				if (u.pathname === "/api/v1/apps/" + encodeURIComponent(appID) + "/restriction") {
-					return ok({ restricted: false, users: [] });
-				}
-				if (u.pathname === "/api/v1/kept-data") {
-					return ok({ keptData: [] });
-				}
-				return origFetch(input, init);
-			};
-		})();`, appID, appName)
-		_, err := page.AddScriptToEvaluateOnNewDocument(script).Do(ctx)
-		return err
-	}))
 }
 
 func checkOverlayFits(t *testing.T, b *harness.Browser, name string, vp viewport, overlaySel, scrollSel, controlSel string) {
@@ -386,39 +333,101 @@ func checkOverlayFits(t *testing.T, b *harness.Browser, name string, vp viewport
 	}
 }
 
-func waitOverlaySelector(t *testing.T, b *harness.Browser, sel string) {
+func tapMenuItemText(t *testing.T, b *harness.Browser, text string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		var ok bool
-		b.Eval(fmt.Sprintf(`!!document.querySelector(%q)`, sel), &ok)
-		if ok {
-			time.Sleep(50 * time.Millisecond)
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	var pt struct {
+		Found bool    `json:"found"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
 	}
-	t.Fatalf("selector %q did not appear within 10s", sel)
+	b.Eval(fmt.Sprintf(`(() => {
+		const items = Array.from(document.querySelectorAll('[role="menu"][data-state="open"] [role="menuitem"]'));
+		const item = items.find(el => (el.innerText || '').includes(%q));
+		if (!item) return { found: false };
+		item.scrollIntoView({ block: 'center', inline: 'center' });
+		const r = item.getBoundingClientRect();
+		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	})()`, text), &pt)
+	if !pt.Found {
+		t.Fatalf("menu item containing %q not found", text)
+	}
+	tapPoint(t, b, pt.X, pt.Y)
 }
 
-func waitOverlaySelectorGone(t *testing.T, b *harness.Browser, sel string) {
+func tapButtonText(t *testing.T, b *harness.Browser, scopeSel, text string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		var ok bool
-		b.Eval(fmt.Sprintf(`!!document.querySelector(%q)`, sel), &ok)
-		if !ok {
-			time.Sleep(50 * time.Millisecond)
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	var pt struct {
+		Found bool    `json:"found"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
 	}
-	t.Fatalf("selector %q did not disappear within 10s", sel)
+	b.Eval(fmt.Sprintf(`(() => {
+		const scope = document.querySelector(%q);
+		if (!scope) return { found: false };
+		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').trim() === %q);
+		if (!btn) return { found: false };
+		btn.scrollIntoView({ block: 'center', inline: 'center' });
+		const r = btn.getBoundingClientRect();
+		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	})()`, scopeSel, text), &pt)
+	if !pt.Found {
+		t.Fatalf("button %q inside %q not found", text, scopeSel)
+	}
+	tapPoint(t, b, pt.X, pt.Y)
 }
 
-func clickSelector(t *testing.T, b *harness.Browser, sel string) {
+func tapButtonContaining(t *testing.T, b *harness.Browser, scopeSel, substr string) {
 	t.Helper()
-	b.Run(chromedp.Click(sel, chromedp.ByQuery))
+	var pt struct {
+		Found bool    `json:"found"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const scope = document.querySelector(%q);
+		if (!scope) return { found: false };
+		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').includes(%q));
+		if (!btn) return { found: false };
+		btn.scrollIntoView({ block: 'center', inline: 'center' });
+		const r = btn.getBoundingClientRect();
+		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	})()`, scopeSel, substr), &pt)
+	if !pt.Found {
+		t.Fatalf("button containing %q inside %q not found", substr, scopeSel)
+	}
+	tapPoint(t, b, pt.X, pt.Y)
+}
+
+func tapOutsideOverlay(t *testing.T, b *harness.Browser, overlaySel string) {
+	t.Helper()
+	var pt struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const el = document.querySelector(%q);
+		const r = el.getBoundingClientRect();
+		const x = r.left > 16 ? 8 : Math.min(window.innerWidth - 8, r.right + 16);
+		const y = r.top > 16 ? 8 : Math.min(window.innerHeight - 8, r.bottom + 16);
+		return { x, y };
+	})()`, overlaySel), &pt)
+	tapPoint(t, b, pt.X, pt.Y)
+}
+
+func tapDialogBackdrop(t *testing.T, b *harness.Browser, dialogSel string) {
+	t.Helper()
+	var pt struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const el = document.querySelector(%q);
+		const r = el.getBoundingClientRect();
+		const x = r.left > 4 ? 2 : (r.right < window.innerWidth - 4 ? window.innerWidth - 2 : 2);
+		const y = r.top > 4 ? 2 : (r.bottom < window.innerHeight - 4 ? window.innerHeight - 2 : 2);
+		return { x, y };
+	})()`, dialogSel), &pt)
+	tapPoint(t, b, pt.X, pt.Y)
 }
 
 func focusSelector(t *testing.T, b *harness.Browser, sel string) {
@@ -435,21 +444,6 @@ func focusSelector(t *testing.T, b *harness.Browser, sel string) {
 	}
 }
 
-func scrollIntoView(t *testing.T, b *harness.Browser, sel string) {
-	t.Helper()
-	var ok bool
-	b.Eval(fmt.Sprintf(`(() => {
-		const el = document.querySelector(%q);
-		if (!el) return false;
-		el.scrollIntoView({ block: 'center' });
-		return true;
-	})()`, sel), &ok)
-	if !ok {
-		t.Fatalf("failed to scroll %q into view", sel)
-	}
-	time.Sleep(50 * time.Millisecond)
-}
-
 func clickMenuItemText(t *testing.T, b *harness.Browser, text string) {
 	t.Helper()
 	var ok bool
@@ -462,39 +456,6 @@ func clickMenuItemText(t *testing.T, b *harness.Browser, text string) {
 	})()`, text), &ok)
 	if !ok {
 		t.Fatalf("menu item containing %q not found", text)
-	}
-}
-
-func clickButtonText(t *testing.T, b *harness.Browser, scopeSel, text string) {
-	t.Helper()
-	var ok bool
-	b.Eval(fmt.Sprintf(`(() => {
-		const scope = document.querySelector(%q);
-		if (!scope) return false;
-		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').trim() === %q);
-		if (!btn) return false;
-		btn.click();
-		return true;
-	})()`, scopeSel, text), &ok)
-	if !ok {
-		t.Fatalf("button %q inside %q not found", text, scopeSel)
-	}
-}
-
-func clickButtonContaining(t *testing.T, b *harness.Browser, scopeSel, substr string) {
-	t.Helper()
-	var ok bool
-	b.Eval(fmt.Sprintf(`(() => {
-		const scope = document.querySelector(%q);
-		if (!scope) return false;
-		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').includes(%q));
-		if (!btn) return false;
-		btn.scrollIntoView({ block: 'center' });
-		btn.click();
-		return true;
-	})()`, scopeSel, substr), &ok)
-	if !ok {
-		t.Fatalf("button containing %q inside %q not found", substr, scopeSel)
 	}
 }
 
@@ -513,39 +474,6 @@ func focusButtonContaining(t *testing.T, b *harness.Browser, scopeSel, substr st
 	if !ok {
 		t.Fatalf("button containing %q inside %q not focused", substr, scopeSel)
 	}
-}
-
-func clickOutsideOverlay(t *testing.T, b *harness.Browser, overlaySel string) {
-	t.Helper()
-	var pt struct {
-		X float64 `json:"x"`
-		Y float64 `json:"y"`
-	}
-	b.Eval(fmt.Sprintf(`(() => {
-		const el = document.querySelector(%q);
-		const r = el.getBoundingClientRect();
-		const x = r.left > 16 ? 8 : Math.min(window.innerWidth - 8, r.right + 16);
-		const y = r.top > 16 ? 8 : Math.min(window.innerHeight - 8, r.bottom + 16);
-		return { x, y };
-	})()`, overlaySel), &pt)
-	b.Run(chromedp.MouseClickXY(pt.X, pt.Y))
-}
-
-func clickDialogBackdrop(t *testing.T, b *harness.Browser, dialogSel string) {
-	t.Helper()
-	var pt struct {
-		X float64 `json:"x"`
-		Y float64 `json:"y"`
-	}
-	b.Eval(fmt.Sprintf(`(() => {
-		const el = document.querySelector(%q);
-		const r = el.getBoundingClientRect();
-		// Pick a point guaranteed to be outside the dialog box (on ::backdrop).
-		const x = r.left > 4 ? 2 : (r.right < window.innerWidth - 4 ? window.innerWidth - 2 : 2);
-		const y = r.top > 4 ? 2 : (r.bottom < window.innerHeight - 4 ? window.innerHeight - 2 : 2);
-		return { x, y };
-	})()`, dialogSel), &pt)
-	b.Run(chromedp.MouseClickXY(pt.X, pt.Y))
 }
 
 func pressEscape(t *testing.T, b *harness.Browser) {

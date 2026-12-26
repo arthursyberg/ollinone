@@ -3,7 +3,7 @@
 package integration
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,32 +11,12 @@ import (
 	"time"
 
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
-	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
 func waitForFlowReady(t *testing.T, b *harness.Browser) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		var ready bool
-		b.Eval(`(() => {
-			if (document.readyState !== 'complete') return false;
-			const main = document.querySelector('main');
-			if (!main) return false;
-			const text = main.innerText || '';
-			if (text.includes('Loading…')) return false;
-			return true;
-		})()`, &ready)
-		if ready {
-			time.Sleep(150 * time.Millisecond)
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	var last string
-	b.Eval(`document.body ? (document.body.innerText || '') : ''`, &last)
-	t.Fatalf("flow screen did not finish loading within 30s; got:\n%s", last)
+	waitForReady(t, b, "main")
 }
 
 func waitForFlowText(t *testing.T, b *harness.Browser, substr string) {
@@ -92,7 +72,6 @@ func checkRecoveryKitAt320(t *testing.T, b *harness.Browser, expectedValues ...s
 		Clipped      []string `json:"clipped"`
 		PrintVisible bool     `json:"printVisible"`
 		DownloadOK   bool     `json:"downloadOK"`
-		DownloadText string   `json:"downloadText"`
 		DownloadErr  string   `json:"downloadErr"`
 	}
 	b.Eval(fmt.Sprintf(`(() => {
@@ -121,7 +100,6 @@ func checkRecoveryKitAt320(t *testing.T, b *harness.Browser, expectedValues ...s
 		const printVisible = !!(printBtn && printBtn.getBoundingClientRect().width > 0 && printBtn.getBoundingClientRect().right <= clientW + 0.5);
 
 		let downloadOK = false;
-		let downloadText = '';
 		let downloadErr = '';
 		if (!dlBtn) {
 			downloadErr = 'Download button not found';
@@ -148,7 +126,7 @@ func checkRecoveryKitAt320(t *testing.T, b *harness.Browser, expectedValues ...s
 				HTMLAnchorElement.prototype.click = origClick;
 			}
 		}
-		return { missing, clipped, printVisible, downloadOK, downloadText, downloadErr };
+		return { missing, clipped, printVisible, downloadOK, downloadErr };
 	})()`, toJSON(expectedValues)), &res)
 
 	if len(res.Missing) > 0 {
@@ -225,17 +203,9 @@ func checkCopyWholeAt320(t *testing.T, b *harness.Browser, expectedValues ...str
 	}
 }
 
-func toJSON(v any) string {
-	switch x := v.(type) {
-	case []string:
-		parts := make([]string, len(x))
-		for i, s := range x {
-			parts[i] = fmt.Sprintf("%q", s)
-		}
-		return "[" + strings.Join(parts, ",") + "]"
-	default:
-		return "[]"
-	}
+func toJSON(ss []string) string {
+	b, _ := json.Marshal(ss)
+	return string(b)
 }
 
 func TestSignInFlowFits(t *testing.T) {
@@ -317,7 +287,7 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 	t.Parallel()
 
 	const longUsername = "alexander-maximilian-von-longname"
-	const memberName = "constantine-bartholomew-member"
+	const userName = "constantine-bartholomew-member"
 	const longAppName = "Very Long Household Application Name That Keeps Going"
 	const longBackupKey = "OLN-BKUP-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-1111-2222"
 
@@ -350,18 +320,18 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 
 		// Error state: mismatched passwords.
 		fillAndSubmit(t, b2, map[string]string{
-			`input[name="username"]`:         memberName,
-			`input[name="newPassword"]`:      "a long member password",
-			`input[name="newPasswordAgain"]`: "different member password",
+			`input[name="username"]`:         userName,
+			`input[name="newPassword"]`:      "a long user password",
+			`input[name="newPasswordAgain"]`: "different user password",
 		}, `button[type="submit"]`)
 		waitForFlowText(t, b2, "same")
 		checkAllViewports(t, b2, "error")
 
-		// Complete join so the member exists for reset-password.
+		// Complete join so the User exists for reset-password.
 		fillAndSubmit(t, b2, map[string]string{
-			`input[name="username"]`:         memberName,
-			`input[name="newPassword"]`:      "a long member password",
-			`input[name="newPasswordAgain"]`: "a long member password",
+			`input[name="username"]`:         userName,
+			`input[name="newPassword"]`:      "a long user password",
+			`input[name="newPasswordAgain"]`: "a long user password",
 		}, `button[type="submit"]`)
 		waitForFlowText(t, b2, "There are no Apps here yet")
 	})
@@ -378,7 +348,7 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 		checkAllViewports(t, b, "incomplete_link")
 
 		// Real password reset link.
-		r := admin.client.Post("/api/v1/users/"+memberName+"/password-reset", nil)
+		r := admin.client.Post("/api/v1/users/"+userName+"/password-reset", nil)
 		wantStatus(t, "create password reset", r, http.StatusCreated)
 		var link linkResponse
 		r.JSON(t, &link)
@@ -392,16 +362,16 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 
 		// Error state: mismatched passwords.
 		fillAndSubmit(t, b2, map[string]string{
-			`input[name="newPassword"]`:      "a brand new member password",
-			`input[name="newPasswordAgain"]`: "another member password",
+			`input[name="newPassword"]`:      "a brand new user password",
+			`input[name="newPasswordAgain"]`: "another user password",
 		}, `button[type="submit"]`)
 		waitForFlowText(t, b2, "same")
 		checkAllViewports(t, b2, "error")
 
 		// Valid password -> done state.
 		fillAndSubmit(t, b2, map[string]string{
-			`input[name="newPassword"]`:      "a brand new member password",
-			`input[name="newPasswordAgain"]`: "a brand new member password",
+			`input[name="newPassword"]`:      "a brand new user password",
+			`input[name="newPasswordAgain"]`: "a brand new user password",
 		}, `button[type="submit"]`)
 		waitForFlowText(t, b2, "Your password is changed")
 		checkAllViewports(t, b2, "done")
@@ -422,24 +392,15 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 		// Update prompt with backupKey (needs save + confirm).
 		b2 := hub.Browser(t)
 		b2.SetCookies(admin.client.Cookies())
-		b2.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(fmt.Sprintf(`
-				(() => {
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						if (url.endsWith("/api/v1/recovery-kit") && (!init || !init.method || init.method === "GET")) {
-							return new Response(JSON.stringify({ backupKeySaved: false, backupKey: %q }), {
-								status: 200,
-								headers: { "Content-Type": "application/json" },
-							});
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`, longBackupKey)).Do(ctx)
-			return err
-		}))
+		stubFetch(t, b2, fmt.Sprintf(`
+			if (url.endsWith("/api/v1/recovery-kit") && (!init || !init.method || init.method === "GET")) {
+				return new Response(JSON.stringify({ backupKeySaved: false, backupKey: %q }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return origFetch(input, init);
+		`, longBackupKey))
 		b2.Resize(1280, 800)
 		b2.Navigate("/recovery-kit")
 		waitForFlowReady(t, b2)
@@ -469,40 +430,31 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 
 		// Open request while signed out -> SignIn with App intro.
 		b2 := hub.Browser(t)
-		b2.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(fmt.Sprintf(`
-				(() => {
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						if (url.includes("/api/v1/app-sign-in/req-")) {
-							return new Response(JSON.stringify({ appId: "org.example.longapp", appName: %q }), {
-								status: 200,
-								headers: { "Content-Type": "application/json" },
-							});
-						}
-						if (url.endsWith("/api/v1/app-sign-in") && init && init.method === "POST") {
-							const body = JSON.parse(init.body || "{}");
-							if (body.request === "req-refused") {
-								return new Response(JSON.stringify({ error: { code: "app_not_allowed", message: "User cannot open this App" } }), {
-									status: 403,
-									headers: { "Content-Type": "application/json" },
-								});
-							}
-							if (body.request === "req-waiting") {
-								return await new Promise(() => {});
-							}
-							return new Response(JSON.stringify({ error: { code: "server_error", message: "Hub could not reach the App" } }), {
-								status: 502,
-								headers: { "Content-Type": "application/json" },
-							});
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`, longAppName)).Do(ctx)
-			return err
-		}))
+		stubFetch(t, b2, fmt.Sprintf(`
+			if (url.includes("/api/v1/app-sign-in/req-")) {
+				return new Response(JSON.stringify({ appId: "org.example.longapp", appName: %q }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (url.endsWith("/api/v1/app-sign-in") && init && init.method === "POST") {
+				const body = JSON.parse(init.body || "{}");
+				if (body.request === "req-refused") {
+					return new Response(JSON.stringify({ error: { code: "app_not_allowed", message: "User cannot open this App" } }), {
+						status: 403,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				if (body.request === "req-waiting") {
+					return await new Promise(() => {});
+				}
+				return new Response(JSON.stringify({ error: { code: "server_error", message: "Hub could not reach the App" } }), {
+					status: 502,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return origFetch(input, init);
+		`, longAppName))
 		b2.Resize(1280, 800)
 		b2.Navigate("/app-sign-in?request=req-open")
 		waitForFlowReady(t, b2)
@@ -573,7 +525,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	t.Parallel()
 
 	const longDomain = "very-long-household-domain-name-for-layout.ollinone-test.example"
-	const longSSHKey = repairKey + "-very-long-comment-on-laptop.local"
+	const longRepairKey = repairKey + "-very-long-comment-on-laptop.local"
 
 	hub := harness.Start(t, harness.WithoutTunnel())
 	home := hub.Home(t)
@@ -639,23 +591,14 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	})
 	t.Run("not_home", func(t *testing.T) {
 		bNotHome := hub.Browser(t)
-		bNotHome.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(`
-				(() => {
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						if (url.endsWith("/api/v1/setup") && (!init || !init.method || init.method === "GET")) {
-							return new Response(JSON.stringify({
-								open: true, step: "tunnel", door: "core", homeNetwork: false, connected: false, claimed: false
-							}), { status: 200, headers: { "Content-Type": "application/json" } });
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`).Do(ctx)
-			return err
-		}))
+		stubFetch(t, bNotHome, `
+			if (url.endsWith("/api/v1/setup") && (!init || !init.method || init.method === "GET")) {
+				return new Response(JSON.stringify({
+					open: true, step: "tunnel", door: "core", homeNetwork: false, connected: false, claimed: false
+				}), { status: 200, headers: { "Content-Type": "application/json" } });
+			}
+			return origFetch(input, init);
+		`)
 		bNotHome.Resize(1280, 800)
 		bNotHome.Navigate("/setup")
 		waitForFlowReady(t, bNotHome)
@@ -722,24 +665,15 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 
 	// Restoring waiting state ("Bringing your Hub back") via stubbed status.
 	bRestoreWait := hub.Browser(t)
-	bRestoreWait.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-		_, err := page.AddScriptToEvaluateOnNewDocument(`
-			(() => {
-				const origFetch = window.fetch.bind(window);
-				window.fetch = async (input, init) => {
-					const url = typeof input === "string" ? input : (input && input.url) || "";
-					if (url.endsWith("/api/v1/setup") && (!init || !init.method || init.method === "GET")) {
-						return new Response(JSON.stringify({
-							open: true, step: "admin", claimed: true, connected: true,
-							canRestore: true, restore: { state: "restoring", backupTakenAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
-						}), { status: 200, headers: { "Content-Type": "application/json" } });
-					}
-					return origFetch(input, init);
-				};
-			})();
-		`).Do(ctx)
-		return err
-	}))
+	stubFetch(t, bRestoreWait, `
+		if (url.endsWith("/api/v1/setup") && (!init || !init.method || init.method === "GET")) {
+			return new Response(JSON.stringify({
+				open: true, step: "admin", claimed: true, connected: true,
+				canRestore: true, restore: { state: "restoring", backupTakenAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+			}), { status: 200, headers: { "Content-Type": "application/json" } });
+		}
+		return origFetch(input, init);
+	`)
 	bRestoreWait.Resize(1280, 800)
 	bRestoreWait.Navigate("/setup")
 	waitForFlowReady(t, bRestoreWait)
@@ -801,17 +735,17 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if strings.Contains(bodyText, "Add a Repair Key?") {
-		checkAllViewports(t, b2, "step6_ssh_key")
-		// Error state: invalid SSH key.
+		checkAllViewports(t, b2, "step6_repair_key")
+		// Error state: invalid Repair Key.
 		setFieldAndSubmit(t, b2, map[string]string{
 			`textarea[name="key"]`: "not-an-ssh-key",
 		}, `button[type="submit"]`)
 		waitForAlert(t, b2)
 		checkAllViewports(t, b2, "step6_error")
 
-		// Valid long SSH key -> Finished.
+		// Valid long Repair Key -> Finished.
 		setFieldAndSubmit(t, b2, map[string]string{
-			`textarea[name="key"]`: longSSHKey,
+			`textarea[name="key"]`: longRepairKey,
 		}, `button[type="submit"]`)
 		waitForFlowText(t, b2, "Your Hub is ready")
 	}
@@ -831,23 +765,14 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 	t.Run("tunnel_change", func(t *testing.T) {
 		// Waiting ("Finishing the change").
 		bWait := hub.Browser(t)
-		bWait.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(`
-				(() => {
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						if (url.includes("/api/v1/tunnel/change/verify")) {
-							return new Response(JSON.stringify({ error: { code: "change_connecting", message: "Still connecting" } }), {
-								status: 503, headers: { "Content-Type": "application/json" },
-							});
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`).Do(ctx)
-			return err
-		}))
+		stubFetch(t, bWait, `
+			if (url.includes("/api/v1/tunnel/change/verify")) {
+				return new Response(JSON.stringify({ error: { code: "change_connecting", message: "Still connecting" } }), {
+					status: 503, headers: { "Content-Type": "application/json" },
+				});
+			}
+			return origFetch(input, init);
+		`)
 		bWait.Resize(1280, 800)
 		bWait.Navigate("/tunnel-change?token=tok-wait")
 		waitForFlowReady(t, bWait)
@@ -856,24 +781,15 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 
 		// Done ("The Tunnel is changed") with long hubUrl and warning.
 		bDone := hub.Browser(t)
-		bDone.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(fmt.Sprintf(`
-				(() => {
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						if (url.includes("/api/v1/tunnel/change/verify")) {
-							return new Response(JSON.stringify({
-								hubUrl: "https://hub.%s",
-								warning: "Apps are still restarting on the new domain."
-							}), { status: 200, headers: { "Content-Type": "application/json" } });
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`, longDomain)).Do(ctx)
-			return err
-		}))
+		stubFetch(t, bDone, fmt.Sprintf(`
+			if (url.includes("/api/v1/tunnel/change/verify")) {
+				return new Response(JSON.stringify({
+					hubUrl: "https://hub.%s",
+					warning: "Apps are still restarting on the new domain."
+				}), { status: 200, headers: { "Content-Type": "application/json" } });
+			}
+			return origFetch(input, init);
+		`, longDomain))
 		bDone.Resize(1280, 800)
 		bDone.Navigate("/tunnel-change?token=tok-done")
 		waitForFlowReady(t, bDone)

@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"context"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,8 +12,6 @@ import (
 	"time"
 
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
-	"github.com/chromedp/cdproto/page"
-	"github.com/chromedp/chromedp"
 )
 
 type viewport struct {
@@ -96,36 +93,43 @@ func TestEverySignedInScreenFits(t *testing.T) {
 		})
 	}
 
+	t.Run("/settings/apps/"+longAppID, func(t *testing.T) {
+		b := hub.Browser(t)
+		b.SetCookies(admin.Cookies())
+		installAppStubs(t, b, longAppID, longAppName)
+		b.Resize(1280, 800)
+		b.Navigate("/settings/apps/" + longAppID)
+		waitForScreenReady(t, b)
+
+		for _, vp := range testViewports {
+			t.Run(vp.name, func(t *testing.T) {
+				b.Resize(vp.width, vp.height)
+				checkScreenFits(t, b, "/settings/apps/"+longAppID, vp)
+			})
+		}
+	})
+
 	t.Run("top_bar_two_digit_alerts_at_320", func(t *testing.T) {
 		b := hub.Browser(t)
 		b.SetCookies(admin.Cookies())
 		// Return 12 alerts for /api/v1/alerts to exercise a two-digit Alert
 		// count in the top bar on a real Hub page.
-		b.Run(chromedp.ActionFunc(func(ctx context.Context) error {
-			_, err := page.AddScriptToEvaluateOnNewDocument(`
-				(() => {
-					const origFetch = window.fetch.bind(window);
-					window.fetch = async (input, init) => {
-						const url = typeof input === "string" ? input : (input && input.url) || "";
-						if (url.endsWith("/api/v1/alerts")) {
-							const alerts = Array.from({ length: 12 }, (_, i) => ({
-								kind: "disk_nearly_full",
-								subject: "disk-" + i,
-								message: "Disk nearly full " + i,
-								raisedAt: new Date().toISOString(),
-								updatedAt: new Date().toISOString(),
-							}));
-							return new Response(JSON.stringify({ alerts }), {
-								status: 200,
-								headers: { "Content-Type": "application/json" },
-							});
-						}
-						return origFetch(input, init);
-					};
-				})();
-			`).Do(ctx)
-			return err
-		}))
+		stubFetch(t, b, `
+			if (url.endsWith("/api/v1/alerts")) {
+				const alerts = Array.from({ length: 12 }, (_, i) => ({
+					kind: "disk_nearly_full",
+					subject: "disk-" + i,
+					message: "Disk nearly full " + i,
+					raisedAt: new Date().toISOString(),
+					updatedAt: new Date().toISOString(),
+				}));
+				return new Response(JSON.stringify({ alerts }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return origFetch(input, init);
+		`)
 		b.Resize(320, 568)
 		b.Navigate("/")
 		waitForScreenReady(t, b)
@@ -203,25 +207,7 @@ func TestEverySignedInScreenFits(t *testing.T) {
 
 func waitForScreenReady(t *testing.T, b *harness.Browser) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		var ready bool
-		b.Eval(`(() => {
-			if (document.readyState !== 'complete') return false;
-			const main = document.querySelector('#main');
-			if (!main) return false;
-			const text = main.innerText || '';
-			if (text.includes('Loading…')) return false;
-			return true;
-		})()`, &ready)
-		if ready {
-			// Allow a brief paint settle after lazy chunks / API responses.
-			time.Sleep(150 * time.Millisecond)
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("screen did not finish loading within 15s")
+	waitForReady(t, b, "#main")
 }
 
 func checkScreenFits(t *testing.T, b *harness.Browser, screen string, vp viewport) {
