@@ -16,6 +16,7 @@ function DropdownMenuTrigger(props: React.ComponentProps<typeof DropdownMenuPrim
 function DropdownMenuContent({
   className,
   sideOffset = 8,
+  collisionPadding = 8,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
   return (
@@ -23,8 +24,9 @@ function DropdownMenuContent({
       <DropdownMenuPrimitive.Content
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         className={cn(
-          "z-50 min-w-48 overflow-hidden rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-soft outline-none",
+          "z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-48 max-w-[min(22rem,calc(100vw-1rem))] overflow-y-auto rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-soft outline-none",
           className,
         )}
         {...props}
@@ -37,7 +39,7 @@ function DropdownMenuLabel({ className, ...props }: React.ComponentProps<typeof 
   return (
     <DropdownMenuPrimitive.Label
       data-slot="dropdown-menu-label"
-      className={cn("px-3 py-2 text-sm text-muted-foreground", className)}
+      className={cn("px-3 py-2 text-sm text-muted-foreground [overflow-wrap:anywhere]", className)}
       {...props}
     />
   );
@@ -48,7 +50,7 @@ function DropdownMenuItem({ className, ...props }: React.ComponentProps<typeof D
     <DropdownMenuPrimitive.Item
       data-slot="dropdown-menu-item"
       className={cn(
-        "focus-inset flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-3 text-[15px] font-semibold select-none data-[disabled]:opacity-50 data-[highlighted]:bg-secondary [&_svg]:size-5 [&_svg]:text-muted-foreground",
+        "focus-inset flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-[15px] font-semibold select-none [overflow-wrap:anywhere] data-[disabled]:opacity-50 data-[highlighted]:bg-secondary [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
         className,
       )}
       {...props}
