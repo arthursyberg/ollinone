@@ -48,6 +48,7 @@ func (h *Hub) Browser(t testing.TB) *Browser {
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ProxyServer(proxy.URL),
 		chromedp.Flag("ignore-certificate-errors-spki-list", proxy.SPKI),
+		chromedp.Flag("disable-features", "HttpsUpgrades,HttpsFirstBalancedModeAutoEnable"),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
 		chromedp.Headless,
@@ -133,6 +134,17 @@ func (b *Browser) Navigate(path string) {
 	)
 }
 
+// NavigateHome opens path at the Core's own address (plain HTTP on the home
+// network) and waits for the document to finish loading.
+func (b *Browser) NavigateHome(path string) {
+	b.t.Helper()
+	target := "http://" + b.hub.HomeHost + path
+	b.Run(
+		chromedp.Navigate(target),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+	)
+}
+
 // Eval evaluates a JavaScript expression in the current page and stores the
 // JSON-decoded result in res.
 func (b *Browser) Eval(expr string, res any) {
@@ -205,14 +217,22 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 		NextProtos:   []string{"http/1.1"},
 	}
 
-	tr := h.Transport()
-	rp := &httputil.ReverseProxy{
+	edgeRP := &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
 			req.URL.Scheme = "https"
 			req.URL.Host = req.Host
 			req.RequestURI = ""
 		},
-		Transport:     tr,
+		Transport:     h.Transport(),
+		FlushInterval: -1,
+	}
+	homeRP := &httputil.ReverseProxy{
+		Director: func(req *http.Request) {
+			req.URL.Scheme = "http"
+			req.URL.Host = req.Host
+			req.RequestURI = ""
+		},
+		Transport:     h.homeTransport(),
 		FlushInterval: -1,
 	}
 
@@ -224,7 +244,15 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodConnect {
-				rp.ServeHTTP(w, r)
+				host := r.Host
+				if hPort, _, err := net.SplitHostPort(host); err == nil {
+					host = hPort
+				}
+				if host == h.HomeHost {
+					homeRP.ServeHTTP(w, r)
+					return
+				}
+				edgeRP.ServeHTTP(w, r)
 				return
 			}
 			hj, ok := w.(http.Hijacker)
@@ -243,7 +271,7 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 				_ = buf
 			}
 			tlsConn := tls.Server(conn, tlsCfg)
-			inner := &http.Server{Handler: rp}
+			inner := &http.Server{Handler: edgeRP}
 			_ = inner.Serve(&singleConnListener{conn: tlsConn})
 		}),
 	}
