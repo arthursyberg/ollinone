@@ -557,7 +557,7 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapRole(t, b, "link", "Fixture Notes")
 		waitAppURL := "https://notes." + hub.Domain
 		waitForURLPrefix(t, b, waitAppURL)
-		b.Run(chromedp.Navigate(waitAppURL + "/login"))
+		b.NavigateURL(waitAppURL + "/login")
 		waitForURLPrefix(t, b, waitAppURL+"/me")
 		var body string
 		b.Eval(`document.body.innerText`, &body)
@@ -668,7 +668,7 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyEnter(t, b)
 		waitAppURL := "https://notes." + hub.Domain
 		waitForURLPrefix(t, b, waitAppURL)
-		b.Run(chromedp.Navigate(waitAppURL + "/login"))
+		b.NavigateURL(waitAppURL + "/login")
 		waitForURLPrefix(t, b, waitAppURL+"/me")
 		var body string
 		b.Eval(`document.body.innerText`, &body)

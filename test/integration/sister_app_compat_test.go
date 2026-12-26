@@ -238,6 +238,25 @@ func appTokensForUser(t *testing.T, hub *harness.Hub, user *harness.Client, clie
 	return tokens.AccessToken, tokens.RefreshToken
 }
 
+func introspectToken(t *testing.T, hub *harness.Hub, clientID, clientSecret, token string) bool {
+	t.Helper()
+	inside := "http://" + hub.HomeHost + ":8082"
+	creds := base64.StdEncoding.EncodeToString([]byte(clientID + ":" + clientSecret))
+	r := hub.Inside(t).DoURLWithHeaders(http.MethodPost, inside+"/oidc/oauth/introspect",
+		strings.NewReader(url.Values{"token": {token}}.Encode()),
+		http.Header{
+			"Content-Type":  {"application/x-www-form-urlencoded"},
+			"Authorization": {"Basic " + creds},
+		},
+	)
+	wantStatus(t, "introspecting token as App", r, http.StatusOK)
+	var intro struct {
+		Active bool `json:"active"`
+	}
+	r.JSON(t, &intro)
+	return intro.Active
+}
+
 // assertPhoneTokensRefused checks that a phone's access and refresh tokens are
 // refused both when presented as the phone and when presented as the App.
 func assertPhoneTokensRefused(t *testing.T, hub *harness.Hub, clientID, clientSecret, phoneAccess, phoneRefresh string) {
@@ -263,18 +282,8 @@ func assertPhoneTokensRefused(t *testing.T, hub *harness.Hub, clientID, clientSe
 		http.Header{"Authorization": {"Bearer " + phoneAccess}}); r.StatusCode == http.StatusOK {
 		t.Errorf("phone access token accepted at userinfo: %s", r.Body)
 	}
-	r := hub.Inside(t).PostForm(inside+"/oidc/oauth/introspect", url.Values{
-		"token":         {phoneAccess},
-		"client_id":     {clientID},
-		"client_secret": {clientSecret},
-	})
-	wantStatus(t, "introspecting phone access token as App", r, http.StatusOK)
-	var intro struct {
-		Active bool `json:"active"`
-	}
-	r.JSON(t, &intro)
-	if intro.Active {
-		t.Errorf("phone access token still active when introspected as App: %s", r.Body)
+	if introspectToken(t, hub, clientID, clientSecret, phoneAccess) {
+		t.Errorf("phone access token still active when introspected as App")
 	}
 }
 
@@ -361,20 +370,10 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
 	}
 	inside := "http://" + hub.HomeHost + ":8082"
-	r := hub.Inside(t).PostForm(inside+"/oidc/oauth/introspect", url.Values{
-		"token":         {appAccess},
-		"client_id":     {clientID},
-		"client_secret": {clientSecret},
-	})
-	wantStatus(t, "introspecting App access token", r, http.StatusOK)
-	var intro struct {
-		Active bool `json:"active"`
+	if !introspectToken(t, hub, clientID, clientSecret, appAccess) {
+		t.Fatalf("App access token inactive after update")
 	}
-	r.JSON(t, &intro)
-	if !intro.Active {
-		t.Fatalf("App access token inactive after update: %s", r.Body)
-	}
-	r = hub.Inside(t).PostForm(inside+"/oidc/oauth/token", url.Values{
+	r := hub.Inside(t).PostForm(inside+"/oidc/oauth/token", url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {appRefresh},
 		"client_id":     {clientID},

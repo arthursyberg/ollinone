@@ -90,6 +90,7 @@ func installAppStubs(t *testing.T, b *harness.Browser, appID, appName string) {
 func waitForReady(t *testing.T, b *harness.Browser, containerSel string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
+	reloaded := false
 	script := fmt.Sprintf(`(() => {
 		if (document.readyState !== 'complete') return false;
 		const el = document.querySelector(%q);
@@ -104,6 +105,10 @@ func waitForReady(t *testing.T, b *harness.Browser, containerSel string) {
 		if ready {
 			time.Sleep(150 * time.Millisecond)
 			return
+		}
+		if !reloaded && time.Until(deadline) < 15*time.Second {
+			reloaded = true
+			b.Run(chromedp.Reload())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

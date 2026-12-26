@@ -138,6 +138,13 @@ func (b *Browser) NavigateHome(path string) {
 	b.navigate("http://" + b.hub.HomeHost + path)
 }
 
+// NavigateURL opens an absolute URL and waits for the document to finish
+// loading, retrying transient ERR_NETWORK_CHANGED errors.
+func (b *Browser) NavigateURL(fullURL string) {
+	b.t.Helper()
+	b.navigate(fullURL)
+}
+
 func (b *Browser) navigate(target string) {
 	b.t.Helper()
 	var err error
