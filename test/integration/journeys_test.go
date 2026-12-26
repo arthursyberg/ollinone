@@ -546,15 +546,15 @@ func TestMainTasksTouch320(t *testing.T) {
 		b.SetCookies(fa.client.Cookies())
 		b.Navigate("/")
 
-		// Install Notes from the Shop with touch alone at 320px.
+		// Install Fixture Notes from the Shop with touch alone at 320px.
 		tapRole(t, b, "link", "Shop")
-		tapRole(t, b, "link", "Notes")
-		tapRole(t, b, "button", "Install Notes")
-		waitForRole(t, b, "link", "Open Notes")
+		tapRole(t, b, "link", "Fixture Notes")
+		tapRole(t, b, "button", "Install Fixture Notes")
+		waitForRole(t, b, "link", "Open Fixture Notes")
 
-		// Go Home, open Notes from the Launcher, and land in it signed in.
+		// Go Home, open Fixture Notes from the Launcher, and land in it signed in.
 		tapRole(t, b, "link", "Home")
-		tapRole(t, b, "link", "Notes")
+		tapRole(t, b, "link", "Fixture Notes")
 		waitAppURL := "https://notes." + hub.Domain
 		waitForURLPrefix(t, b, waitAppURL)
 		b.Run(chromedp.Navigate(waitAppURL + "/login"))
@@ -652,19 +652,19 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		b.SetCookies(fa.client.Cookies())
 		b.Navigate("/")
 
-		// Install Notes from the Shop with keyboard alone at 1280px.
+		// Install Fixture Notes from the Shop with keyboard alone at 1280px.
 		keyTabToRole(t, b, "link", "Shop")
 		keyEnter(t, b)
-		keyTabToRole(t, b, "link", "Notes")
+		keyTabToRole(t, b, "link", "Fixture Notes")
 		keyEnter(t, b)
-		keyTabToRole(t, b, "button", "Install Notes")
+		keyTabToRole(t, b, "button", "Install Fixture Notes")
 		keyEnter(t, b)
-		waitForRole(t, b, "link", "Open Notes")
+		waitForRole(t, b, "link", "Open Fixture Notes")
 
-		// Go Home, open Notes from the Launcher, and land in it signed in.
+		// Go Home, open Fixture Notes from the Launcher, and land in it signed in.
 		keyTabToRole(t, b, "link", "Home")
 		keyEnter(t, b)
-		keyTabToRole(t, b, "link", "Notes")
+		keyTabToRole(t, b, "link", "Fixture Notes")
 		keyEnter(t, b)
 		waitAppURL := "https://notes." + hub.Domain
 		waitForURLPrefix(t, b, waitAppURL)
