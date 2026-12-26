@@ -33,7 +33,6 @@ type shopListing struct {
 		Storage   []string
 		Secrets   []string
 	}
-	SisterApp *struct{ AppStore, PlayStore string }
 	Installed bool
 }
 
@@ -61,15 +60,12 @@ func listingIDs(apps []shopListing) string {
 
 // otherApp turns the fixture App into a different App: its own id, name,
 // address and category.
-func otherApp(id, name, address, category string, sister bool) func(string) string {
+func otherApp(id, name, address, category string) func(string) string {
 	return func(m string) string {
 		m = strings.Replace(m, "id: "+notesID, "id: "+id, 1)
 		m = strings.Replace(m, "name: Fixture Notes", "name: "+name, 1)
 		m = strings.Replace(m, "address: notes", "address: "+address, 1)
 		m = strings.Replace(m, "category: testing", "category: "+category, 1)
-		if sister {
-			m += "\nsisterApp:\n  id: " + id + ".mobile\n  stores:\n    playStore: https://play.google.com/store/apps/details?id=" + id + ".mobile\n"
-		}
 		return m
 	}
 }
@@ -81,7 +77,7 @@ func TestTheShopListsBothSourcesAndFindsApps(t *testing.T) {
 		// The same App in both Sources is listed once, as Official.
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK,
-			Edit: otherApp("org.example.photos", "Photo Album", "photos", "media", true)},
+			Edit: otherApp("org.example.photos", "Photo Album", "photos", "media")},
 	)
 	hub := harness.Start(t, harness.WithOfficialSource(official), harness.WithCommunitySource(community),
 		harness.WithEnv("OLLINONE_SOURCES_REFRESH_INTERVAL", "2s"))
@@ -128,14 +124,6 @@ func TestTheShopListsBothSourcesAndFindsApps(t *testing.T) {
 		strings.Join(p.Needs.Storage, ",") != "files" || strings.Join(p.Needs.Secrets, ",") != "cookie-key" {
 		t.Fatalf("App page needs = %+v", p.Needs)
 	}
-	if p.SisterApp == nil || !strings.Contains(p.SisterApp.PlayStore, "org.example.photos.mobile") {
-		t.Fatalf("App page Sister App = %+v, want the Play Store link", p.SisterApp)
-	}
-	var notesPage struct{ App shopListing }
-	admin.Get("/api/v1/shop/"+notesID).JSON(t, &notesPage)
-	if notesPage.App.SisterApp != nil {
-		t.Fatalf("an App without a Sister App shows %+v", notesPage.App.SisterApp)
-	}
 	if r := admin.Get("/api/v1/shop/org.example.unlisted"); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("an unlisted App's page: %s", r.Status)
 	}
@@ -167,9 +155,9 @@ func TestTheShopListsBothSourcesAndFindsApps(t *testing.T) {
 	// A newly published App appears without anyone refreshing.
 	harness.PublishToSource(t, community,
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK,
-			Edit: otherApp("org.example.photos", "Photo Album", "photos", "media", true)},
+			Edit: otherApp("org.example.photos", "Photo Album", "photos", "media")},
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK,
-			Edit: otherApp("org.example.recipes", "Recipes", "recipes", "food", false)},
+			Edit: otherApp("org.example.recipes", "Recipes", "recipes", "food")},
 	)
 	deadline := time.Now().Add(time.Minute)
 	for {

@@ -156,7 +156,7 @@ func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Mani
 	for _, s := range settings {
 		env = append(env, s.Key+"="+s.Value)
 	}
-	// Registering again keeps the client's tokens, so Users and phones
+	// Registering again keeps the client's tokens, so Users
 	// stay signed in; only its secret is new.
 	creds, err := l.clients.Register(ctx, m.ID, l.redirectURIs(host, m.OIDC.RedirectPaths))
 	if err != nil {
@@ -177,8 +177,8 @@ func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Mani
 	}
 	upstream := net.JoinHostPort(l.docker.containerName(m.ID, webImage(m).Name), fmt.Sprint(m.Web.Port))
 	if _, err := l.db.Exec(ctx, `UPDATE apps SET version = $2, name = $3, host = $4, upstream = $5,
-		health_check = $6, sister_app = $7, notice_endpoint = $8, manifest = $9 WHERE id = $1`,
-		m.ID, m.Version, m.Name, host, upstream, m.Web.HealthCheck, m.SisterApp, m.Notices.Endpoint, manifest); err != nil {
+		health_check = $6, notice_endpoint = $7, manifest = $8 WHERE id = $1`,
+		m.ID, m.Version, m.Name, host, upstream, m.Web.HealthCheck, m.Notices.Endpoint, manifest); err != nil {
 		return err
 	}
 	createErr := l.docker.createApp(ctx, m, env, data.Volumes, l.caddyAliases())

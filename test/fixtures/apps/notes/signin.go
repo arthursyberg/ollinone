@@ -6,13 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
-	rpclient "github.com/zitadel/oidc/v3/pkg/client"
 	"github.com/zitadel/oidc/v3/pkg/client/rp"
-	"github.com/zitadel/oidc/v3/pkg/client/rs"
 	httphelper "github.com/zitadel/oidc/v3/pkg/http"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 )
@@ -26,13 +23,9 @@ import (
 //	GET /auth/callback  where the Hub sends the User back
 //	GET /me             who is signed in: from the ID token, and from the
 //	                    Hub's userinfo endpoint with the access token
-//	GET /phone/me       who the Sister App presenting an access token
-//	                    (Authorization: Bearer) is, by introspecting it at
-//	                    the Hub with the App's own credentials
 type signIn struct {
 	mu       sync.Mutex
 	party    rp.RelyingParty
-	resource rs.ResourceServer
 	sessions map[string]session
 }
 
@@ -63,7 +56,6 @@ func newSignIn(mux *http.ServeMux) *signIn {
 		rp.CodeExchangeHandler(s.signedIn, party)(w, r)
 	})
 	mux.HandleFunc("GET /me", s.me)
-	mux.HandleFunc("GET /phone/me", s.phoneMe)
 	return s
 }
 
@@ -84,43 +76,6 @@ func (c insideCore) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // discoveryURL is where the App's server discovers the Hub's issuer.
 func discoveryURL() string { return os.Getenv("OLLINONE_OIDC_DISCOVERY_URL") }
-
-// phoneMe answers a Sister App's request: the App accepts an access token
-// only if the Hub says it is live and was issued for this App.
-func (s *signIn) phoneMe(w http.ResponseWriter, r *http.Request) {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		http.Error(w, "no access token", http.StatusUnauthorized)
-		return
-	}
-	s.mu.Lock()
-	if s.resource == nil {
-		client := hubClient()
-		hub, err := rpclient.Discover(r.Context(), os.Getenv("OLLINONE_OIDC_ISSUER"), client, discoveryURL())
-		if err == nil {
-			s.resource, err = rs.NewResourceServerClientCredentials(r.Context(), os.Getenv("OLLINONE_OIDC_ISSUER"),
-				os.Getenv("OLLINONE_OIDC_CLIENT_ID"), os.Getenv("OLLINONE_OIDC_CLIENT_SECRET"), rs.WithClient(client),
-				rs.WithStaticEndpoints(hub.TokenEndpoint, hub.IntrospectionEndpoint))
-		}
-		if err != nil {
-			s.mu.Unlock()
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-	}
-	resource := s.resource
-	s.mu.Unlock()
-	in, err := rs.Introspect[*oidc.IntrospectionResponse](r.Context(), resource, token)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	if !in.Active {
-		http.Error(w, "the access token is not live", http.StatusUnauthorized)
-		return
-	}
-	writeJSON(w, map[string]any{"subject": in.Subject, "username": in.PreferredUsername, "clientId": in.ClientID})
-}
 
 // relyingParty discovers the Hub on first use rather than at start, so the
 // App passes its health check before its route and the Hub's name exist.

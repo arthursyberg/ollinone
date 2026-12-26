@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
-	"github.com/arthursyberg/OllinOne/internal/pairing"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
@@ -41,9 +40,7 @@ type shopAppJSON struct {
 	Icon        string    `json:"icon"`
 	Screenshots []string  `json:"screenshots"`
 	Needs       needsJSON `json:"needs"`
-	// SisterApp is set when the App has a phone app, connected by Pairing.
-	SisterApp *sisterAppJSON `json:"sisterApp"`
-	Installed bool           `json:"installed"`
+	Installed   bool      `json:"installed"`
 	// KeptData says installing it picks up App Data it kept when it was
 	// Uninstalled.
 	KeptData bool          `json:"keptData"`
@@ -62,11 +59,6 @@ type databaseJSON struct {
 	Engine string `json:"engine"`
 }
 
-type sisterAppJSON struct {
-	AppStore  string `json:"appStore,omitempty"`
-	PlayStore string `json:"playStore,omitempty"`
-}
-
 // settingJSON is a setting the install screen asks the Admin for.
 type settingJSON struct {
 	Key      string `json:"key"`
@@ -82,35 +74,16 @@ type appJSON struct {
 	Version string `json:"version"`
 	Source  string `json:"source"`
 	URL     string `json:"url"`
-	// SisterApp is the App's phone app, or null: an App with one offers
-	// "Connect phone".
-	SisterApp *apppackage.SisterApp `json:"sisterApp"`
-	// Pairing is what "Connect phone" shows, or null for an App without a
-	// Sister App.
-	Pairing *pairingJSON `json:"pairing"`
 	// Icon is the Hub's address for the App's icon, for the launcher. It
 	// answers 404 when the App's Source no longer lists an icon for it.
 	Icon string `json:"icon"`
 }
 
-// pairingJSON tells a phone which Hub and which App to connect to: URI is
-// the QR code's text, Hub the Hub's address for a User to type instead.
-// Neither is secret, and both last as long as the Hub keeps its domain.
-type pairingJSON struct {
-	Hub string `json:"hub"`
-	URI string `json:"uri"`
-}
-
 func (s *server) toAppJSON(a lifecycle.App) appJSON {
-	out := appJSON{
-		ID: a.ID, Name: a.Name, Version: a.Version, Source: string(a.Source), URL: a.URL, SisterApp: a.SisterApp,
+	return appJSON{
+		ID: a.ID, Name: a.Name, Version: a.Version, Source: string(a.Source), URL: a.URL,
 		Icon: Prefix + "/apps/" + url.PathEscape(a.ID) + "/icon",
 	}
-	if a.SisterApp != nil {
-		hub := s.OIDC.HubURL()
-		out.Pairing = &pairingJSON{Hub: hub, URI: pairing.URI(hub, a.ID)}
-	}
-	return out
 }
 
 // getShop lists the Apps the Sources offer, narrowed by the query
@@ -268,10 +241,6 @@ func (s *server) shopApps(w http.ResponseWriter, r *http.Request, listings []sou
 		for _, sec := range m.Needs.Secrets {
 			needs.Secrets = append(needs.Secrets, sec.Name)
 		}
-		var sister *sisterAppJSON
-		if m.SisterApp != nil {
-			sister = &sisterAppJSON{AppStore: m.SisterApp.Stores.AppStore, PlayStore: m.SisterApp.Stores.PlayStore}
-		}
 		icon := ""
 		if m.Icon != "" {
 			icon = file(m.Icon)
@@ -280,7 +249,7 @@ func (s *server) shopApps(w http.ResponseWriter, r *http.Request, listings []sou
 			ID: m.ID, Name: m.Name, Version: m.Version, Description: m.Description,
 			Category: m.Category, License: m.License, Author: m.Author,
 			Source: string(l.Source), Unreviewed: l.Unreviewed(),
-			Icon: icon, Screenshots: screenshots, Needs: needs, SisterApp: sister,
+			Icon: icon, Screenshots: screenshots, Needs: needs,
 			Installed: isInstalled[m.ID], KeptData: kept[m.ID], Settings: settings,
 		})
 	}

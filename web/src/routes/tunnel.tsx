@@ -206,9 +206,8 @@ function ChangeForm({ tunnel, onStarted }: { tunnel: Tunnel; onStarted: (change:
           <>
             <p>Once the new domain works:</p>
             <ul className="list-disc pl-5">
-              <li>every App restarts, at its new address;</li>
-              <li>every User signs in again;</li>
-              <li>phones must be paired again.</li>
+              <li>every App restarts, at its new address, and</li>
+              <li>every User signs in again.</li>
             </ul>
           </>
         ) : (

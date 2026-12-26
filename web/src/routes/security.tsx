@@ -1,10 +1,8 @@
 import { KeyRound, Laptop, ShieldCheck, ShieldOff } from "lucide-react";
 import * as React from "react";
-import { Link } from "react-router";
 
-import { api, type Device, type SessionInfo } from "@/api";
+import { api, type SessionInfo } from "@/api";
 import { Ago } from "@/components/ago";
-import { DeviceList } from "@/components/device-list";
 import { LoadFailed } from "@/components/load-failed";
 import { NewPasswordFields, newPassword } from "@/components/new-password";
 import { PageHeader, SectionHeading } from "@/components/page-header";
@@ -14,15 +12,13 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useHubApps } from "@/hub-apps";
 import { whenDay } from "@/lib/format";
 import { useAction } from "@/lib/use-action";
 import { errorText, useSession, useUser } from "@/session";
 
 /**
  * SecurityPage is a User's own "Password and sign-in": two-factor
- * sign-in, where they are signed in, the phones they connected by
- * Pairing, and changing their password.
+ * sign-in, where they are signed in, and changing their password.
  */
 export function SecurityPage() {
   const { userChanged } = useSession();
@@ -39,7 +35,6 @@ export function SecurityPage() {
       <PageHeader title="Password and sign-in" lede="How you sign in to this Hub, and where you are signed in." />
       <SecondFactor />
       <Sessions />
-      <Phones />
       <ChangePassword />
     </div>
   );
@@ -267,49 +262,6 @@ function Sessions() {
   );
 }
 
-function Phones() {
-  const { mine, reload } = useHubApps();
-  React.useEffect(() => void reload(), [reload]);
-  const apps = mine.state === "loaded" ? mine.data.filter((a) => a.pairing) : [];
-  const [devices, setDevices] = React.useState<Loaded<Device>>({ state: "loading" });
-  const load = React.useCallback(() => {
-    api
-      .devices()
-      .then(({ devices }) => setDevices({ state: "loaded", items: devices }))
-      .catch((err) => setDevices({ state: "failed", message: errorText(err) }));
-  }, []);
-  React.useEffect(load, [load]);
-  const disconnect = useAction(async (d: Device) => {
-    await api.disconnectDevice(d.id);
-    load();
-  });
-
-  return (
-    <section aria-labelledby="phones" className="flex flex-col gap-3">
-      <SectionHeading
-        id="phones"
-        title="Connected phones"
-        lede="Disconnecting a phone signs its app out at once."
-      />
-      {disconnect.error && <Alert variant="destructive">{disconnect.error}</Alert>}
-      <LoadedList list={devices} retry={load}>
-        {(items: Device[]) => (
-          <DeviceList devices={items} onDisconnect={disconnect.run} />
-        )}
-      </LoadedList>
-      {apps.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {apps.map((a) => (
-            <Button key={a.id} asChild variant="secondary" size="sm">
-              <Link to={`/pairing/${encodeURIComponent(a.id)}`}>Connect a phone to {a.name}</Link>
-            </Button>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 function LoadedList<T>({
   list,
   retry,
@@ -338,7 +290,7 @@ function ChangePassword() {
       <SectionHeading
         id="password"
         title="Change your password"
-        lede="This signs you out of every other browser. Connected phones stay connected: disconnect any you no longer trust above."
+        lede="This signs you out of every other browser."
       />
       <Card className="p-5">
         <form

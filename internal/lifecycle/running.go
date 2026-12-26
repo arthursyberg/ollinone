@@ -77,13 +77,6 @@ func (l *Lifecycle) installedApps(ctx context.Context) ([]installedApp, error) {
 	return l.queryInstalled(ctx, ``)
 }
 
-// URL is the address the installed App with this id is served at, or
-// ErrNotInstalled.
-func (l *Lifecycle) URL(ctx context.Context, appID string) (string, error) {
-	a, err := l.installed(ctx, appID)
-	return a.URL, err
-}
-
 // installed returns the installed App with this id, or ErrNotInstalled.
 func (l *Lifecycle) installed(ctx context.Context, appID string) (installedApp, error) {
 	apps, err := l.queryInstalled(ctx, `AND id = $1`, appID)
@@ -97,14 +90,14 @@ func (l *Lifecycle) installed(ctx context.Context, appID string) (installedApp, 
 }
 
 func (l *Lifecycle) queryInstalled(ctx context.Context, where string, args ...any) ([]installedApp, error) {
-	rows, err := l.db.Query(ctx, `SELECT id, name, version, source, host, coalesce(health_check, ''), stopped, sister_app
+	rows, err := l.db.Query(ctx, `SELECT id, name, version, source, host, coalesce(health_check, ''), stopped
 		FROM apps WHERE state = 'installed' `+where+` ORDER BY name, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (installedApp, error) {
 		var a installedApp
-		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.SisterApp)
+		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped)
 		a.URL = l.appURL(a.host)
 		return a, err
 	})

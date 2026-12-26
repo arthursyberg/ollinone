@@ -29,13 +29,12 @@ type Manifest struct {
 	// older version on App Data written by a newer one.
 	DataVersion DataVersion `yaml:"dataVersion"`
 
-	Images    []Image    `yaml:"images"`
-	Web       Web        `yaml:"web"`
-	Needs     Needs      `yaml:"needs"`
-	Settings  []Setting  `yaml:"settings"`
-	OIDC      OIDC       `yaml:"oidc"`
-	Notices   Notices    `yaml:"notices"`
-	SisterApp *SisterApp `yaml:"sisterApp"`
+	Images   []Image   `yaml:"images"`
+	Web      Web       `yaml:"web"`
+	Needs    Needs     `yaml:"needs"`
+	Settings []Setting `yaml:"settings"`
+	OIDC     OIDC      `yaml:"oidc"`
+	Notices  Notices   `yaml:"notices"`
 }
 
 // Image is one container of the App, pinned by digest.
@@ -112,20 +111,6 @@ type OIDC struct {
 // User Deletion.
 type Notices struct {
 	Endpoint string `yaml:"endpoint"`
-}
-
-// SisterApp declares the App's phone app, connected by Pairing.
-type SisterApp struct {
-	// ID is a lowercase reverse-domain identifier, and the link scheme the
-	// Hub sends the User back to after they sign in: <id>:/signed-in.
-	ID     string `yaml:"id" json:"id"`
-	Stores Stores `yaml:"stores" json:"stores"`
-}
-
-// Stores links to the Sister App in the phone app stores.
-type Stores struct {
-	AppStore  string `yaml:"appStore" json:"appStore,omitempty"`
-	PlayStore string `yaml:"playStore" json:"playStore,omitempty"`
 }
 
 // DataVersion numbers the shape of an App's App Data: a whole number of 1 or

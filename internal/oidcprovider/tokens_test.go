@@ -32,9 +32,10 @@ const (
 // hub is the Provider with one App, notesID, and two Users: ana, an Admin,
 // and bo.
 type hub struct {
-	t     *testing.T
-	db    *pgxpool.Pool
-	users *identity.Service
+	t      *testing.T
+	db     *pgxpool.Pool
+	server *storetest.Server
+	users  *identity.Service
 	// provider has connections to spare; narrow is the same Provider on a
 	// pool of one.
 	provider, narrow *oidcprovider.Provider
@@ -45,7 +46,7 @@ type hub struct {
 func newHub(t *testing.T) *hub {
 	t.Helper()
 	server := storetest.Start(t)
-	h := &hub{t: t, db: server.Open(t, 4)}
+	h := &hub{t: t, server: server, db: server.Open(t, 4)}
 	h.users = identity.New(h.db)
 	h.provider = newProvider(t, h.db)
 	h.narrow = newProvider(t, server.Open(t, 1))
@@ -65,8 +66,7 @@ func newHub(t *testing.T) *hub {
 
 func newProvider(t *testing.T, db *pgxpool.Pool) *oidcprovider.Provider {
 	t.Helper()
-	appURL := func(context.Context, string) (string, error) { return "https://notes.example.com", nil }
-	p, err := oidcprovider.New(context.Background(), db, identity.New(db), restrictions.New(db), appURL, hubURL, "http://hub:8082", nil)
+	p, err := oidcprovider.New(context.Background(), db, identity.New(db), restrictions.New(db), hubURL, "http://hub:8082", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func (h *hub) code(u identity.User) string {
 			binding = c.Value
 		}
 	}
-	next, err := h.provider.Approve(context.Background(), id, binding, u, false, "")
+	next, err := h.provider.Approve(context.Background(), id, binding, u)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -209,6 +209,56 @@ func TestMoreTokenRequestsAtOnceThanConnectionsAllFinish(t *testing.T) {
 		}
 		h.askAll(h.narrow, refreshes)
 	})
+}
+
+// A phone's tokens were stored as its App's: the update that ends Sister Apps
+// (ADR 0016) must take them away, not hand them to the App.
+func TestTheUpdateThatEndsPhoneAppsSignsPhonesOutAndNobodyElse(t *testing.T) {
+	h := newHub(t)
+	ctx := context.Background()
+	browser := h.askAll(h.provider, []url.Values{tradeCode(h.code(h.bo))})[0]
+	phone := h.askAll(h.provider, []url.Values{tradeCode(h.code(h.bo))})[0]
+
+	// Take the database back to what the Release before left.
+	if _, err := h.db.Exec(ctx, `
+		DELETE FROM schema_migrations WHERE name = '0013_no_phone_apps.sql';
+		ALTER TABLE apps ADD COLUMN sister_app jsonb;
+		CREATE TABLE devices (
+			id bigserial PRIMARY KEY,
+			user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			app_id text NOT NULL REFERENCES apps (id) ON DELETE CASCADE,
+			name text NOT NULL);
+		ALTER TABLE oidc_refresh_tokens ADD COLUMN device_id bigint REFERENCES devices (id) ON DELETE CASCADE;
+		ALTER TABLE oidc_access_tokens ADD COLUMN device_id bigint REFERENCES devices (id) ON DELETE CASCADE;
+		ALTER TABLE oidc_auth_requests ADD COLUMN device_name text;
+		INSERT INTO devices (user_id, app_id, name) SELECT id, '`+notesID+`', 'Bo''s phone' FROM users WHERE username = 'bo'`); err != nil {
+		t.Fatal(err)
+	}
+	hashed := sha256.Sum256([]byte(phone.RefreshToken))
+	if _, err := h.db.Exec(ctx, `UPDATE oidc_refresh_tokens SET device_id = (SELECT id FROM devices) WHERE token_hash = $1`, hashed[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `UPDATE oidc_access_tokens SET device_id = (SELECT id FROM devices)
+		WHERE refresh_token_id IN (SELECT id FROM oidc_refresh_tokens WHERE device_id IS NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := newProvider(t, h.server.Open(t, 4))
+	a, err := h.ask(updated, refresh(phone.RefreshToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.status != http.StatusBadRequest || a.AccessToken != "" {
+		t.Errorf("the phone's refresh token got %+v, want it refused", a)
+	}
+	var left int
+	if err := h.db.QueryRow(ctx, `SELECT count(*) FROM oidc_access_tokens`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 1 {
+		t.Errorf("%d access tokens are left, want only the browser's", left)
+	}
+	h.askAll(updated, []url.Values{refresh(browser.RefreshToken)})
 }
 
 func TestARestrictedOrDeletedUserGetsNoTokens(t *testing.T) {

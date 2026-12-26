@@ -28,7 +28,7 @@ func getTunnel(t *testing.T, admin *harness.Client) tunnelStatus {
 
 func TestEveryAppIsReachedThroughTheTunnel(t *testing.T) {
 	t.Parallel()
-	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: withSisterApp})
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithOfficialSource(source))
 	admin := signedInAdmin(t, hub)
 	installNotes(t, admin, notesID)
@@ -58,10 +58,6 @@ func TestEveryAppIsReachedThroughTheTunnel(t *testing.T) {
 	wantAppUnderTheDomain(t, hub, admin)
 	if who := continueToApp(t, bo, openApp(t, bo)); who.Username != "bo" || who.UserinfoUsername != "bo" {
 		t.Fatalf("the App sees %+v through the Tunnel, want bo", who)
-	}
-	// A phone connected now gets the Hub's address under the domain.
-	if c := qrCodes(t, admin)[notesID]; c == nil || c.Hub != hub.URL {
-		t.Fatalf("the QR code is %+v, want the Hub at %s", c, hub.URL)
 	}
 	// Names the Hub does not serve answer nothing through the Tunnel.
 	if r := admin.DoURL(http.MethodGet, "https://other."+harness.Domain+"/", nil); r.StatusCode != http.StatusNotFound {
