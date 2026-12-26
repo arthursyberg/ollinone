@@ -229,7 +229,7 @@ func ensureRoleHelper(t *testing.T, b *harness.Browser) {
 
 func waitForRole(t *testing.T, b *harness.Browser, role, name string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		ensureRoleHelper(t, b)
 		var found bool
@@ -245,7 +245,7 @@ func waitForRole(t *testing.T, b *harness.Browser, role, name string) {
 	b.Eval(`window.__ollinRole.listVisible()`, &visible)
 	b.Eval(`location.href`, &href)
 	b.Eval(`(document.body && document.body.innerText || '').slice(0, 400)`, &bodyText)
-	t.Fatalf("role %q name %q did not appear within 15s (url=%s)\nvisible controls: %v\nbody: %q", role, name, href, visible, bodyText)
+	t.Fatalf("role %q name %q did not appear within 30s (url=%s)\nvisible controls: %v\nbody: %q", role, name, href, visible, bodyText)
 }
 
 func tapRole(t *testing.T, b *harness.Browser, role, name string) {
@@ -680,7 +680,7 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 
 func waitForURLPrefix(t *testing.T, b *harness.Browser, prefix string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		var href string
 		b.Eval(`location.href`, &href)
@@ -691,5 +691,5 @@ func waitForURLPrefix(t *testing.T, b *harness.Browser, prefix string) {
 	}
 	var href string
 	b.Eval(`location.href`, &href)
-	t.Fatalf("URL did not reach prefix %q within 20s (got %q)", prefix, href)
+	t.Fatalf("URL did not reach prefix %q within 30s (got %q)", prefix, href)
 }

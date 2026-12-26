@@ -25,7 +25,7 @@ import (
 const (
 	// pre89Commit is the commit immediately before #89 removed Sister Apps,
 	// Pairing and connected phones.
-	pre89Commit     = "f39fffc"
+	pre89Commit     = "f39fffc95d923e20d6986b923bcac9dd902b5b0c"
 	notesReturn     = "org.ollinone.fixture.notes.phone:/signed-in"
 	notesPhoneID    = "phone:" + notesID
 	notesSisterYAML = `

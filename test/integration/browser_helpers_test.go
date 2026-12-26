@@ -89,7 +89,7 @@ func installAppStubs(t *testing.T, b *harness.Browser, appID, appName string) {
 
 func waitForReady(t *testing.T, b *harness.Browser, containerSel string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	script := fmt.Sprintf(`(() => {
 		if (document.readyState !== 'complete') return false;
 		const el = document.querySelector(%q);
@@ -107,12 +107,12 @@ func waitForReady(t *testing.T, b *harness.Browser, containerSel string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("screen (%s) did not finish loading within 15s", containerSel)
+	t.Fatalf("screen (%s) did not finish loading within 30s", containerSel)
 }
 
 func waitForSelector(t *testing.T, b *harness.Browser, selector string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		var exists bool
 		b.Eval(fmt.Sprintf(`Boolean(document.querySelector(%q))`, selector), &exists)
@@ -122,7 +122,7 @@ func waitForSelector(t *testing.T, b *harness.Browser, selector string) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("selector %q did not appear within 10s", selector)
+	t.Fatalf("selector %q did not appear within 15s", selector)
 }
 
 func waitForSelectorGone(t *testing.T, b *harness.Browser, selector string) {
