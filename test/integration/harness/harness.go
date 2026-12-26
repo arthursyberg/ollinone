@@ -72,6 +72,7 @@ type Hub struct {
 	HomeHost string
 
 	project      string
+	image        string
 	tunnelToken  string
 	env          []string
 	files        []string
@@ -88,6 +89,7 @@ type Hub struct {
 type Option func(*config)
 
 type config struct {
+	image     string
 	host      string
 	domain    string
 	token     string
@@ -133,6 +135,12 @@ func WithEnv(key, value string) Option {
 	return func(c *config) { c.env[key] = value }
 }
 
+// WithImage starts the Hub container from image instead of building the
+// current Hub.
+func WithImage(image string) Option {
+	return func(c *config) { c.image = image }
+}
+
 // WithHost sets the Hub's own name on the home network (OLLINONE_HUB_HOSTS).
 func WithHost(host string) Option {
 	return func(c *config) { c.host = host }
@@ -154,7 +162,10 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	for _, o := range opts {
 		o(cfg)
 	}
-	image := hubImage(t)
+	image := cfg.image
+	if image == "" {
+		image = hubImage(t)
+	}
 
 	h := &Hub{
 		Domain:      cfg.domain,
@@ -162,6 +173,7 @@ func Start(t testing.TB, opts ...Option) *Hub {
 		URL:         "https://hub." + cfg.domain,
 		HomeHost:    cfg.host,
 		project:     "ollinone-it-" + randomHex(6),
+		image:       image,
 		tunnelToken: cfg.token,
 	}
 	h.files = []string{filepath.Join(RepoRoot(), "deploy", "compose.yaml"), tunnelPortOverride(t)}
@@ -397,7 +409,10 @@ func (h *Hub) TryReady() error {
 func (h *Hub) ComposeEnv() []string { return append([]string{}, h.env...) }
 
 // Image is the Hub image the stack was started with.
-func (h *Hub) Image(t testing.TB) string { return hubImage(t) }
+func (h *Hub) Image(t testing.TB) string { return h.image }
+
+// CurrentImage returns the Hub image built from the current repository.
+func CurrentImage(t testing.TB) string { return hubImage(t) }
 
 // Compose runs a docker compose command against this stack.
 func (h *Hub) Compose(t testing.TB, args ...string) string {
