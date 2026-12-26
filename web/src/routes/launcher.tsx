@@ -203,10 +203,10 @@ function AppGrid({ apps, toneOf, className }: { apps: InstalledApp[]; toneOf: (a
       {apps.map((a) => {
         const tone = toneOf(a);
         return (
-          <li key={a.id}>
+          <li key={a.id} className="min-w-0">
             <a href={a.url} className="group flex flex-col items-center gap-2 rounded-3xl text-center">
               <AppIcon name={a.name} src={a.icon} tone={tone} className="transition-transform duration-200 group-hover:scale-105" />
-              <span className="line-clamp-2 text-[15px] leading-tight font-semibold break-words">{a.name}</span>
+              <span className="line-clamp-2 w-full min-w-0 text-[15px] leading-tight font-semibold [overflow-wrap:anywhere]">{a.name}</span>
               {(tone === "bad" || tone === "off") && <span className="-mt-1.5 text-[13px] text-muted-foreground">{stateWords[tone]}</span>}
             </a>
           </li>

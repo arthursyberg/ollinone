@@ -109,20 +109,31 @@ function useLines(): Line[] {
  */
 function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const ref = React.useRef<HTMLDialogElement>(null);
-  React.useEffect(() => {
+  const returnTo = React.useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    else if (!open && d.open) d.close();
+    if (open && !d.open) {
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      d.showModal();
+    } else if (!open && d.open) {
+      d.close();
+      if (returnTo.current?.isConnected) returnTo.current.focus();
+      returnTo.current = null;
+    }
   }, [open]);
   return (
     <dialog
       ref={ref}
       data-palette
       aria-label="Find or do anything"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onClose={() => open && onClose()}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-      className="fixed inset-x-0 top-3 mx-auto w-[calc(100%-1.5rem)] max-w-xl overflow-hidden rounded-[28px] bg-popover p-0 text-popover-foreground shadow-soft backdrop:bg-black/50 sm:top-[12vh]"
+      className="fixed inset-x-0 top-3 mx-auto flex max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-xl flex-col overflow-hidden rounded-[28px] bg-popover p-0 text-popover-foreground shadow-soft backdrop:bg-black/50 sm:top-[12vh] sm:max-h-[calc(88dvh-1rem)]"
     >
       {open && <PaletteBody onClose={onClose} />}
     </dialog>
@@ -138,6 +149,10 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const [doing, setDoing] = React.useState("");
   const [said, setSaid] = React.useState("");
   const list = React.useRef<HTMLUListElement>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
   const shown = matching(lines, typed);
   const chosen = Math.min(at, shown.length - 1);
   React.useEffect(() => {
@@ -157,10 +172,10 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const move = (to: number) => shown.length > 0 && setAt((to + shown.length) % shown.length);
   return (
     <>
-      <div className="flex items-center gap-3 border-b-2 border-border px-5">
+      <div className="flex shrink-0 items-center gap-3 border-b-2 border-border px-5">
         <Search className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <input
-          autoFocus
+          ref={inputRef}
           role="combobox"
           aria-label="Find or do anything"
           aria-expanded="true"
@@ -195,7 +210,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           {action.pending ? <Working>{doing}</Working> : action.error ? <Alert variant="destructive">{action.error}</Alert> : <Alert>{said}</Alert>}
         </div>
       )}
-      <ul ref={list} id={`${id}-list`} role="listbox" aria-label="Results" className="max-h-[min(26rem,60dvh)] overflow-y-auto p-2 [scrollbar-width:thin]">
+      <ul ref={list} id={`${id}-list`} role="listbox" aria-label="Results" className="min-h-0 max-h-[26rem] flex-1 overflow-y-auto p-2 [scrollbar-width:thin]">
         {shown.map((line, i) => (
           <li
             key={line.id}

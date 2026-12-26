@@ -400,7 +400,7 @@ function CardSection({ title, children, className }: { title: string; children: 
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
       <SectionHeading id={id} title={title} />
-      <Card className={cn("flex flex-col gap-4 p-5", className)}>{children}</Card>
+      <Card className={cn("min-w-0 flex flex-col gap-4 p-5 [overflow-wrap:anywhere]", className)}>{children}</Card>
     </section>
   );
 }
@@ -660,7 +660,7 @@ function UninstallCard({ st }: { st: AppStatus }) {
   return (
     <section aria-labelledby="uninstall" className="flex flex-col gap-2">
       <SectionHeading id="uninstall" title="Uninstall" />
-      <Card className="flex flex-col gap-3 p-5">
+      <Card className="min-w-0 flex flex-col gap-3 p-5 [overflow-wrap:anywhere]">
         <p className="text-muted-foreground">
           Uninstalling removes {st.name} from the Hub and from everyone's home screen. Its App Data ({size}) is kept, so
           installing it again picks it back up.

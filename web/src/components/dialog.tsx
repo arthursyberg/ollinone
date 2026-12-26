@@ -33,12 +33,19 @@ export function Dialog({
   className?: string;
 }) {
   const ref = React.useRef<HTMLDialogElement>(null);
+  const returnTo = React.useRef<HTMLElement | null>(null);
   const id = React.useId();
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    else if (!open && d.open) d.close();
+    if (open && !d.open) {
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      d.showModal();
+    } else if (!open && d.open) {
+      d.close();
+      if (returnTo.current?.isConnected) returnTo.current.focus();
+      returnTo.current = null;
+    }
   }, [open]);
   return (
     <dialog
@@ -62,11 +69,11 @@ export function Dialog({
             {title}
           </h2>
           {description && (
-            <div id={`${id}-description`} className="mt-2 leading-relaxed text-muted-foreground [&>*+p]:mt-3 [&>*+ul]:mt-3">
+            <div id={`${id}-description`} className="mt-2 leading-relaxed text-muted-foreground [overflow-wrap:anywhere] [&>*+p]:mt-3 [&>*+ul]:mt-3">
               {description}
             </div>
           )}
-          <div className="mt-5">{children}</div>
+          <div className="mt-5 [overflow-wrap:anywhere]">{children}</div>
         </div>
       )}
     </dialog>
@@ -113,7 +120,7 @@ export function ConfirmDialog({
     onClose();
   });
   const { setError } = action;
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (open) setError("");
   }, [open, setError]);
   return (
