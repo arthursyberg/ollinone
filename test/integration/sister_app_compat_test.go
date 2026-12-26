@@ -398,6 +398,9 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 	harness.PublishToSource(t, source, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK,
 		Edit: notesVersion("2.0.0", "2", "Drops Sister App")})
 	refreshShop(t, admin)
+	if u := appUpdates(t, admin); len(u) != 1 || u[0].Version != "2.0.0" {
+		t.Fatalf("expected 2.0.0 update after PublishToSource, got %+v", u)
+	}
 	wantStatus(t, "updating notes without sisterApp", updateApp(admin, notesID, "2.0.0"), http.StatusOK)
 	wantAppState(t, admin, notesID, "running", "healthy")
 	if after := readNotesData(t, admin, notesURL); !sameData(after, before) {
