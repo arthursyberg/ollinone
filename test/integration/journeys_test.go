@@ -431,7 +431,7 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapRole(t, hubTab, "button", "Continue")
 
 		// Step 5: Recovery Kit — read the recovery code shown on screen and type it back
-		waitForRole(t, hubTab, "textbox", "Type the recovery code back to confirm you saved it")
+		waitForRoleOrRetry(t, hubTab, "textbox", "Type the recovery code back to confirm you saved it", "Continue")
 		var code string
 		hubTab.Eval(`(() => {
 			const lines = document.body.innerText.split('\n').map(s => s.trim()).filter(Boolean);
@@ -549,7 +549,7 @@ func TestMainTasksTouch320(t *testing.T) {
 		// Install Fixture Notes from the Shop with touch alone at 320px.
 		tapRole(t, b, "link", "Shop")
 		tapRole(t, b, "link", "Fixture Notes")
-		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes")
+		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
 		tapRole(t, b, "button", "Install Fixture Notes")
 		waitForRole(t, b, "link", "Open Fixture Notes")
 
@@ -658,7 +658,7 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyEnter(t, b)
 		keyTabToRole(t, b, "link", "Fixture Notes")
 		keyEnter(t, b)
-		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes")
+		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
 		keyTabToRole(t, b, "button", "Install Fixture Notes")
 		keyEnter(t, b)
 		waitForRole(t, b, "link", "Open Fixture Notes")
@@ -680,7 +680,7 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 	})
 }
 
-func waitForRoleOrRetry(t *testing.T, b *harness.Browser, role, name string) {
+func waitForRoleOrRetry(t *testing.T, b *harness.Browser, role, name, retryButtonName string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -690,12 +690,12 @@ func waitForRoleOrRetry(t *testing.T, b *harness.Browser, role, name string) {
 		if found {
 			return
 		}
-		var hasRetry bool
-		b.Eval(`Boolean(window.__ollinRole.find("button", "Try again"))`, &hasRetry)
-		if hasRetry {
-			b.Eval(`window.__ollinRole.find("button", "Try again").click()`, nil)
+		var hasNetErr bool
+		b.Eval(`Boolean(document.body && document.body.innerText.includes("The Hub could not be reached."))`, &hasNetErr)
+		if hasNetErr {
+			b.Eval(fmt.Sprintf(`(() => { const el = window.__ollinRole.find("button", %s); if (el) el.click(); })()`, jsString(retryButtonName)), nil)
 		}
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 	waitForRole(t, b, role, name)
 }

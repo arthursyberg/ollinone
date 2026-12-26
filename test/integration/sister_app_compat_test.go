@@ -242,12 +242,9 @@ func introspectToken(t *testing.T, hub *harness.Hub, clientID, clientSecret, tok
 	t.Helper()
 	inside := "http://" + hub.HomeHost + ":8082"
 	creds := base64.StdEncoding.EncodeToString([]byte(clientID + ":" + clientSecret))
-	r := hub.Inside(t).DoURLWithHeaders(http.MethodPost, inside+"/oidc/oauth/introspect",
-		strings.NewReader(url.Values{"token": {token}}.Encode()),
-		http.Header{
-			"Content-Type":  {"application/x-www-form-urlencoded"},
-			"Authorization": {"Basic " + creds},
-		},
+	r := hub.Inside(t).PostFormWithHeaders(inside+"/oidc/oauth/introspect",
+		url.Values{"token": {token}},
+		http.Header{"Authorization": {"Basic " + creds}},
 	)
 	wantStatus(t, "introspecting token as App", r, http.StatusOK)
 	var intro struct {

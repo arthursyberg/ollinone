@@ -113,7 +113,17 @@ func (c *Client) DoWithHeaders(method, path string, body any, header http.Header
 // endpoint.
 func (c *Client) PostForm(rawURL string, form url.Values) *Response {
 	c.t.Helper()
-	header := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	return c.PostFormWithHeaders(rawURL, form, nil)
+}
+
+// PostFormWithHeaders posts form as application/x-www-form-urlencoded with extra headers.
+func (c *Client) PostFormWithHeaders(rawURL string, form url.Values, extra http.Header) *Response {
+	c.t.Helper()
+	header := extra.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
+	header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return c.send(http.MethodPost, rawURL, strings.NewReader(form.Encode()), header)
 }
 
