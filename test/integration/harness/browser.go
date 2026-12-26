@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -150,6 +151,47 @@ func (b *Browser) NavigateHome(path string) {
 func (b *Browser) Eval(expr string, res any) {
 	b.t.Helper()
 	b.Run(chromedp.Evaluate(expr, res))
+}
+
+// SwitchToTab waits for a browser tab whose URL contains urlSubstring and
+// returns a Browser handle attached to that tab.
+func (b *Browser) SwitchToTab(urlSubstring string) *Browser {
+	b.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	var found target.ID
+	for time.Now().Before(deadline) && found == "" {
+		b.Run(chromedp.ActionFunc(func(ctx context.Context) error {
+			infos, err := chromedp.Targets(ctx)
+			if err != nil {
+				return err
+			}
+			for _, info := range infos {
+				if info.Type == "page" && strings.Contains(info.URL, urlSubstring) {
+					found = info.TargetID
+					return nil
+				}
+			}
+			return nil
+		}))
+		if found == "" {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	if found == "" {
+		b.t.Fatalf("no tab with URL containing %q appeared within 15s", urlSubstring)
+	}
+	tabCtx, tabCancel := chromedp.NewContext(b.ctx, chromedp.WithTargetID(found))
+	b.t.Cleanup(tabCancel)
+	if err := chromedp.Run(tabCtx); err != nil {
+		b.t.Fatalf("attaching to tab %q: %v", urlSubstring, err)
+	}
+	return &Browser{
+		t:      b.t,
+		hub:    b.hub,
+		ctx:    tabCtx,
+		cancel: tabCancel,
+		proxy:  b.proxy,
+	}
 }
 
 func orDefault(s, def string) string {
