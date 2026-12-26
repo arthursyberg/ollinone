@@ -290,12 +290,19 @@ function OneShopApp({ id }: { id: string }) {
         }
       />
 
-      {app.unreviewed && (
+      {app.unreviewed ? (
         <div role="note" className="rounded-2xl border-2 border-caution bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Not reviewed by OllinOne</p>
           <p className="text-muted-foreground">
             This App comes from the Community Source. It passed OllinOne's automated checks, but nobody at OllinOne has
             reviewed it. Install it only if you trust {app.author}.
+          </p>
+        </div>
+      ) : (
+        <div role="note" className="rounded-2xl bg-card px-4 py-3 leading-snug">
+          <p className="font-bold">Reviewed by OllinOne</p>
+          <p className="text-muted-foreground">
+            This App comes from the Official Source and is reviewed by OllinOne at every version.
           </p>
         </div>
       )}
