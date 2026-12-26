@@ -3,6 +3,8 @@
 @import "@fontsource-variable/geologica";
 @import "tailwindcss";
 
+@custom-variant short (@media (max-height: 500px));
+
 /* Ring: one electric blue, white on it, and orange for one thing only,
    something that is wrong or cannot be taken back. By night the blue goes
    deep. Which one follows the system. Both have light text on a dark ground.
@@ -111,6 +113,12 @@
     /* What is scrolled into view, such as what Tab leads to, stays clear of
        the top bar, which sticks there. */
     scroll-padding-top: 5rem;
+  }
+  @media (width < 48rem) and (height > 500px) {
+    html {
+      /* On an upright phone, the bottom navigation bar is fixed at the bottom. */
+      scroll-padding-bottom: 5.5rem;
+    }
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;

@@ -39,13 +39,13 @@ export function AppShell() {
               Skip to content
             </a>
             <TopBar />
-            <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 md:pb-0")}>
+            <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 short:pb-0 md:pb-0")}>
               <React.Suspense fallback={<Loading />}>
                 <Outlet />
               </React.Suspense>
             </main>
             {admin && (
-              <AreaNav className="fixed inset-x-0 bottom-0 z-40 bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:hidden" stacked />
+              <AreaNav className="fixed inset-x-0 bottom-0 z-40 bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] short:static md:hidden" stacked />
             )}
           </div>
         </PaletteProvider>
