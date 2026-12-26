@@ -128,7 +128,8 @@ function AppRing({
 }) {
   const manages = statuses.size > 0;
   const [over, setOver] = React.useState<string | null>(null);
-  const app = apps.find((a) => a.id === over);
+  const [selected, setSelected] = React.useState<string | null>(null);
+  const app = apps.find((a) => a.id === (over ?? selected));
   const st = app && statuses.get(app.id);
   const good = apps.filter((a) => toneOf(a) === "ok").length;
   const crowded = apps.length > 9;
@@ -137,6 +138,14 @@ function AppRing({
     : manages && checked && good < apps.length
       ? [`${good} of ${apps.length}`, "Apps running"]
       : [String(total), total === 1 ? "App" : "Apps"];
+  const cycle = () => {
+    setOver(null);
+    setSelected((cur) => {
+      if (apps.length === 0) return null;
+      const idx = cur ? apps.findIndex((a) => a.id === cur) : -1;
+      return idx + 1 < apps.length ? apps[idx + 1].id : null;
+    });
+  };
   return (
     <div className="relative mx-auto aspect-square w-full max-w-[34rem]">
       <Ring tones={apps.map(toneOf)} width={2.9} className="absolute inset-0" />
@@ -164,11 +173,17 @@ function AppRing({
           );
         })}
       </ul>
-      {/* The links say each App's name themselves: this only sums up for the eye. */}
-      <div className="pointer-events-none absolute inset-0 m-auto flex h-36 w-44 flex-col items-center justify-center gap-1 text-center" aria-hidden="true">
+      <button
+        type="button"
+        data-ring-summary=""
+        onClick={cycle}
+        aria-live="polite"
+        aria-label={app ? `${app.name}, ${summary[1]}. Show next App.` : `${summary[0]} ${summary[1]}. Show App state.`}
+        className="absolute inset-0 m-auto flex h-36 w-44 cursor-pointer flex-col items-center justify-center gap-1 rounded-full text-center transition-colors hover:bg-secondary/40"
+      >
         <span className="line-clamp-2 font-display text-4xl leading-none font-extrabold tracking-tight [overflow-wrap:anywhere]">{summary[0]}</span>
         <span className="text-[15px] text-muted-foreground">{summary[1]}</span>
-      </div>
+      </button>
     </div>
   );
 }

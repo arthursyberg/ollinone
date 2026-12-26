@@ -11,12 +11,12 @@ const badge = "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[1
  */
 export function SourceBadge({ unreviewed, className }: { unreviewed: boolean; className?: string }) {
   return unreviewed ? (
-    <span className={cn(badge, "bg-caution text-caution-foreground", className)} title="From the Community Source: not reviewed by OllinOne">
+    <span className={cn(badge, "bg-caution text-caution-foreground", className)}>
       <AlertTriangle aria-hidden="true" />
       Unreviewed
     </span>
   ) : (
-    <span className={cn(badge, "bg-secondary-hover text-foreground", className)} title="From the Official Source: reviewed by OllinOne">
+    <span className={cn(badge, "bg-secondary-hover text-foreground", className)}>
       <ShieldCheck aria-hidden="true" />
       Official
     </span>
