@@ -29,7 +29,15 @@ export const usePalette = () => React.useContext(PaletteContext);
 /** PaletteProvider holds the palette, which Ctrl+K, or ⌘K on a Mac, opens from any screen. */
 export function PaletteProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = React.useState(false);
-  const show = React.useCallback(() => setOpen(true), []);
+  const restoreFocus = React.useRef(true);
+  const show = React.useCallback(() => {
+    restoreFocus.current = true;
+    setOpen(true);
+  }, []);
+  const hide = React.useCallback((returnFocus = true) => {
+    restoreFocus.current = returnFocus;
+    setOpen(false);
+  }, []);
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
@@ -44,7 +52,7 @@ export function PaletteProvider({ children }: { children: React.ReactNode }) {
   return (
     <PaletteContext.Provider value={show}>
       {children}
-      <Palette open={open} onClose={() => setOpen(false)} />
+      <Palette open={open} restoreFocus={restoreFocus} onClose={hide} />
     </PaletteContext.Provider>
   );
 }
@@ -107,29 +115,49 @@ function useLines(): Line[] {
  * browser's own modal <dialog>, as Dialog is, holding a combobox: the
  * keyboard stays in the field, and the arrows move through the list.
  */
-function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
+function Palette({
+  open,
+  restoreFocus,
+  onClose,
+}: {
+  open: boolean;
+  restoreFocus: React.RefObject<boolean>;
+  onClose: (returnFocus?: boolean) => void;
+}) {
   const ref = React.useRef<HTMLDialogElement>(null);
-  React.useEffect(() => {
+  const returnTo = React.useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    else if (!open && d.open) d.close();
-  }, [open]);
+    if (open && !d.open) {
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      d.showModal();
+    } else if (!open && d.open) {
+      d.close();
+      const target = returnTo.current;
+      returnTo.current = null;
+      if (restoreFocus.current && target?.isConnected) target.focus();
+    }
+  }, [open, restoreFocus]);
   return (
     <dialog
       ref={ref}
       data-palette
       aria-label="Find or do anything"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onClose={() => open && onClose()}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-      className="fixed inset-x-0 top-3 mx-auto w-[calc(100%-1.5rem)] max-w-xl overflow-hidden rounded-[28px] bg-popover p-0 text-popover-foreground shadow-soft backdrop:bg-black/50 sm:top-[12vh]"
+      className="fixed inset-x-0 top-3 mx-auto flex max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-xl flex-col overflow-hidden rounded-[28px] bg-popover p-0 text-popover-foreground shadow-soft backdrop:bg-black/50 sm:top-[12vh] sm:max-h-[calc(88dvh-1rem)]"
     >
       {open && <PaletteBody onClose={onClose} />}
     </dialog>
   );
 }
 
-function PaletteBody({ onClose }: { onClose: () => void }) {
+function PaletteBody({ onClose }: { onClose: (returnFocus?: boolean) => void }) {
   const lines = useLines();
   const fix = useFix();
   const id = React.useId();
@@ -138,6 +166,10 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const [doing, setDoing] = React.useState("");
   const [said, setSaid] = React.useState("");
   const list = React.useRef<HTMLUListElement>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
   const shown = matching(lines, typed);
   const chosen = Math.min(at, shown.length - 1);
   React.useEffect(() => {
@@ -151,16 +183,16 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const pick = (line: Line | undefined) => {
     if (!line || action.pending) return;
     if (line.run) return void action.run(line);
-    onClose();
+    onClose(false);
     line.go?.();
   };
   const move = (to: number) => shown.length > 0 && setAt((to + shown.length) % shown.length);
   return (
     <>
-      <div className="flex items-center gap-3 border-b-2 border-border px-5">
+      <div className="flex shrink-0 items-center gap-3 border-b-2 border-border px-5">
         <Search className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <input
-          autoFocus
+          ref={inputRef}
           role="combobox"
           aria-label="Find or do anything"
           aria-expanded="true"
@@ -184,9 +216,9 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             else return;
             e.preventDefault();
           }}
-          className="h-16 min-w-0 flex-1 bg-transparent text-lg font-medium outline-none placeholder:text-muted-foreground"
+          className="h-16 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-lg font-medium focus-inset placeholder:text-muted-foreground"
         />
-        <button type="button" onClick={onClose} className="min-h-9 cursor-pointer rounded-full bg-secondary px-3 text-sm font-semibold hover:bg-secondary-hover">
+        <button type="button" onClick={() => onClose()} className="min-h-9 cursor-pointer rounded-full bg-secondary px-3 text-sm font-semibold hover:bg-secondary-hover">
           Close
         </button>
       </div>
@@ -195,7 +227,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           {action.pending ? <Working>{doing}</Working> : action.error ? <Alert variant="destructive">{action.error}</Alert> : <Alert>{said}</Alert>}
         </div>
       )}
-      <ul ref={list} id={`${id}-list`} role="listbox" aria-label="Results" className="max-h-[min(26rem,60dvh)] overflow-y-auto p-2 [scrollbar-width:thin]">
+      <ul ref={list} id={`${id}-list`} role="listbox" aria-label="Results" className="min-h-0 max-h-[26rem] flex-1 overflow-y-auto p-2 [scrollbar-width:thin]">
         {shown.map((line, i) => (
           <li
             key={line.id}

@@ -163,13 +163,13 @@ const sources = [
 /** SourceFilter picks which Source the Shop shows: both, or one. */
 function SourceFilter({ value, onChange }: { value: SourceChoice; onChange: (v: SourceChoice) => void }) {
   return (
-    <fieldset className="flex h-11 w-full rounded-full border-2 border-input bg-card p-0.5 sm:w-auto">
+    <fieldset className="flex h-11 w-full min-w-0 rounded-full border-2 border-input bg-card p-0.5 sm:w-auto">
       <legend className="sr-only">Source</legend>
       {sources.map((s) => (
         <label
           key={s.value}
           className={cn(
-            "focus-label flex flex-1 cursor-pointer items-center justify-center rounded-full px-3 text-sm font-semibold whitespace-nowrap",
+            "focus-label flex flex-auto cursor-pointer items-center justify-center rounded-full px-2 text-xs font-semibold whitespace-nowrap sm:flex-1 sm:px-3 sm:text-sm",
             value === s.value ? "bg-primary text-primary-foreground" : "text-foreground hover:bg-secondary",
           )}
         >
@@ -290,12 +290,19 @@ function OneShopApp({ id }: { id: string }) {
         }
       />
 
-      {app.unreviewed && (
+      {app.unreviewed ? (
         <div role="note" className="rounded-2xl border-2 border-caution bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Not reviewed by OllinOne</p>
           <p className="text-muted-foreground">
             This App comes from the Community Source. It passed OllinOne's automated checks, but nobody at OllinOne has
             reviewed it. Install it only if you trust {app.author}.
+          </p>
+        </div>
+      ) : (
+        <div role="note" className="rounded-2xl bg-card px-4 py-3 leading-snug">
+          <p className="font-bold">Reviewed by OllinOne</p>
+          <p className="text-muted-foreground">
+            This App comes from the Official Source and is reviewed by OllinOne at every version.
           </p>
         </div>
       )}

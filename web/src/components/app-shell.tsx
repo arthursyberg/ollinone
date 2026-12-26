@@ -39,13 +39,13 @@ export function AppShell() {
               Skip to content
             </a>
             <TopBar />
-            <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 md:pb-0")}>
+            <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 short:pb-0 md:pb-0")}>
               <React.Suspense fallback={<Loading />}>
                 <Outlet />
               </React.Suspense>
             </main>
             {admin && (
-              <AreaNav className="fixed inset-x-0 bottom-0 z-40 bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:hidden" stacked />
+              <AreaNav className="fixed inset-x-0 bottom-0 z-40 bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] short:static md:hidden" stacked />
             )}
           </div>
         </PaletteProvider>
@@ -59,7 +59,7 @@ function TopBar() {
   const admin = user.role === "admin";
   return (
     <header className="sticky top-0 z-40 bg-background">
-      <div className="mx-auto flex h-18 max-w-6xl items-center gap-2 px-5">
+      <div className="mx-auto flex h-18 max-w-6xl items-center gap-1.5 px-4 sm:gap-2 sm:px-5">
         <Wordmark />
         {admin && <AreaNav className="ml-3 hidden md:block" />}
         <PaletteButton />
@@ -126,8 +126,8 @@ export function AlertsIndicator() {
       to="/settings/alerts"
       aria-label={label}
       className={cn(
-        "flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full font-bold",
-        count > 0 ? "bg-attention px-3.5 text-attention-foreground hover:bg-attention-hover" : "bg-card hover:bg-popover",
+        "flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-full font-bold sm:gap-1.5",
+        count > 0 ? "bg-attention px-2.5 text-attention-foreground hover:bg-attention-hover sm:px-3.5" : "bg-card hover:bg-popover",
       )}
     >
       <Bell className="size-5" aria-hidden="true" />

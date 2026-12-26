@@ -1,0 +1,521 @@
+//go:build integration
+
+package integration
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arthursyberg/OllinOne/test/integration/harness"
+	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
+)
+
+type overlayReport struct {
+	Found            bool     `json:"found"`
+	Left             float64  `json:"left"`
+	Top              float64  `json:"top"`
+	Right            float64  `json:"right"`
+	Bottom           float64  `json:"bottom"`
+	InnerWidth       float64  `json:"innerWidth"`
+	InnerHeight      float64  `json:"innerHeight"`
+	OverlayScrollW   float64  `json:"overlayScrollW"`
+	OverlayClientW   float64  `json:"overlayClientW"`
+	DocScrollW       float64  `json:"docScrollW"`
+	DocClientW       float64  `json:"docClientW"`
+	ScrollYBefore    float64  `json:"scrollYBefore"`
+	ScrollYAfter     float64  `json:"scrollYAfter"`
+	ScrollableHeight float64  `json:"scrollableHeight"`
+	ScrollableClient float64  `json:"scrollableClient"`
+	Unreachable      []string `json:"unreachable"`
+}
+
+func TestOverlaysFitEveryScreen(t *testing.T) {
+	t.Parallel()
+
+	const longAdmin = "alexander-maximilian-von-longname"
+	const longUser = "christopher-bartholomew-longusername"
+	const longAppID = "org.example.longapp"
+	const longAppName = "VeryLongHouseholdApplicationNameThatKeepsGoingWithoutSpaces"
+
+	official := staticSource(t, otherApp(longAppID, longAppName, "longapp", "productivity"))
+	hub := harness.Start(t, harness.WithOfficialSource(official))
+
+	admin := setUpAdminWithSecondFactor(t, hub, longAdmin).client
+	second := invite(t, hub, admin, longUser, "a long user password")
+	turnOnSecondFactor(t, second)
+
+	t.Run("user_menu", func(t *testing.T) {
+		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
+		b.SetCookies(admin.Cookies())
+		b.Resize(1280, 800)
+		b.Navigate("/")
+		waitForScreenReady(t, b)
+
+		triggerSel := `header button[aria-label^="Signed in as "]`
+		overlaySel := `[role="menu"][data-state="open"]`
+		itemSel := `[role="menu"][data-state="open"] [role="menuitem"]`
+
+		for _, vp := range testViewports {
+			b.Resize(vp.width, vp.height)
+			// Open with touch, check bounds & items, close by tapping outside.
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, overlaySel)
+			checkOverlayFits(t, b, "user_menu", vp, overlaySel, overlaySel, itemSel)
+			tapOutsideOverlay(t, b, overlaySel)
+			waitForSelectorGone(t, b, overlaySel)
+
+			// Open with keyboard (Enter), close with Escape, verify focus returns to trigger.
+			focusSelector(t, b, triggerSel)
+			pressKey(t, b, "Enter")
+			waitForSelector(t, b, overlaySel)
+			pressEscape(t, b)
+			waitForSelectorGone(t, b, overlaySel)
+			checkFocusOn(t, b, triggerSel, "user_menu ("+vp.name+")")
+		}
+	})
+
+	t.Run("user_row_menu", func(t *testing.T) {
+		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
+		b.SetCookies(admin.Cookies())
+		b.Resize(1280, 800)
+		b.Navigate("/settings/users")
+		waitForScreenReady(t, b)
+
+		triggerSel := fmt.Sprintf(`button[aria-label="Actions for %s"]`, longUser)
+		overlaySel := `[role="menu"][data-state="open"]`
+		itemSel := `[role="menu"][data-state="open"] [role="menuitem"]`
+		waitForSelector(t, b, triggerSel)
+
+		for _, vp := range testViewports {
+			b.Resize(vp.width, vp.height)
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, overlaySel)
+			checkOverlayFits(t, b, "user_row_menu", vp, overlaySel, overlaySel, itemSel)
+			tapOutsideOverlay(t, b, overlaySel)
+			waitForSelectorGone(t, b, overlaySel)
+
+			focusSelector(t, b, triggerSel)
+			pressKey(t, b, "Enter")
+			waitForSelector(t, b, overlaySel)
+			pressEscape(t, b)
+			waitForSelectorGone(t, b, overlaySel)
+			checkFocusOn(t, b, triggerSel, "user_row_menu ("+vp.name+")")
+		}
+	})
+
+	t.Run("confirm_dialog", func(t *testing.T) {
+		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
+		b.SetCookies(admin.Cookies())
+		b.Resize(1280, 800)
+		b.Navigate("/settings/users")
+		waitForScreenReady(t, b)
+
+		triggerSel := fmt.Sprintf(`button[aria-label="Actions for %s"]`, longUser)
+		menuSel := `[role="menu"][data-state="open"]`
+		dialogSel := `dialog[open]`
+		controlSel := `dialog[open] button`
+		waitForSelector(t, b, triggerSel)
+
+		openDeleteDialogByTouch := func() {
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, menuSel)
+			tapMenuItemText(t, b, "Delete")
+			waitForSelector(t, b, dialogSel)
+		}
+
+		for _, vp := range testViewports {
+			b.Resize(vp.width, vp.height)
+
+			// Open with touch, check bounds & buttons, close with Cancel button tap.
+			openDeleteDialogByTouch()
+			checkOverlayFits(t, b, "confirm_dialog", vp, dialogSel, dialogSel, controlSel)
+			tapButtonText(t, b, dialogSel, "Cancel")
+			waitForSelectorGone(t, b, dialogSel)
+
+			// Open with touch, close with backdrop tap.
+			openDeleteDialogByTouch()
+			tapDialogBackdrop(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
+
+			// Open with keyboard (Enter on trigger -> Delete), close with Escape, verify focus returns.
+			focusSelector(t, b, triggerSel)
+			pressKey(t, b, "Enter")
+			waitForSelector(t, b, menuSel)
+			clickMenuItemText(t, b, "Delete")
+			waitForSelector(t, b, dialogSel)
+			pressEscape(t, b)
+			waitForSelectorGone(t, b, dialogSel)
+			checkFocusOn(t, b, triggerSel, "confirm_dialog ("+vp.name+")")
+		}
+	})
+
+	t.Run("form_dialog", func(t *testing.T) {
+		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
+		b.SetCookies(admin.Cookies())
+		installAppStubs(t, b, longAppID, longAppName)
+		b.Resize(1280, 800)
+		b.Navigate("/settings/apps/" + longAppID)
+		waitForScreenReady(t, b)
+
+		dialogSel := `dialog[open]`
+		controlSel := `dialog[open] button, dialog[open] input`
+
+		openUninstallDialog := func() {
+			tapButtonContaining(t, b, "#main", "Uninstall ")
+			waitForSelector(t, b, dialogSel)
+			// Check "Also Purge its App Data" so the ConfirmName form input appears too.
+			var checked bool
+			b.Eval(`(() => {
+				const cb = document.querySelector('dialog[open] input[type="checkbox"]');
+				if (cb && !cb.checked) cb.click();
+				return !!cb && cb.checked;
+			})()`, &checked)
+			if !checked {
+				t.Fatal("failed to check purge checkbox in Uninstall dialog")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+
+		for _, vp := range testViewports {
+			b.Resize(vp.width, vp.height)
+			openUninstallDialog()
+			checkOverlayFits(t, b, "form_dialog", vp, dialogSel, dialogSel, controlSel)
+			tapButtonText(t, b, dialogSel, "Cancel")
+			waitForSelectorGone(t, b, dialogSel)
+
+			// Escape dismisses and returns focus to the Uninstall trigger button.
+			focusButtonContaining(t, b, "#main", "Uninstall ")
+			pressKey(t, b, "Enter")
+			waitForSelector(t, b, dialogSel)
+			pressEscape(t, b)
+			waitForSelectorGone(t, b, dialogSel)
+			checkFocusContains(t, b, "Uninstall ", "form_dialog ("+vp.name+")")
+		}
+	})
+
+	t.Run("palette", func(t *testing.T) {
+		b := hub.Browser(t)
+		b.Run(emulation.SetTouchEmulationEnabled(true))
+		b.SetCookies(admin.Cookies())
+		installAppStubs(t, b, longAppID, longAppName)
+		b.Resize(1280, 800)
+		b.Navigate("/")
+		waitForScreenReady(t, b)
+
+		triggerSel := `header button[aria-label="Find or do anything"]`
+		dialogSel := `dialog[data-palette][open]`
+		scrollSel := `dialog[data-palette][open] [role="listbox"]`
+		controlSel := `dialog[data-palette][open] input, dialog[data-palette][open] button, dialog[data-palette][open] [role="option"]`
+
+		for _, vp := range testViewports {
+			b.Resize(vp.width, vp.height)
+
+			// Open with touch, check bounds & controls, close with Close button tap.
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, dialogSel)
+			checkOverlayFits(t, b, "palette", vp, dialogSel, scrollSel, controlSel)
+			tapButtonText(t, b, dialogSel, "Close")
+			waitForSelectorGone(t, b, dialogSel)
+
+			// Open with touch, close with backdrop tap.
+			tapSelector(t, b, triggerSel)
+			waitForSelector(t, b, dialogSel)
+			tapDialogBackdrop(t, b, dialogSel)
+			waitForSelectorGone(t, b, dialogSel)
+
+			// Open with keyboard (Enter on trigger), close with Escape, check focus returns.
+			focusSelector(t, b, triggerSel)
+			pressKey(t, b, "Enter")
+			waitForSelector(t, b, dialogSel)
+			pressEscape(t, b)
+			waitForSelectorGone(t, b, dialogSel)
+			checkFocusOn(t, b, triggerSel, "palette ("+vp.name+")")
+		}
+	})
+}
+
+func checkOverlayFits(t *testing.T, b *harness.Browser, name string, vp viewport, overlaySel, scrollSel, controlSel string) {
+	t.Helper()
+	var rep overlayReport
+	script := fmt.Sprintf(`(() => {
+		const overlay = document.querySelector(%q);
+		if (!overlay) return { found: false };
+		const scrollEl = document.querySelector(%q) || overlay;
+		const r = overlay.getBoundingClientRect();
+		const innerWidth = window.innerWidth;
+		const innerHeight = window.innerHeight;
+		const docScrollW = document.documentElement.scrollWidth;
+		const docClientW = document.documentElement.clientWidth;
+		const overlayScrollW = overlay.scrollWidth;
+		const overlayClientW = overlay.clientWidth;
+		const scrollYBefore = window.scrollY;
+
+		const unreachable = [];
+		const controls = Array.from(document.querySelectorAll(%q));
+		for (const el of controls) {
+			const st = getComputedStyle(el);
+			if (st.display === 'none' || st.visibility === 'hidden') continue;
+			const cr0 = el.getBoundingClientRect();
+			if (cr0.width === 0 || cr0.height === 0) continue;
+
+			// If inside a scrollable overlay/container, scroll it into view inside that container.
+			if (scrollEl.scrollHeight > scrollEl.clientHeight + 1) {
+				el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+			}
+			const cr = el.getBoundingClientRect();
+			const label = (el.getAttribute('aria-label') || el.innerText || el.tagName).trim().slice(0, 40);
+			if (cr.left < -0.5 || cr.right > innerWidth + 0.5 || cr.top < -0.5 || cr.bottom > innerHeight + 0.5) {
+				unreachable.push(label + ' out of viewport [' + cr.left.toFixed(1) + ',' + cr.top.toFixed(1) + '..' + cr.right.toFixed(1) + ',' + cr.bottom.toFixed(1) + ']');
+				continue;
+			}
+			const cx = Math.min(Math.max(cr.left + cr.width / 2, 0), innerWidth - 1);
+			const cy = Math.min(Math.max(cr.top + cr.height / 2, 0), innerHeight - 1);
+			const hit = document.elementFromPoint(cx, cy);
+			if (!hit || (!el.contains(hit) && !hit.contains(el))) {
+				unreachable.push(label + ' covered at (' + cx.toFixed(0) + ',' + cy.toFixed(0) + ') by ' + (hit ? hit.tagName : 'null'));
+			}
+		}
+		if (scrollEl.scrollHeight > scrollEl.clientHeight + 1) {
+			scrollEl.scrollTop = 0;
+		}
+		const scrollYAfter = window.scrollY;
+
+		return {
+			found: true,
+			left: r.left,
+			top: r.top,
+			right: r.right,
+			bottom: r.bottom,
+			innerWidth,
+			innerHeight,
+			overlayScrollW,
+			overlayClientW,
+			docScrollW,
+			docClientW,
+			scrollYBefore,
+			scrollYAfter,
+			scrollableHeight: scrollEl.scrollHeight,
+			scrollableClient: scrollEl.clientHeight,
+			unreachable,
+		};
+	})()`, overlaySel, scrollSel, controlSel)
+	b.Eval(script, &rep)
+
+	if !rep.Found {
+		t.Fatalf("%s at %s: overlay %q not found", name, vp.name, overlaySel)
+	}
+	if rep.Left < -0.5 || rep.Top < -0.5 || rep.Right > rep.InnerWidth+0.5 || rep.Bottom > rep.InnerHeight+0.5 {
+		t.Errorf("%s at %s: overlay [%.1f,%.1f..%.1f,%.1f] outside window %.0fx%.0f",
+			name, vp.name, rep.Left, rep.Top, rep.Right, rep.Bottom, rep.InnerWidth, rep.InnerHeight)
+	}
+	if rep.OverlayScrollW > rep.OverlayClientW+0.5 {
+		t.Errorf("%s at %s: overlay horizontal overflow scrollWidth=%.1f > clientWidth=%.1f",
+			name, vp.name, rep.OverlayScrollW, rep.OverlayClientW)
+	}
+	if rep.DocScrollW > rep.DocClientW+0.5 {
+		t.Errorf("%s at %s: page horizontal overflow scrollWidth=%.1f > clientWidth=%.1f",
+			name, vp.name, rep.DocScrollW, rep.DocClientW)
+	}
+	if rep.ScrollYAfter != rep.ScrollYBefore {
+		t.Errorf("%s at %s: scrolling inside overlay scrolled page behind (scrollY %.1f -> %.1f)",
+			name, vp.name, rep.ScrollYBefore, rep.ScrollYAfter)
+	}
+	if len(rep.Unreachable) > 0 {
+		t.Errorf("%s at %s: unreachable controls: %s", name, vp.name, strings.Join(rep.Unreachable, "; "))
+	}
+}
+
+func tapMenuItemText(t *testing.T, b *harness.Browser, text string) {
+	t.Helper()
+	var pt struct {
+		Found bool    `json:"found"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const items = Array.from(document.querySelectorAll('[role="menu"][data-state="open"] [role="menuitem"]'));
+		const item = items.find(el => (el.innerText || '').includes(%q));
+		if (!item) return { found: false };
+		item.scrollIntoView({ block: 'center', inline: 'center' });
+		const r = item.getBoundingClientRect();
+		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	})()`, text), &pt)
+	if !pt.Found {
+		t.Fatalf("menu item containing %q not found", text)
+	}
+	tapPoint(t, b, pt.X, pt.Y)
+}
+
+func tapButtonText(t *testing.T, b *harness.Browser, scopeSel, text string) {
+	t.Helper()
+	var pt struct {
+		Found bool    `json:"found"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const scope = document.querySelector(%q);
+		if (!scope) return { found: false };
+		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').trim() === %q);
+		if (!btn) return { found: false };
+		btn.scrollIntoView({ block: 'center', inline: 'center' });
+		const r = btn.getBoundingClientRect();
+		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	})()`, scopeSel, text), &pt)
+	if !pt.Found {
+		t.Fatalf("button %q inside %q not found", text, scopeSel)
+	}
+	tapPoint(t, b, pt.X, pt.Y)
+}
+
+func tapButtonContaining(t *testing.T, b *harness.Browser, scopeSel, substr string) {
+	t.Helper()
+	var pt struct {
+		Found bool    `json:"found"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		b.Eval(fmt.Sprintf(`(() => {
+			const scope = document.querySelector(%q);
+			if (!scope) return { found: false };
+			const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').includes(%q));
+			if (!btn) return { found: false };
+			btn.scrollIntoView({ block: 'center', inline: 'center' });
+			const r = btn.getBoundingClientRect();
+			return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+		})()`, scopeSel, substr), &pt)
+		if pt.Found {
+			tapPoint(t, b, pt.X, pt.Y)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("button containing %q inside %q not found within 10s", substr, scopeSel)
+}
+
+func tapOutsideOverlay(t *testing.T, b *harness.Browser, overlaySel string) {
+	t.Helper()
+	var pt struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const el = document.querySelector(%q);
+		const r = el.getBoundingClientRect();
+		const x = r.left > 16 ? 8 : Math.min(window.innerWidth - 8, r.right + 16);
+		const y = r.top > 16 ? 8 : Math.min(window.innerHeight - 8, r.bottom + 16);
+		return { x, y };
+	})()`, overlaySel), &pt)
+	tapPoint(t, b, pt.X, pt.Y)
+}
+
+func tapDialogBackdrop(t *testing.T, b *harness.Browser, dialogSel string) {
+	t.Helper()
+	var pt struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}
+	b.Eval(fmt.Sprintf(`(() => {
+		const el = document.querySelector(%q);
+		const r = el.getBoundingClientRect();
+		const x = r.left > 4 ? 2 : (r.right < window.innerWidth - 4 ? window.innerWidth - 2 : 2);
+		const y = r.top > 4 ? 2 : (r.bottom < window.innerHeight - 4 ? window.innerHeight - 2 : 2);
+		return { x, y };
+	})()`, dialogSel), &pt)
+	tapPoint(t, b, pt.X, pt.Y)
+}
+
+func focusSelector(t *testing.T, b *harness.Browser, sel string) {
+	t.Helper()
+	var ok bool
+	b.Eval(fmt.Sprintf(`(() => {
+		const el = document.querySelector(%q);
+		if (!el) return false;
+		el.focus();
+		return document.activeElement === el;
+	})()`, sel), &ok)
+	if !ok {
+		t.Fatalf("failed to focus %q", sel)
+	}
+}
+
+func clickMenuItemText(t *testing.T, b *harness.Browser, text string) {
+	t.Helper()
+	var ok bool
+	b.Eval(fmt.Sprintf(`(() => {
+		const items = Array.from(document.querySelectorAll('[role="menu"][data-state="open"] [role="menuitem"]'));
+		const item = items.find(el => (el.innerText || '').includes(%q));
+		if (!item) return false;
+		item.click();
+		return true;
+	})()`, text), &ok)
+	if !ok {
+		t.Fatalf("menu item containing %q not found", text)
+	}
+}
+
+func focusButtonContaining(t *testing.T, b *harness.Browser, scopeSel, substr string) {
+	t.Helper()
+	var ok bool
+	b.Eval(fmt.Sprintf(`(() => {
+		const scope = document.querySelector(%q);
+		if (!scope) return false;
+		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').includes(%q));
+		if (!btn) return false;
+		btn.scrollIntoView({ block: 'center' });
+		btn.focus();
+		return document.activeElement === btn;
+	})()`, scopeSel, substr), &ok)
+	if !ok {
+		t.Fatalf("button containing %q inside %q not focused", substr, scopeSel)
+	}
+}
+
+func pressEscape(t *testing.T, b *harness.Browser) {
+	t.Helper()
+	b.Run(chromedp.KeyEvent(kb.Escape))
+}
+
+func pressKey(t *testing.T, b *harness.Browser, key string) {
+	t.Helper()
+	switch key {
+	case "Enter":
+		b.Run(chromedp.KeyEvent(kb.Enter))
+	case "Escape":
+		b.Run(chromedp.KeyEvent(kb.Escape))
+	default:
+		b.Run(chromedp.KeyEvent(key))
+	}
+}
+
+func checkFocusOn(t *testing.T, b *harness.Browser, sel, label string) {
+	t.Helper()
+	var ok bool
+	b.Eval(fmt.Sprintf(`document.activeElement === document.querySelector(%q)`, sel), &ok)
+	if !ok {
+		var active string
+		b.Eval(`document.activeElement ? (document.activeElement.tagName + ':' + (document.activeElement.getAttribute('aria-label') || document.activeElement.innerText || '').trim().slice(0, 40)) : 'null'`, &active)
+		t.Errorf("%s: focus did not return to %q after Escape (activeElement=%s)", label, sel, active)
+	}
+}
+
+func checkFocusContains(t *testing.T, b *harness.Browser, substr, label string) {
+	t.Helper()
+	var ok bool
+	b.Eval(fmt.Sprintf(`!!document.activeElement && (document.activeElement.innerText || '').includes(%q)`, substr), &ok)
+	if !ok {
+		var active string
+		b.Eval(`document.activeElement ? (document.activeElement.tagName + ':' + (document.activeElement.innerText || '').trim().slice(0, 40)) : 'null'`, &active)
+		t.Errorf("%s: focus did not return to button containing %q after Escape (activeElement=%s)", label, substr, active)
+	}
+}

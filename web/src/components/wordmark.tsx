@@ -19,7 +19,10 @@ export function Wordmark({ className }: { className?: string }) {
     <Link
       to="/"
       aria-label="OllinOne, home"
-      className={cn("flex min-h-11 items-center gap-2.5 rounded-full pr-2 font-display text-xl font-extrabold tracking-tight", className)}
+      className={cn(
+        "flex min-h-11 items-center gap-2 rounded-full pr-1 font-display text-lg font-extrabold tracking-tight sm:gap-2.5 sm:pr-2 sm:text-xl",
+        className,
+      )}
     >
       <Mark />
       OllinOne
