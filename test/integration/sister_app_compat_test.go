@@ -364,19 +364,10 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 	assertPhoneTokensRefused(t, hub, clientID, clientSecret, phoneAccess, phoneRefresh)
 
 	// Browser sessions and the App's own tokens still work.
+	// Check the pre-update App tokens before signing bo into the App again
+	// (a fresh sign-in replaces a User's previous tokens for that App).
 	wantStatus(t, "admin session after update", admin.Get("/api/v1/session"), http.StatusOK)
 	wantStatus(t, "user session after update", bo.Get("/api/v1/session"), http.StatusOK)
-	// Wait for the Hub to finish reconciling/restarting installed Apps after the update.
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if probe := bo.DoURL(http.MethodGet, notesURL+"/healthz", nil); probe.StatusCode == http.StatusOK {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	if got := continueToApp(t, bo, openApp(t, bo)); got.Subject != boInApp.Subject {
-		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
-	}
 	inside := "http://" + hub.HomeHost + ":8082"
 	if !introspectToken(t, hub, clientID, clientSecret, appAccess) {
 		t.Fatalf("App access token inactive after update")
@@ -388,6 +379,18 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 		"client_secret": {clientSecret},
 	})
 	wantStatus(t, "refreshing App token after update", r, http.StatusOK)
+
+	// Wait for the Hub to finish reconciling/restarting installed Apps after the update.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if probe := bo.DoURL(http.MethodGet, notesURL+"/healthz", nil); probe.StatusCode == http.StatusOK {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if got := continueToApp(t, bo, openApp(t, bo)); got.Subject != boInApp.Subject {
+		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
+	}
 
 	// The App with sisterApp in its manifest keeps running with its App Data,
 	// updates to a version without it, and rolls back.

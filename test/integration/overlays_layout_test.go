@@ -383,19 +383,24 @@ func tapButtonContaining(t *testing.T, b *harness.Browser, scopeSel, substr stri
 		X     float64 `json:"x"`
 		Y     float64 `json:"y"`
 	}
-	b.Eval(fmt.Sprintf(`(() => {
-		const scope = document.querySelector(%q);
-		if (!scope) return { found: false };
-		const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').includes(%q));
-		if (!btn) return { found: false };
-		btn.scrollIntoView({ block: 'center', inline: 'center' });
-		const r = btn.getBoundingClientRect();
-		return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
-	})()`, scopeSel, substr), &pt)
-	if !pt.Found {
-		t.Fatalf("button containing %q inside %q not found", substr, scopeSel)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		b.Eval(fmt.Sprintf(`(() => {
+			const scope = document.querySelector(%q);
+			if (!scope) return { found: false };
+			const btn = Array.from(scope.querySelectorAll('button')).find(el => (el.innerText || '').includes(%q));
+			if (!btn) return { found: false };
+			btn.scrollIntoView({ block: 'center', inline: 'center' });
+			const r = btn.getBoundingClientRect();
+			return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+		})()`, scopeSel, substr), &pt)
+		if pt.Found {
+			tapPoint(t, b, pt.X, pt.Y)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	tapPoint(t, b, pt.X, pt.Y)
+	t.Fatalf("button containing %q inside %q not found within 10s", substr, scopeSel)
 }
 
 func tapOutsideOverlay(t *testing.T, b *harness.Browser, overlaySel string) {

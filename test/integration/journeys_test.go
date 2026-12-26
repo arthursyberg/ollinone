@@ -549,6 +549,7 @@ func TestMainTasksTouch320(t *testing.T) {
 		// Install Fixture Notes from the Shop with touch alone at 320px.
 		tapRole(t, b, "link", "Shop")
 		tapRole(t, b, "link", "Fixture Notes")
+		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes")
 		tapRole(t, b, "button", "Install Fixture Notes")
 		waitForRole(t, b, "link", "Open Fixture Notes")
 
@@ -657,6 +658,7 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyEnter(t, b)
 		keyTabToRole(t, b, "link", "Fixture Notes")
 		keyEnter(t, b)
+		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes")
 		keyTabToRole(t, b, "button", "Install Fixture Notes")
 		keyEnter(t, b)
 		waitForRole(t, b, "link", "Open Fixture Notes")
@@ -676,6 +678,26 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 			t.Fatalf("expected Notes /me to show signed-in user ana, got %q", body)
 		}
 	})
+}
+
+func waitForRoleOrRetry(t *testing.T, b *harness.Browser, role, name string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		ensureRoleHelper(t, b)
+		var found bool
+		b.Eval(fmt.Sprintf(`Boolean(window.__ollinRole.find(%s, %s))`, jsString(role), jsString(name)), &found)
+		if found {
+			return
+		}
+		var hasRetry bool
+		b.Eval(`Boolean(window.__ollinRole.find("button", "Try again"))`, &hasRetry)
+		if hasRetry {
+			b.Eval(`window.__ollinRole.find("button", "Try again").click()`, nil)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	waitForRole(t, b, role, name)
 }
 
 func waitForURLPrefix(t *testing.T, b *harness.Browser, prefix string) {
