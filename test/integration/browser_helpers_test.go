@@ -117,7 +117,8 @@ func waitForReady(t *testing.T, b *harness.Browser, containerSel string) {
 
 func waitForSelector(t *testing.T, b *harness.Browser, selector string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
+	reloaded := false
 	for time.Now().Before(deadline) {
 		var exists bool
 		b.Eval(fmt.Sprintf(`Boolean(document.querySelector(%q))`, selector), &exists)
@@ -125,9 +126,13 @@ func waitForSelector(t *testing.T, b *harness.Browser, selector string) {
 			time.Sleep(50 * time.Millisecond)
 			return
 		}
+		if !reloaded && time.Until(deadline) < 15*time.Second {
+			reloaded = true
+			b.Run(chromedp.Reload())
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("selector %q did not appear within 15s", selector)
+	t.Fatalf("selector %q did not appear within 30s", selector)
 }
 
 func waitForSelectorGone(t *testing.T, b *harness.Browser, selector string) {

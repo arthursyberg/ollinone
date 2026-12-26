@@ -349,8 +349,8 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 
 	clientID, _ := appEnv(t, admin, notesURL, "OLLINONE_OIDC_CLIENT_ID")
 	clientSecret, _ := appEnv(t, admin, notesURL, "OLLINONE_OIDC_CLIENT_SECRET")
-	appAccess, appRefresh := appTokensForUser(t, hub, bo, clientID, clientSecret)
 	boInApp := continueToApp(t, bo, openApp(t, bo))
+	appAccess, appRefresh := appTokensForUser(t, hub, bo, clientID, clientSecret)
 	phoneAccess, phoneRefresh := pairPre89Phone(t, hub, bo, notesID, "Bo's phone")
 
 	reg := startRegistry(t)
