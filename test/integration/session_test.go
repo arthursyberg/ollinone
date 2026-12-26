@@ -106,7 +106,7 @@ func TestFrontEndIsServedByTheHub(t *testing.T) {
 	// Every screen's address opens the front end, which routes on the
 	// client: the launcher, sign-in, the settings area and the people screens.
 	for _, path := range []string{"/", "/sign-in", "/settings", "/settings/users", "/settings/restrictions",
-		"/security", "/pairing/notes", "/join", "/reset-password", "/recovery-kit"} {
+		"/security", "/join", "/reset-password", "/recovery-kit"} {
 		r := c.Get(path)
 		if r.StatusCode != http.StatusOK || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/html") {
 			t.Fatalf("GET %s: %s %s", path, r.Status, r.Header.Get("Content-Type"))

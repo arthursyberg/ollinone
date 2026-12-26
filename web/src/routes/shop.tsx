@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, PackageOpen, RotateCw, Smartphone } from "lucide-react";
+import { CheckCircle2, ExternalLink, PackageOpen, RotateCw } from "lucide-react";
 import * as React from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 
@@ -342,22 +342,6 @@ function OneShopApp({ id }: { id: string }) {
               </ul>
             )}
           </Detail>
-          <Detail label="Sister App">
-            {app.sisterApp ? (
-              <span className="flex flex-col gap-1">
-                <span className="flex items-center gap-1.5">
-                  <Smartphone className="size-4 text-primary" aria-hidden="true" />
-                  Yes: pair a phone with it once {app.name} is installed.
-                </span>
-                <span className="flex flex-wrap gap-3">
-                  {app.sisterApp.appStore && <StoreLink href={app.sisterApp.appStore}>App Store</StoreLink>}
-                  {app.sisterApp.playStore && <StoreLink href={app.sisterApp.playStore}>Google Play</StoreLink>}
-                </span>
-              </span>
-            ) : (
-              "None"
-            )}
-          </Detail>
         </dl>
       </section>
     </div>
@@ -370,15 +354,6 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
       <dt className="text-sm font-semibold text-muted-foreground sm:w-44 sm:shrink-0 sm:pt-0.5">{label}</dt>
       <dd className="min-w-0 break-words">{children}</dd>
     </div>
-  );
-}
-
-function StoreLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-link hover:underline">
-      {children}
-      <ExternalLink className="size-3.5" aria-hidden="true" />
-    </a>
   );
 }
 

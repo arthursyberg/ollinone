@@ -5,7 +5,7 @@ package integration
 import (
 	"net/http"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,15 +97,23 @@ func noticesReceived(t *testing.T, c *harness.Client, appURL string) []string {
 	return subjects
 }
 
+const otherID = "org.ollinone.fixture.other"
+
+// otherNotes is a second copy of the fixture App, at its own address.
+func otherNotes(m string) string {
+	m = strings.Replace(m, "id: "+notesID, "id: "+otherID, 1)
+	return strings.Replace(m, "address: notes", "address: other", 1)
+}
+
 func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 	t.Parallel()
-	hub, admin := pairingHub(t)
+	hub := harness.Start(t, harness.WithOfficialSource(harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
 	bo := invite(t, hub, admin, "bo", "bo's long password")
 	boInApp := hub.Client(t)
 	boInApp.SetCookies(bo.Cookies())
 	who := continueToApp(t, boInApp, openApp(t, boInApp))
-	phone := pair(t, hub, bo, notesID, "Bo's phone")
-	wantStatus(t, "the phone refreshing", phone.refresh(), http.StatusOK)
 	addNote(t, admin, notesURL, "bo's note", who.Subject, false)
 
 	// An Admin cannot delete themselves, nor the last Admin.
@@ -124,16 +132,10 @@ func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 		t.Fatalf("bo is to be erased at %s, want in 24 hours", d.EraseAt)
 	}
 
-	// Signed out everywhere at once: the Hub, the App, the phone.
+	// Signed out everywhere at once: the Hub and the App.
 	wantStatus(t, "bo's Hub session", bo.Get("/api/v1/session"), http.StatusUnauthorized)
 	wantError(t, "bo signing in again", signIn(hub.Client(t), map[string]string{"username": "bo", "password": "bo's long password"}),
 		http.StatusUnauthorized, "bad_credentials")
-	if r := phone.callApp(notesURL); r.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the App still accepts bo's phone: %s %s", r.Status, r.Body)
-	}
-	if r := phone.refresh(); r.StatusCode == http.StatusOK {
-		t.Fatal("bo's phone still gets tokens")
-	}
 	var me appUser
 	boInApp.DoURL(http.MethodGet, notesURL+"/me", nil).JSON(t, &me)
 	if me.UserinfoError == "" {
@@ -172,67 +174,11 @@ func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 		http.StatusConflict, "last_admin")
 }
 
-// However a User Deletion and the last step of their phones' sign-ins
-// interleave, no phone of the deleted User's is left signed in. Every order
-// the rounds happen to hit must end the same way.
-func TestAPhoneSigningInWhileItsUserIsDeletedEndsUpSignedOut(t *testing.T) {
-	t.Parallel()
-	hub, admin := pairingHub(t)
-	bo := invite(t, hub, admin, "bo", "bo's long password")
-	qr := qrCodes(t, bo)[notesID].URI
-	// No more phones: trading a code takes two of the Hub's few database
-	// connections.
-	phones := make([]*sisterApp, 2)
-	for i := range phones {
-		phones[i] = scan(t, hub, qr, "Bo's phone")
-	}
-	for round := range 20 {
-		codes := make([]string, len(phones))
-		for i, p := range phones {
-			p.access, p.refreshToken, p.nonce = "", "", random()
-			codes[i] = p.code(agree(t, bo, p.open(bo)))
-		}
-		var all sync.WaitGroup
-		for i, p := range phones {
-			all.Add(1)
-			go func() {
-				defer all.Done()
-				p.redeem(codes[i], p.verifier)
-			}()
-		}
-		// Some rounds give the phones a small head start.
-		time.Sleep(time.Duration(round%4) * 500 * time.Microsecond)
-		d := deleteUser(t, admin, "bo")
-		all.Wait()
-
-		// Undoing shows what the deletion left: it signs nothing in again.
-		wantStatus(t, "undoing", admin.Post("/api/v1/user-deletions/"+d.ID+"/undo", nil), http.StatusOK)
-		if list := devices(t, admin, "/api/v1/users/bo/devices"); len(list) != 0 {
-			t.Fatalf("round %d left bo's phones %+v", round, list)
-		}
-		signedIn := 0
-		for _, p := range phones {
-			if p.access == "" {
-				continue
-			}
-			signedIn++
-			if r := p.callApp(notesURL); r.StatusCode != http.StatusUnauthorized {
-				t.Fatalf("round %d: the App accepts a phone: %s %s", round, r.Status, r.Body)
-			}
-			if r := p.refresh(); r.StatusCode != http.StatusBadRequest {
-				t.Fatalf("round %d: a phone refreshing: %s %s", round, r.Status, r.Body)
-			}
-		}
-		t.Logf("round %d: %d of %d phones got tokens before the deletion", round, signedIn, len(phones))
-		wantStatus(t, "bo signing in again", signIn(bo, map[string]string{"username": "bo", "password": "bo's long password"}), http.StatusOK)
-	}
-}
-
 func TestAfterTheUndoWindowEveryAppErasesTheDeletedUser(t *testing.T) {
 	t.Parallel()
 	source := harness.FixtureSource(t,
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherWithoutSisterApp})
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
 	hub := harness.Start(t, harness.WithOfficialSource(source),
 		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "5s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),

@@ -63,7 +63,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	}
 	source := harness.FixtureSource(t,
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherWithoutSisterApp})
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
 	opts := []harness.Option{harness.WithOfficialSource(source),
 		harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders),
 		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "2s"),

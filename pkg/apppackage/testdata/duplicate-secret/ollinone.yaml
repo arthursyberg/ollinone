@@ -61,9 +61,3 @@ oidc:
 
 notices:
   endpoint: /ollinone/notices
-
-sisterApp:
-  id: org.example.notes.mobile
-  stores:
-    appStore: https://apps.apple.com/app/id000000000
-    playStore: https://play.google.com/store/apps/details?id=org.example.notes.mobile

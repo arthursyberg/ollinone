@@ -197,7 +197,7 @@ function StartRepair() {
         <div className="flex flex-col gap-2">
           <DomainField label={`New domain (leave empty to keep ${domain ?? "the current one"})`} />
           <p className="text-sm text-muted-foreground">
-            On a new domain every App restarts, every User signs in again and phones must be paired again.
+            On a new domain every App restarts and every User signs in again.
           </p>
         </div>
         {repair.pending && <Working>Starting the new tunnel and waiting for Cloudflare. This can take half a minute.</Working>}

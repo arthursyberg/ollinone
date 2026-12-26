@@ -1,8 +1,8 @@
-import { Plus, RotateCw, ShieldAlert, Smartphone } from "lucide-react";
+import { Plus, RotateCw, ShieldAlert } from "lucide-react";
 import * as React from "react";
 import { Link } from "react-router";
 
-import { api, type AppStatus, type Device, type InstalledApp } from "@/api";
+import { api, type AppStatus, type InstalledApp } from "@/api";
 import { AppIcon } from "@/components/app-icon";
 import { ProblemCard, useProblems } from "@/components/problem-card";
 import { PromptCard, RecoveryKitPrompt } from "@/components/prompt-card";
@@ -12,10 +12,8 @@ import { Button } from "@/components/ui/button";
 import { useHubApps } from "@/hub-apps";
 import { appTone, type Tone } from "@/lib/attention";
 import { byteSize } from "@/lib/format";
-import { withoutPhone } from "@/lib/phones";
 import { angleOf, pointOn, ringMax } from "@/lib/ring";
 import { useScreenTitle } from "@/lib/use-screen-title";
-import { useWatch } from "@/lib/use-watch";
 import { cn } from "@/lib/utils";
 import { useUser } from "@/session";
 
@@ -75,7 +73,6 @@ export function Launcher() {
             <AppGrid apps={apps.slice(ringMax)} toneOf={toneOf} />
           </section>
         )}
-        <PhoneApps apps={apps} />
       </div>
     </div>
   );
@@ -267,38 +264,5 @@ function Needs() {
       )}
       {kitOutdated && <RecoveryKitPrompt />}
     </div>
-  );
-}
-
-// How often Home asks whether a phone has connected: often enough that the
-// App is gone from the list when its User looks up from the phone.
-const phonesEvery = 10_000;
-
-/**
- * PhoneApps leads to Pairing for each App with a phone app that the User has
- * on no phone yet. It shows nothing until the Hub has said which those are.
- */
-function PhoneApps({ apps: all }: { apps: InstalledApp[] }) {
-  const [phones, setPhones] = React.useState<Device[]>();
-  const load = React.useCallback(async () => setPhones((await api.devices()).devices), []);
-  React.useEffect(() => void load().catch(() => undefined), [load]);
-  useWatch(load, phonesEvery);
-
-  const apps = phones ? withoutPhone(all, phones) : [];
-  if (apps.length === 0) return null;
-  return (
-    <section aria-labelledby="phone-apps" className="flex flex-wrap items-center gap-x-2 gap-y-2">
-      <h2 id="phone-apps" className="mr-1 flex items-center gap-2 text-[15px] text-muted-foreground">
-        <Smartphone className="size-5" aria-hidden="true" />
-        Put on your phone
-      </h2>
-      {apps.map((a) => (
-        <Button key={a.id} asChild variant="secondary" size="sm">
-          <Link to={`/pairing/${encodeURIComponent(a.id)}`} aria-label={`Connect your phone to ${a.name}`}>
-            {a.name}
-          </Link>
-        </Button>
-      ))}
-    </section>
   );
 }

@@ -62,16 +62,10 @@ export interface SignInRequest {
   recoveryCode?: string;
 }
 
-/** What a sign-in that an App or a Sister App started is for; see internal/api/app_sign_in.go. */
+/** What a sign-in that an App started is for; see internal/api/app_sign_in.go. */
 export interface AppSignInQuestion {
   appId: string;
   appName: string;
-  /** Whether a phone's Sister App asks, so the User must agree first. */
-  phone: boolean;
-  /** The phone's name, as the Sister App gave it. */
-  deviceName?: string;
-  /** Where the browser goes when the User does not agree to a phone's. */
-  cancel?: string;
 }
 
 export interface SignedIn {
@@ -237,8 +231,6 @@ export interface ShopApp {
   icon: string;
   screenshots: string[];
   needs: AppNeeds;
-  // sisterApp is set when the App has a phone app, connected by Pairing.
-  sisterApp: { appStore?: string; playStore?: string } | null;
   installed: boolean;
   // keptData: installing it picks up the App Data it kept when it was
   // Uninstalled.
@@ -277,10 +269,6 @@ export interface InstalledApp {
   version: string;
   source: string;
   url: string;
-  // The App's phone app, connected by Pairing; null when it has none.
-  sisterApp: SisterApp | null;
-  // How a phone learns where the Hub is; null when the App has no phone app.
-  pairing: Pairing | null;
   // The Hub's address for the App's icon; it answers 404 when there is none.
   icon: string;
 }
@@ -329,29 +317,6 @@ export interface RepairKey {
   type: string;
   fingerprint: string;
   comment: string;
-}
-
-export interface SisterApp {
-  id: string;
-  stores: { appStore?: string; playStore?: string };
-}
-
-/** What an App's "Connect phone" screen shows: the same for every User, and not secret. */
-export interface Pairing {
-  /** The Hub's address, for a User to type. */
-  hub: string;
-  /** The QR code's text. */
-  uri: string;
-}
-
-// Device is a phone connected to one App by Pairing.
-export interface Device {
-  id: number;
-  appId: string;
-  appName: string;
-  name: string;
-  connectedAt: string;
-  lastSeenAt: string;
 }
 
 // AppRestriction is who may open an App: everyone, or only the Users
@@ -475,12 +440,6 @@ export const api = {
   turnOffSecondFactor: (code: string) => call<void>("DELETE", "/me/second-factor", { code }),
   sessions: () => call<{ sessions: SessionInfo[] }>("GET", "/me/sessions"),
   revokeSession: (id: number) => call<void>("DELETE", `/me/sessions/${id}`),
-  devices: () => call<{ devices: Device[] }>("GET", "/me/devices"),
-  disconnectDevice: (id: number) => call<void>("DELETE", `/me/devices/${id}`),
-  userDevices: (username: string) =>
-    call<{ devices: Device[] }>("GET", `/users/${encodeURIComponent(username)}/devices`),
-  disconnectUserDevice: (username: string, id: number) =>
-    call<void>("DELETE", `/users/${encodeURIComponent(username)}/devices/${id}`),
 
   users: () => call<{ users: UserInfo[] }>("GET", "/users"),
   setRole: (username: string, role: "admin" | "user") =>
@@ -529,10 +488,7 @@ export const api = {
   setAppRestriction: (id: string, r: AppRestriction) =>
     call<AppRestriction>("PUT", `/apps/${encodeURIComponent(id)}/restriction`, r),
   appSignInQuestion: (request: string) => call<AppSignInQuestion>("GET", `/app-sign-in/${encodeURIComponent(request)}`),
-  // agreedAs is the User who agreed to sign a phone in, as the question named them. The Hub
-  // refuses a phone's without it, or if the browser is signed in as someone else by now.
-  approveAppSignIn: (request: string, agreedAs?: string) =>
-    call<{ redirect: string }>("POST", "/app-sign-in", { request, confirmed: agreedAs !== undefined, username: agreedAs }),
+  approveAppSignIn: (request: string) => call<{ redirect: string }>("POST", "/app-sign-in", { request }),
   install: (appId: string, settings: SettingValues = {}) =>
     call<{ app: InstalledApp }>("POST", "/apps", { appId, settings }),
   appUpdates: () => call<{ updates: AppUpdate[] }>("GET", "/apps/updates"),

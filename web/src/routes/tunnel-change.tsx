@@ -23,7 +23,7 @@ export function TunnelChangePage() {
       kicker="Tunnel"
       failed="The change did not finish"
       title="The Tunnel is changed"
-      lede="Your Hub is reachable here, and the change is saved. If it moved to a new domain, everyone signs in again at this address, phones pair again, and Apps that are still restarting are back in a few minutes."
+      lede="Your Hub is reachable here, and the change is saved. If it moved to a new domain, everyone signs in again at this address, and Apps that are still restarting are back in a few minutes."
     />
   );
 }

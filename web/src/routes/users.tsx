@@ -4,7 +4,6 @@ import {
   MoreHorizontal,
   ShieldCheck,
   ShieldOff,
-  Smartphone,
   Trash2,
   Undo2,
   UserCog,
@@ -13,9 +12,8 @@ import {
 } from "lucide-react";
 import * as React from "react";
 
-import { api, type Device, type Invite, type Link, type UserDeletion, type UserInfo } from "@/api";
+import { api, type Invite, type Link, type UserDeletion, type UserInfo } from "@/api";
 import { Ago } from "@/components/ago";
-import { DeviceList } from "@/components/device-list";
 import { ConfirmDialog } from "@/components/dialog";
 import { LoadFailed } from "@/components/load-failed";
 import { OneTimeLink } from "@/components/one-time-link";
@@ -48,8 +46,8 @@ type Shown = { title: string; link: Link };
 
 /**
  * UsersPage is where Admins manage people: invite them, make them Admins
- * or not, reset their password or second factor, see their phones, and
- * delete them, with each User Deletion's 24-hour undo shown until it ends.
+ * or not, reset their password or second factor, and delete
+ * them, with each User Deletion's 24-hour undo shown until it ends.
  */
 export function UsersPage() {
   const me = useUser();
@@ -152,7 +150,7 @@ export function UsersPage() {
                   action.run(async () => {
                     const u = await api.undoUserDeletion(d.id);
                     await reload();
-                    return `${u.username} can sign in again. They connect their phones again by Pairing.`;
+                    return `${u.username} can sign in again.`;
                   })
                 }
               />
@@ -257,7 +255,7 @@ export function UsersPage() {
           await reload();
         }}
       >
-        <p>They are signed out everywhere right away, phones included.</p>
+        <p>They are signed out everywhere right away.</p>
         <p>
           <strong className="text-foreground">You can undo this for 24 hours.</strong> After that every App erases
           everything of theirs, keeping only what they shared with others, credited to “deleted user”. A restored
@@ -362,13 +360,8 @@ function UserRow({
   onLink: (s: Shown) => void;
   onDelete: () => void;
 }) {
-  const [phones, setPhones] = React.useState<Device[] | null>(null);
   const { userChanged } = useSession();
   const admin = u.role === "admin";
-  const showPhones = () =>
-    run(async () => {
-      setPhones((await api.userDevices(u.username)).devices);
-    });
 
   return (
     <li className="px-4 py-3">
@@ -418,10 +411,6 @@ function UserRow({
               {admin ? <UserRound aria-hidden="true" /> : <UserCog aria-hidden="true" />}
               {admin ? "Make a User, not an Admin" : "Make Admin"}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void showPhones()}>
-              <Smartphone aria-hidden="true" />
-              Connected phones
-            </DropdownMenuItem>
             {!me && (
               <DropdownMenuItem
                 onSelect={() =>
@@ -460,27 +449,6 @@ function UserRow({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      {phones && (
-        <div className="mt-3 flex flex-col gap-2 rounded-2xl bg-secondary p-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-sm font-semibold">Phones {u.username} has connected</p>
-            <Button variant="ghost" size="sm" onClick={() => setPhones(null)}>
-              Hide
-            </Button>
-          </div>
-          <DeviceList
-            devices={phones}
-            empty={`${u.username} has no phones connected.`}
-            onDisconnect={(d) =>
-              run(async () => {
-                await api.disconnectUserDevice(u.username, d.id);
-                setPhones((await api.userDevices(u.username)).devices);
-                return `${d.name} is disconnected and signed out.`;
-              })
-            }
-          />
-        </div>
-      )}
     </li>
   );
 }

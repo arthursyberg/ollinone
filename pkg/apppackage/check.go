@@ -149,9 +149,6 @@ func (c *checker) manifest(m *Manifest) {
 	c.settings(m.Settings)
 	c.oidc(m.OIDC)
 	c.path("notices.endpoint", m.Notices.Endpoint)
-	if m.SisterApp != nil {
-		c.sisterApp(m.SisterApp)
-	}
 }
 
 func (c *checker) required(field, value string) {
@@ -379,22 +376,5 @@ func (c *checker) oidc(o OIDC) {
 	}
 	for i, p := range o.RedirectPaths {
 		c.path(fmt.Sprintf("oidc.redirectPaths[%d]", i), p)
-	}
-}
-
-func (c *checker) sisterApp(s *SisterApp) {
-	// The Sister App's return address after signing in starts with its id, so
-	// the id must be a valid link scheme, as every identifier of this form is.
-	c.identifier("sisterApp.id", s.ID, "org.example.notes.mobile")
-	if s.Stores.AppStore == "" && s.Stores.PlayStore == "" {
-		c.add("sisterApp.stores", "at least one store link is required")
-	}
-	c.storeLink("sisterApp.stores.appStore", s.Stores.AppStore)
-	c.storeLink("sisterApp.stores.playStore", s.Stores.PlayStore)
-}
-
-func (c *checker) storeLink(field, link string) {
-	if link != "" && !strings.HasPrefix(link, "https://") {
-		c.add(field, "%q must be an https:// link", link)
 	}
 }

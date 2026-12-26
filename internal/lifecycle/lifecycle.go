@@ -104,9 +104,6 @@ type App struct {
 	Source  sources.Name
 	// URL is the App's address: https://<address>.<the Tunnel's domain>.
 	URL string
-	// SisterApp is the phone app its package declares, connected by
-	// Pairing, or nil.
-	SisterApp *apppackage.SisterApp
 }
 
 // Errors Install returns before it creates anything.
@@ -273,10 +270,10 @@ func (in *install) run(ctx context.Context) (App, error) {
 		return App{}, err
 	}
 
-	_, err = l.db.Exec(ctx, `INSERT INTO apps (id, source, version, name, host, upstream, health_check, sister_app,
+	_, err = l.db.Exec(ctx, `INSERT INTO apps (id, source, version, name, host, upstream, health_check,
 			notice_endpoint, manifest, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'installing')`,
-		m.ID, in.source, m.Version, m.Name, host, upstream, m.Web.HealthCheck, m.SisterApp, m.Notices.Endpoint, manifest)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'installing')`,
+		m.ID, in.source, m.Version, m.Name, host, upstream, m.Web.HealthCheck, m.Notices.Endpoint, manifest)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -369,7 +366,7 @@ func (in *install) run(ctx context.Context) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	return App{ID: m.ID, Name: m.Name, Version: m.Version, Source: in.source, URL: l.appURL(host), SisterApp: m.SisterApp}, nil
+	return App{ID: m.ID, Name: m.Name, Version: m.Version, Source: in.source, URL: l.appURL(host)}, nil
 }
 
 // errNoticesPending means a notice was queued for an App while it was

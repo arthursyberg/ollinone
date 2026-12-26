@@ -225,7 +225,7 @@ func (l *Lifecycle) InstalledApps(ctx context.Context) ([]string, error) {
 // Data again, makes the App's containers from the package it had, with the
 // settings it had, gives it its route and starts it (unless an Admin had
 // stopped it), and waits until it is healthy. Its sign-in client keeps its
-// tokens, so Users and phones stay signed in. The App Data of an
+// tokens, so Users stay signed in. The App Data of an
 // Uninstalled App is only restored. Either way the deleted-User list is
 // replayed to the App.
 func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ apppackage.DataVersion, restore func(context.Context) error) error {

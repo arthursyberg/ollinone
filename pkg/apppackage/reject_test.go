@@ -28,7 +28,6 @@ func TestCheckRejects(t *testing.T) {
 		{"hub-address", "web.address", "kept for the Hub itself"},
 		{"reserved-setting", "settings[0].key", "must not start with OLLINONE_"},
 		{"duplicate-secret", "needs.secrets[1].name", "declared twice"},
-		{"bad-sister-app-id", "sisterApp.id", "not a lowercase reverse-domain identifier"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture+"/"+tc.field, func(t *testing.T) {
@@ -36,4 +35,10 @@ func TestCheckRejects(t *testing.T) {
 			expectProblem(t, problems, tc.field, tc.want)
 		})
 	}
+}
+
+// Apps are used in a browser only (ADR 0016).
+func TestCheckRejectsASisterApp(t *testing.T) {
+	_, problems := apppackage.Check(edited(t, "notices:\n", "sisterApp:\n  id: org.example.notes.mobile\nnotices:\n"))
+	expectProblem(t, problems, "", "field sisterApp not found")
 }

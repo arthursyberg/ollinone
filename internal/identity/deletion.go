@@ -38,8 +38,8 @@ type Deletion struct {
 }
 
 // DeleteUser starts a User Deletion: the User is signed out everywhere at
-// once (their Hub sessions, App sign-ins, and connected phones) and can no
-// longer sign in. An Admin may undo it until grace has passed; then
+// once (their Hub sessions and App sign-ins) and can no longer
+// sign in. An Admin may undo it until grace has passed; then
 // EraseDue removes them. It refuses to delete the last Admin or the Admin
 // asking.
 func (s *Service) DeleteUser(ctx context.Context, by User, username string, grace time.Duration) (Deletion, error) {
@@ -78,13 +78,12 @@ func (s *Service) DeleteUser(ctx context.Context, by User, username string, grac
 	return d, err
 }
 
-// signOutEverywhere ends every way userID is signed in: Hub sessions,
-// App sign-ins in progress and done, and connected phones, whose tokens
-// go with their devices. Pending links for them stop working too.
+// signOutEverywhere ends every way userID is signed in: Hub sessions
+// and App sign-ins, in progress and done. Pending links for them stop
+// working too.
 func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID int64) error {
 	for _, q := range []string{
 		`DELETE FROM sessions WHERE user_id = $1`,
-		`DELETE FROM devices WHERE user_id = $1`,
 		`DELETE FROM oidc_access_tokens WHERE user_id = $1`,
 		`DELETE FROM oidc_refresh_tokens WHERE user_id = $1`,
 		`DELETE FROM oidc_auth_requests WHERE user_id = $1`,
@@ -97,7 +96,7 @@ func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID int64) error {
 	return nil
 }
 
-// UndoDeletion brings a deleted User back while the undo window is open. They sign in again as before; their phones must pair again.
+// UndoDeletion brings a deleted User back while the undo window is open. They sign in again as before.
 func (s *Service) UndoDeletion(ctx context.Context, userID int64) (UserInfo, error) {
 	var u UserInfo
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {

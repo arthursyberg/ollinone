@@ -14,11 +14,6 @@ import (
 // answer says where to send the browser: back through the Provider to the
 // App.
 //
-// A phone's Sister App signs in the same way, but the page must ask the
-// User first, whoever the browser is already signed in as: it reads what
-// the request is for here, and approving it must say that the User agreed and
-// whom the question named. The answer then is the Sister App's own address.
-//
 // Only the browser that started the sign-in may read or approve it: the
 // Provider gave that browser a cookie, sent only to these endpoints.
 //
@@ -33,12 +28,6 @@ func (s *server) routesAppSignIn(mux *http.ServeMux) {
 type appSignInJSON struct {
 	AppID   string `json:"appId"`
 	AppName string `json:"appName"`
-	// Phone is whether a phone's Sister App is asking. DeviceName is then
-	// the phone's name, and Cancel where the browser goes if the User does
-	// not agree.
-	Phone      bool   `json:"phone"`
-	DeviceName string `json:"deviceName,omitempty"`
-	Cancel     string `json:"cancel,omitempty"`
 }
 
 // getAppSignIn says what a sign-in request is for, whether or not anyone
@@ -50,8 +39,7 @@ func (s *server) getAppSignIn(w http.ResponseWriter, r *http.Request) {
 		s.appSignInError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, appSignInJSON{AppID: in.AppID, AppName: in.AppName, Phone: in.Phone,
-		DeviceName: in.DeviceName, Cancel: in.Cancel})
+	writeJSON(w, http.StatusOK, appSignInJSON{AppID: in.AppID, AppName: in.AppName})
 }
 
 // bindingOf is what the browser holds to show it started the sign-in
@@ -67,15 +55,11 @@ func bindingOf(r *http.Request, id string) string {
 func (s *server) appSignIn(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Request string `json:"request"`
-		// Confirmed says the User agreed to sign the phone in.
-		Confirmed bool `json:"confirmed"`
-		// Username is the User the question about the phone named.
-		Username string `json:"username"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	next, err := s.OIDC.Approve(r.Context(), in.Request, bindingOf(r, in.Request), currentUser(r), in.Confirmed, in.Username)
+	next, err := s.OIDC.Approve(r.Context(), in.Request, bindingOf(r, in.Request), currentUser(r))
 	if err != nil {
 		s.appSignInError(w, r, err)
 		return
@@ -85,10 +69,6 @@ func (s *server) appSignIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) appSignInError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, oidcprovider.ErrNotConfirmed):
-		writeError(w, http.StatusUnprocessableEntity, "confirmation_required", err.Error())
-	case errors.Is(err, oidcprovider.ErrOtherUser):
-		writeError(w, http.StatusConflict, "user_changed", err.Error())
 	case errors.Is(err, oidcprovider.ErrNotAllowed):
 		writeError(w, http.StatusForbidden, "app_not_allowed", err.Error())
 	case errors.Is(err, oidcprovider.ErrRequestInvalid):

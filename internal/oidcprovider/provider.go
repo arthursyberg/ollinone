@@ -18,10 +18,6 @@
 // refused at Approve, before reaching the App, and from the moment an
 // Admin restricts them out, tokens the App already holds for them stop
 // working (no new tokens, no refresh, no userinfo or introspection).
-//
-// An App's Sister App is a second, public client of the same App: a phone
-// signs in through the same flow, but only once the User has agreed to it
-// on the Hub's page (see phone.go).
 package oidcprovider
 
 import (
@@ -66,14 +62,6 @@ const (
 // used.
 var ErrRequestInvalid = errors.New("this sign-in request has expired or was already used; open the App again")
 
-// ErrNotConfirmed means a phone's sign-in was approved without saying that
-// the User agreed to it.
-var ErrNotConfirmed = errors.New("the Hub signs a phone in only when you agree to it")
-
-// ErrOtherUser means the User who agreed to a phone's sign-in is not the one
-// the browser is signed in as now.
-var ErrOtherUser = errors.New("someone else is signed in to the Hub in this browser now")
-
 // ErrNotAllowed means the User is restricted out of the App they are
 // signing in to.
 var ErrNotAllowed = errors.New("an Admin has not given you access to this App")
@@ -89,9 +77,6 @@ type Restrictions interface {
 	// Allowed asks through db: the pool or a transaction.
 	Allowed(ctx context.Context, db queryRower, appID string, userID int64) (bool, error)
 }
-
-// AppURL returns the address an installed App is served at.
-type AppURL func(ctx context.Context, appID string) (string, error)
 
 // Credentials are what an App needs to sign Users in through the Hub.
 type Credentials struct {
@@ -115,11 +100,10 @@ type Provider struct {
 
 // New returns the Provider for the Hub served at hubURL (such as
 // https://hub.example.com) and, inside the Core, at internalURL (such as
-// http://hub.home.arpa:8082). Its issuer is hubURL + Path. appURL tells
-// phones where their App is. It makes its
-// signing and encryption keys on first start and keeps them in the Hub's
-// database.
-func New(ctx context.Context, db *pgxpool.Pool, users Users, restrictions Restrictions, appURL AppURL, hubURL, internalURL string, log *slog.Logger) (*Provider, error) {
+// http://hub.home.arpa:8082). Its issuer is hubURL + Path. It
+// makes its signing and encryption keys on first start and keeps them in the
+// Hub's database.
+func New(ctx context.Context, db *pgxpool.Pool, users Users, restrictions Restrictions, hubURL, internalURL string, log *slog.Logger) (*Provider, error) {
 	p := &Provider{internalURL: strings.TrimSuffix(internalURL, "/")}
 	if err := p.SetHubURL(hubURL); err != nil {
 		return nil, err
@@ -128,7 +112,7 @@ func New(ctx context.Context, db *pgxpool.Pool, users Users, restrictions Restri
 	if err != nil {
 		return nil, err
 	}
-	p.store = &storage{db: db, users: users, restrictions: restrictions, appURL: appURL, keys: keys, loginURL: p.loginURL}
+	p.store = &storage{db: db, users: users, restrictions: restrictions, keys: keys, loginURL: p.loginURL}
 	cfg := &op.Config{
 		CryptoKey:             keys.crypto,
 		CodeMethodS256:        true,
@@ -136,7 +120,7 @@ func New(ctx context.Context, db *pgxpool.Pool, users Users, restrictions Restri
 		GrantTypeRefreshToken: true,
 		SupportedUILocales:    []language.Tag{language.English},
 		SupportedScopes:       []string{"openid", "profile", "offline_access"},
-		SupportedClaims:       []string{"sub", "aud", "exp", "iat", "iss", "auth_time", "nonce", "azp", "at_hash", "name", "preferred_username", appURLClaim},
+		SupportedClaims:       []string{"sub", "aud", "exp", "iat", "iss", "auth_time", "nonce", "azp", "at_hash", "name", "preferred_username"},
 	}
 	opts := []op.Option{}
 	if log != nil {
@@ -151,7 +135,7 @@ func New(ctx context.Context, db *pgxpool.Pool, users Users, restrictions Restri
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: %w", err)
 	}
-	p.handler = http.StripPrefix(Path, p.bindBrowser(keepDeviceName(p.op)))
+	p.handler = http.StripPrefix(Path, p.bindBrowser(p.op))
 	return p, nil
 }
 
@@ -251,8 +235,8 @@ func (p *Provider) SetHubURL(hubURL string) error {
 }
 
 // RevokeAll ends every sign-in request, access token and refresh token
-// the Provider has issued, Sister Apps' included, in tx, as when the issuer moves:
-// every App and Sister App must sign its Users in again.
+// the Provider has issued, in tx, as when the issuer moves:
+// every App must sign its Users in again.
 func (p *Provider) RevokeAll(ctx context.Context, tx pgx.Tx) error {
 	for _, table := range []string{"oidc_access_tokens", "oidc_refresh_tokens", "oidc_auth_requests"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+table); err != nil {
@@ -366,13 +350,6 @@ func (p *Provider) Unregister(ctx context.Context, appID string) error {
 type SignInPurpose struct {
 	AppID   string
 	AppName string
-	// Phone is whether the App's Sister App asks, on the phone DeviceName:
-	// the User must then agree before Approve.
-	Phone      bool
-	DeviceName string
-	// Cancel is the address that takes a phone's User back to the Sister
-	// App not signed in, if they do not agree.
-	Cancel string
 }
 
 // PurposeOf returns what the sign-in request id is for. binding is the value
@@ -383,43 +360,22 @@ func (p *Provider) PurposeOf(ctx context.Context, id, binding string) (SignInPur
 	if err != nil {
 		return SignInPurpose{}, err
 	}
-	in := SignInPurpose{AppID: a.appID, AppName: a.appName, Phone: a.phone()}
-	if !in.Phone {
-		return in, nil
-	}
-	in.DeviceName = *a.deviceName
-	denied := oidc.ErrAccessDenied()
-	denied.State = a.state
-	in.Cancel, err = op.AuthResponseURL(a.redirectURI, a.GetResponseType(), a.GetResponseMode(), denied, p.op.Encoder())
-	return in, err
+	return SignInPurpose{AppID: a.appID, AppName: a.appName}, nil
 }
 
 // Approve records that the sign-in request id is for u, who is signed in
-// at the Hub, and returns the address to send their browser to next: for an
-// App the Provider's callback, which sends them on to the App with a code;
-// for a phone the Sister App's return address itself, with its code, so the
-// Hub's page can also offer it as a link where the browser does not open an
-// app by itself.
+// at the Hub, and returns the address to send their browser to next: the
+// Provider's callback, which sends them on to the App with a code.
 //
 // binding is the value of the browser's BindingCookie(id): only the
 // browser that started the sign-in may approve it, so a link to the
 // sign-in page passed to someone else signs nobody in for the sender.
 //
-// A phone's User is asked first. confirmed says they agreed, else it gets
-// ErrNotConfirmed; agreedAs is the username the question named, which gets
-// ErrOtherUser unless it is u's, as another tab may have signed someone else
-// in since. Either leaves the request open. An App's own sign-in needs
-// neither. A User restricted out of the App gets ErrNotAllowed.
-func (p *Provider) Approve(ctx context.Context, id, binding string, u identity.User, confirmed bool, agreedAs string) (string, error) {
+// A User restricted out of the App gets ErrNotAllowed.
+func (p *Provider) Approve(ctx context.Context, id, binding string, u identity.User) (string, error) {
 	a, err := p.store.findWaiting(ctx, id, binding)
 	if err != nil {
 		return "", err
-	}
-	if a.phone() && !confirmed {
-		return "", ErrNotConfirmed
-	}
-	if a.phone() && agreedAs != u.Username {
-		return "", ErrOtherUser
 	}
 	if err := p.store.checkAllowed(ctx, p.store.db, a.appID, u.ID); err != nil {
 		return "", err
@@ -431,13 +387,6 @@ func (p *Provider) Approve(ctx context.Context, id, binding string, u identity.U
 	}
 	if tag.RowsAffected() == 0 {
 		return "", ErrRequestInvalid
-	}
-	if a.phone() {
-		approved, err := p.store.AuthRequestByID(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		return op.BuildAuthResponseCallbackURL(ctx, approved, p.op)
 	}
 	return p.op.AuthorizationEndpoint().Absolute(p.Issuer()) + "/callback?id=" + url.QueryEscape(id), nil
 }

@@ -25,7 +25,7 @@ export function changeEffects(asked: { token: string; domain: string }, current:
   return {
     /** Nobody reaches the Hub while a new token is checked. */
     newToken: asked.token.trim() !== "",
-    /** Every App restarts, every User signs in again and phones pair again. */
+    /** Every App restarts and every User signs in again. */
     movesDomain: domain !== "" && domain !== current,
   };
 }

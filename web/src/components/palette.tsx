@@ -94,16 +94,8 @@ function useLines(): Line[] {
           });
       }
     }
-    for (const a of apps.filter((a) => a.pairing))
-      lines.push({
-        id: `pair/${a.id}`,
-        label: `Connect your phone to ${a.name}`,
-        words: "pairing",
-        icon: iconOf(a),
-        go: () => navigate(`/pairing/${encodeURIComponent(a.id)}`),
-      });
     lines.push(
-      { id: "/security", label: "Password and sign-in", detail: "Two-factor, browsers, phones", words: "account security", icon: ArrowRight, go: () => navigate("/security") },
+      { id: "/security", label: "Password and sign-in", detail: "Two-factor, browsers", words: "account security", icon: ArrowRight, go: () => navigate("/security") },
       { id: "sign-out", label: "Sign out", icon: ArrowRight, go: () => void signOut().then(() => navigate("/sign-in", { replace: true })) },
     );
     return lines;

@@ -22,7 +22,6 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
-	"github.com/arthursyberg/OllinOne/internal/pairing"
 	"github.com/arthursyberg/OllinOne/internal/restrictions"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/internal/sshkey"
@@ -46,8 +45,6 @@ type Deps struct {
 	OIDC *oidcprovider.Provider
 	// Restrictions say who may open each App.
 	Restrictions *restrictions.Restrictions
-	// Pairing is the list of phones connected to Apps.
-	Pairing *pairing.Pairing
 	// Notices delivers User Deletion notices to Apps; Admins see which
 	// Apps have confirmed each. Nil shows none.
 	Notices *notices.Notices
@@ -101,7 +98,6 @@ func New(d Deps) http.Handler {
 	s.routesApps(mux)
 	s.routesAppSignIn(mux)
 	s.routesRestrictions(mux)
-	s.routesPairing(mux)
 	s.routesAppUpdates(mux)
 	s.routesRunning(mux)
 	s.routesUpdates(mux)

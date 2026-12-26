@@ -34,7 +34,6 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
-	"github.com/arthursyberg/OllinOne/internal/pairing"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/restrictions"
 	"github.com/arthursyberg/OllinOne/internal/router"
@@ -174,10 +173,7 @@ func run(log *slog.Logger) error {
 	}
 
 	restricted := restrictions.New(db)
-	// Phones are told their App's address, which App Lifecycle, made
-	// below, knows.
-	appURL := func(ctx context.Context, appID string) (string, error) { return apps.URL(ctx, appID) }
-	oidc, err = oidcprovider.New(ctx, db, users, restricted, appURL, hubURL(cfg.HubName, domain), router.InternalURL(cfg.HubName), log)
+	oidc, err = oidcprovider.New(ctx, db, users, restricted, hubURL(cfg.HubName, domain), router.InternalURL(cfg.HubName), log)
 	if err != nil {
 		return err
 	}
@@ -222,7 +218,6 @@ func run(log *slog.Logger) error {
 		Identity:            users,
 		OIDC:                oidc,
 		Restrictions:        restricted,
-		Pairing:             pairing.New(db),
 		Shop:                shop,
 		Lifecycle:           apps,
 		Notices:             notify,
