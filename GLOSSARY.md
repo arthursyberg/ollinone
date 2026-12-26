@@ -1,6 +1,6 @@
 # OllinOne
 
-OllinOne is a self-hosted hub for an all-in-one app suite. It holds no apps of its own: it installs, secures and stores data for the apps a household chooses.
+OllinOne is a self-hosted hub for an all-in-one app suite. It holds no apps of its own: it installs, secures and stores data for the apps a household chooses. People use the **Hub** and every **App** in a browser, on any screen: a phone, a tablet, a monitor, or a TV with a computer plugged into it.
 
 ## Platform
 
@@ -67,14 +67,6 @@ _Avoid_: Plugin, service, module
 **Notice**:
 A signed message the **Hub** sends an **App** at the endpoint its **App Package** declares, which the **App** acknowledges once it has acted on it. The only one is **User Deletion**: the **Hub** retries until every **App** confirms, and holds the notice for an **Uninstalled** **App** until it is installed again.
 _Avoid_: Webhook, event, callback
-
-**Sister App**:
-An optional phone app an **App Author** ships alongside an **App**, which a **User** connects to their **Hub** by **Pairing**.
-_Avoid_: Mobile app, companion app, client
-
-**Pairing**:
-Connecting a **User**'s phone to one **App**: the **Sister App** learns the **Hub**'s address by scanning a QR code the **Hub** shows, or the **User** types it, and the **User** signs in at the **Hub** as in any browser. Every **Sister App** connects this way and no other.
-_Avoid_: Linking, connecting, device login
 
 **First-party App**:
 An **App** the OllinOne team builds and maintains itself, when forking an existing app would mean changing too much. Lives in its own repo and is published to the **Official Source** like any other **App**.

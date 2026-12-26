@@ -101,19 +101,9 @@ if r.CodeChallenge == "" || r.CodeChallengeMethod != oidc.CodeChallengeMethodS25
 
 - Issued only when the auth request scopes contain `offline_access` **and** response_type=code **and** client GrantTypes contains `refresh_token` (`needsRefreshToken`). `offline_access`, `openid`, `profile`, `email`, `phone`, `address` are always allowed; other scopes must pass `client.IsScopeAllowed`.
 - Refresh grant: `TokenRequestByRefreshToken` → we return the stored request; then `CreateAccessAndRefreshTokens(ctx, req, currentRefreshToken)` – rotate: invalidate the old token, issue a new one (example `renewRefreshToken`). Refresh-token reuse detection is ours to implement.
-- Public clients (AuthMethodNone) refresh without secret – fine for Sister Apps if bound to device (below).
 - Library bug in v3.45.3 `RefreshTokenExchange`: missing `return` after a parse error – harmless double write, ignore.
 - Revocation endpoint calls `RevokeToken`/`GetRefreshTokenInfo`; User Deletion / sign-out-everywhere = delete all refresh tokens & sessions rows for the user in our DB (tokens are opaque IDs → immediate).
 - Prefer `AccessTokenTypeBearer` (opaque, encrypted with CryptoKey, checked against storage on userinfo/introspect) so revocation is immediate; JWT access tokens can't be revoked before expiry. Keep access token TTL short (5–15 min).
-
-## Device-bound tokens for Pairing (#20)
-
-The library has **no DPoP / device binding**. Do it in storage:
-- Pairing endpoint (our own, not library): Sister App POSTs `{code, device_name, device_public_key?}`. Hub checks code (one-time, 5 min, bound to (user, app)), creates `devices` row, and inserts a refresh-token row `{token_hash, user_id, client_id=<app's sister client>, device_id, scopes: [openid, offline_access]}` and returns `{issuer, client_id, refresh_token}`. The Sister App then uses the standard `/oauth/token grant_type=refresh_token` flow.
-- `TokenRequestByRefreshToken` and `CreateAccessAndRefreshTokens` reject if the device is revoked/deleted → "disconnect phone" kills it at once. Rotation keeps `device_id` on the new token.
-- Register a second, public client per App for its Sister App (`AuthMethodNone`, `ApplicationTypeNative`, GrantTypes `[refresh_token]` only), so its tokens are distinguishable and the confidential secret never ships to phones.
-- Stronger binding (optional): device keypair + `private_key_jwt`-style assertion on refresh; the library supports `AuthMethodPrivateKeyJWT` per client (`GetKeyByIDAndClientID`) but that is per client, not per device → not worth it for MVP.
-- Alternative: implement RFC 8693 token exchange (`op.TokenExchangeStorage`) with the pairing code as `subject_token`. More plumbing, no real gain.
 
 ## Two issuers when remote access is on (#24) – decision
 
