@@ -64,17 +64,17 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 			b.Resize(vp.width, vp.height)
 			// Open with click/tap, check bounds & items, close by clicking outside.
 			clickSelector(t, b, triggerSel)
-			waitForSelector(t, b, overlaySel)
+			waitOverlaySelector(t, b, overlaySel)
 			checkOverlayFits(t, b, "user_menu", vp, overlaySel, overlaySel, itemSel)
 			clickOutsideOverlay(t, b, overlaySel)
-			waitForSelectorGone(t, b, overlaySel)
+			waitOverlaySelectorGone(t, b, overlaySel)
 
 			// Open with keyboard (Enter), close with Escape, verify focus returns to trigger.
 			focusSelector(t, b, triggerSel)
 			pressKey(t, b, "Enter")
-			waitForSelector(t, b, overlaySel)
+			waitOverlaySelector(t, b, overlaySel)
 			pressEscape(t, b)
-			waitForSelectorGone(t, b, overlaySel)
+			waitOverlaySelectorGone(t, b, overlaySel)
 			checkFocusOn(t, b, triggerSel, "user_menu ("+vp.name+")")
 		}
 	})
@@ -89,22 +89,22 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 		triggerSel := fmt.Sprintf(`button[aria-label="Actions for %s"]`, longUser)
 		overlaySel := `[role="menu"][data-state="open"]`
 		itemSel := `[role="menu"][data-state="open"] [role="menuitem"]`
-		waitForSelector(t, b, triggerSel)
+		waitOverlaySelector(t, b, triggerSel)
 
 		for _, vp := range testViewports {
 			b.Resize(vp.width, vp.height)
 			scrollIntoView(t, b, triggerSel)
 			clickSelector(t, b, triggerSel)
-			waitForSelector(t, b, overlaySel)
+			waitOverlaySelector(t, b, overlaySel)
 			checkOverlayFits(t, b, "user_row_menu", vp, overlaySel, overlaySel, itemSel)
 			clickOutsideOverlay(t, b, overlaySel)
-			waitForSelectorGone(t, b, overlaySel)
+			waitOverlaySelectorGone(t, b, overlaySel)
 
 			focusSelector(t, b, triggerSel)
 			pressKey(t, b, "Enter")
-			waitForSelector(t, b, overlaySel)
+			waitOverlaySelector(t, b, overlaySel)
 			pressEscape(t, b)
-			waitForSelectorGone(t, b, overlaySel)
+			waitOverlaySelectorGone(t, b, overlaySel)
 			checkFocusOn(t, b, triggerSel, "user_row_menu ("+vp.name+")")
 		}
 	})
@@ -120,14 +120,14 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 		menuSel := `[role="menu"][data-state="open"]`
 		dialogSel := `dialog[open]`
 		controlSel := `dialog[open] button`
-		waitForSelector(t, b, triggerSel)
+		waitOverlaySelector(t, b, triggerSel)
 
 		openDeleteDialog := func() {
 			scrollIntoView(t, b, triggerSel)
 			clickSelector(t, b, triggerSel)
-			waitForSelector(t, b, menuSel)
+			waitOverlaySelector(t, b, menuSel)
 			clickMenuItemText(t, b, "Delete")
-			waitForSelector(t, b, dialogSel)
+			waitOverlaySelector(t, b, dialogSel)
 		}
 
 		for _, vp := range testViewports {
@@ -137,17 +137,17 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 			openDeleteDialog()
 			checkOverlayFits(t, b, "confirm_dialog", vp, dialogSel, dialogSel, controlSel)
 			clickButtonText(t, b, dialogSel, "Cancel")
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 
 			// Open, close with backdrop click.
 			openDeleteDialog()
 			clickDialogBackdrop(t, b, dialogSel)
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 
 			// Open, close with Escape.
 			openDeleteDialog()
 			pressEscape(t, b)
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 		}
 	})
 
@@ -166,7 +166,7 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 
 		openUninstallDialog := func() {
 			clickButtonContaining(t, b, "#main", "Uninstall ")
-			waitForSelector(t, b, dialogSel)
+			waitOverlaySelector(t, b, dialogSel)
 			// Check "Also Purge its App Data" so the ConfirmName form input appears too.
 			var checked bool
 			b.Eval(`(() => {
@@ -185,14 +185,14 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 			openUninstallDialog()
 			checkOverlayFits(t, b, "form_dialog", vp, dialogSel, dialogSel, controlSel)
 			clickButtonText(t, b, dialogSel, "Cancel")
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 
 			// Escape dismisses and returns focus to the Uninstall trigger button.
 			focusButtonContaining(t, b, "#main", "Uninstall ")
 			pressKey(t, b, "Enter")
-			waitForSelector(t, b, dialogSel)
+			waitOverlaySelector(t, b, dialogSel)
 			pressEscape(t, b)
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 			checkFocusContains(t, b, "Uninstall ", "form_dialog ("+vp.name+")")
 		}
 	})
@@ -215,23 +215,23 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 
 			// Open with click/tap, check bounds & controls, close with Close button.
 			clickSelector(t, b, triggerSel)
-			waitForSelector(t, b, dialogSel)
+			waitOverlaySelector(t, b, dialogSel)
 			checkOverlayFits(t, b, "palette", vp, dialogSel, scrollSel, controlSel)
 			clickButtonText(t, b, dialogSel, "Close")
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 
 			// Open with click, close with backdrop click.
 			clickSelector(t, b, triggerSel)
-			waitForSelector(t, b, dialogSel)
+			waitOverlaySelector(t, b, dialogSel)
 			clickDialogBackdrop(t, b, dialogSel)
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 
 			// Open with keyboard (Enter on trigger), close with Escape, check focus returns.
 			focusSelector(t, b, triggerSel)
 			pressKey(t, b, "Enter")
-			waitForSelector(t, b, dialogSel)
+			waitOverlaySelector(t, b, dialogSel)
 			pressEscape(t, b)
-			waitForSelectorGone(t, b, dialogSel)
+			waitOverlaySelectorGone(t, b, dialogSel)
 			checkFocusOn(t, b, triggerSel, "palette ("+vp.name+")")
 		}
 	})
@@ -386,7 +386,7 @@ func checkOverlayFits(t *testing.T, b *harness.Browser, name string, vp viewport
 	}
 }
 
-func waitForSelector(t *testing.T, b *harness.Browser, sel string) {
+func waitOverlaySelector(t *testing.T, b *harness.Browser, sel string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -401,7 +401,7 @@ func waitForSelector(t *testing.T, b *harness.Browser, sel string) {
 	t.Fatalf("selector %q did not appear within 10s", sel)
 }
 
-func waitForSelectorGone(t *testing.T, b *harness.Browser, sel string) {
+func waitOverlaySelectorGone(t *testing.T, b *harness.Browser, sel string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
