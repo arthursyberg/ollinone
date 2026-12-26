@@ -10,9 +10,21 @@ The Hub does not guard an App's pages. Through the Tunnel every App is on the pu
 2. **Verify the signature of every notice.** Anyone can send a request to the notice endpoint, through the Tunnel or from another App. The Hub's signature is the only thing that tells a real notice from a forged one that would erase a User's data; see [Notices](#notices-and-user-deletion).
 3. **End its own sessions when the Hub refuses the User.** The Hub cannot end a session the App keeps, such as a cookie, so a deleted or restricted User stays in the App until the App ends it; see [Sessions and signing out](#sessions-and-signing-out).
 
+## Screens
+
+Users open an App in a browser, on whatever screen they have: a phone, a tablet, a monitor, or a TV with a computer plugged into it. There is no other way in: the Hub offers no sign-in for phone, tablet or TV apps ([ADR 0016](adr/0016-the-hub-and-every-app-work-in-a-browser-on-any-screen.md)). So in every App, every feature must work:
+
+- **at any width from 320 to 3840 CSS pixels**, upright or sideways. That runs from a small phone to a 4K TV used as a monitor. Pages do not scroll sideways, though a wide table or chart may scroll inside its own frame;
+- **with touch alone, and with a mouse and keyboard.** Nothing may need hovering, a right click or a keyboard shortcut without another way to do it;
+- **when the User zooms the browser in**, as they do to read a TV from the couch. A separate TV layout is not needed. A TV's own browser and its remote are not covered by this rule.
+
+A User may add the App to a phone's home screen as a browser shortcut. It is still the same App in a browser, and signs in the same way.
+
+The Official Source checks this rule in its review. In the Community Source it holds too, but nothing enforces it.
+
 ## The manifest
 
-Required fields are required of every App, even one that stores nothing. Those inside an optional list or block, such as `settings` or `sisterApp`, are required only where it is used.
+Required fields are required of every App, even one that stores nothing. Those inside an optional list or block, such as `settings`, are required only where it is used.
 
 | Field | Required | Rules |
 |---|---|---|
@@ -30,7 +42,7 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `images[].image` | Yes | Pinned by digest, as `name@sha256:<64 hex digits>`; see [Images](#images) |
 | `images[].web` | On one image | `true` on the image that answers at the App's address |
 | `images[].mounts` | No | List of `storage`, the name of an area in `needs.storage`, and `path`, an absolute path in the container; see [File storage](#file-storage) |
-| `web.address` | Yes | One DNS name: lower-case letters, digits and hyphens, at most 63, with no hyphen first or last. Not `hub`. A Sister App must not work the App's address out from it: the Hub [tells phones the address](#sister-apps-and-pairing). Change it in an update only if you must: the Hub follows, but Users' bookmarks, their sessions in the App in a browser and sign-ins to the App under way stay behind at the old address, and phones cannot reach the App until their next token refresh. See [Address and sandbox](#address-and-sandbox). |
+| `web.address` | Yes | One DNS name: lower-case letters, digits and hyphens, at most 63, with no hyphen first or last. Not `hub`. Change it in an update only if you must: the Hub follows, but Users' bookmarks, home screen shortcuts, sessions in the App and sign-ins under way stay behind at the old address. See [Address and sandbox](#address-and-sandbox). |
 | `web.port` | Yes | The port the web image listens on, 1 to 65535 |
 | `web.healthCheck` | Yes | A path starting with `/` |
 | `needs.databases` | No | List of `name` and `engine`, which is `postgres` or `redis`; see [Databases](#databases) |
@@ -44,9 +56,6 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `settings[].required` | No | `true` if the App cannot run without it |
 | `oidc.redirectPaths` | Yes | At least one path starting with `/`; see [Signing Users in](#signing-users-in) |
 | `notices.endpoint` | Yes | A path starting with `/`; see [Notices](#notices-and-user-deletion) |
-| `sisterApp` | No | Only for an App with a phone app; see [Sister Apps and Pairing](#sister-apps-and-pairing) |
-| `sisterApp.id` | Yes | The same form as `id`, without its length limit, such as `org.example.notes.mobile`. It decides [where the Hub sends the User back](#sister-apps-and-pairing) after signing in on a phone, so do not change it once the Sister App is out: copies already on phones could no longer sign in. |
-| `sisterApp.stores` | Yes | `appStore`, `playStore` or both, each an `https://` link |
 
 ### Images
 
@@ -62,7 +71,7 @@ One checker, `apppackage.Check`, decides whether a package is accepted. It is me
 - the icon or a screenshot it names is not in the package;
 - a container asks to be privileged (`privileged`), for a network of its choice (`network`), or for a host mount (`hostPath`).
 
-A package that passes can still fail to install. The checker does not download images, so it accepts a made-up digest, a private image or one built for another kind of machine. It does not open store links either.
+A package that passes can still fail to install. The checker does not download images, so it accepts a made-up digest, a private image or one built for another kind of machine. Nor does it look at the App's pages, so it cannot tell whether they follow [the screen rule](#screens).
 
 ## Sources
 
@@ -166,54 +175,15 @@ The session an App keeps once a User has signed in, such as a cookie, is the App
 Signing out of the Hub does not sign a User out of any App, and signing out of an App does not sign them out of the Hub. When a User signs out of the App, end its session first, then do one of these:
 
 - **To sign out this browser only**, have the App's server revoke the session's refresh token at the revocation endpoint, with the App's client id and secret.
-- **To sign out every browser**, send this one to the end-session endpoint with `id_token_hint`, the User's last ID token (an expired one will do), and `post_logout_redirect_uri`, which must be exactly `$OLLINONE_APP_URL/`, with the slash. The Hub ends every token the App's server got by signing the User in, so their sessions in other browsers end at the next renewal. Their phones stay connected.
+- **To sign out every browser**, send this one to the end-session endpoint with `id_token_hint`, the User's last ID token (an expired one will do), and `post_logout_redirect_uri`, which must be exactly `$OLLINONE_APP_URL/`, with the slash. The Hub ends every token the App's server got by signing the User in, so their sessions in other browsers end at the next renewal.
 
 Either way, show the User a page that says they are signed out of the App and still signed in to the Hub, with a button to sign in again. Do not go straight to sign-in from there, or from `/`, where the end-session endpoint returns them: still signed in at the Hub, they would be back in the App at once.
-
-## Sister Apps and Pairing
-
-An App may ship a phone app, its Sister App, declared under `sisterApp` in [the manifest](#the-manifest). The Hub then shows "Connect phone" on the App. A Sister App connects by Pairing and no other way: the User signs in on the Hub's own page, with ordinary OpenID Connect, and the Sister App never sees the password ([ADR 0014](adr/0014-sister-apps-sign-in-at-the-hub.md)). Never build a phone login of your own.
-
-1. **Learn the Hub's address.** "Connect phone" shows a QR code holding `ollinone://pair?hub=<the Hub's address>&app=<the App's id>`, and the address in plain text. The User scans the code from inside the Sister App, or types the address. The code is not secret, never runs out, and is the same for every User.
-2. **Open the Hub's sign-in page.** The Sister App is the public OpenID Connect client `phone:<the App's id>`, with no secret. Discover the issuer, `<the Hub's address>/oidc`, as usual, and start the authorization code flow in the system's browser sheet with:
-
-   | Parameter | Value |
-   |---|---|
-   | `client_id` | `phone:<the App's id>` |
-   | `redirect_uri` | `<sisterApp.id>:/signed-in`, such as `org.example.notes.mobile:/signed-in`. The Hub accepts no other |
-   | `scope` | `openid profile offline_access`. A sign-in without `offline_access` is refused |
-   | `code_challenge_method` | `S256`. PKCE is required, and no other method is accepted |
-   | `device_name` | The phone's name, 1 to 100 characters, none of them a control character such as a line break. This one is the Hub's own, so pass it as an extra parameter |
-
-   Register `sisterApp.id` as a link scheme of the Sister App, so the phone opens it at the return address. It does not have to match the Sister App's id in the stores.
-3. **The User signs in and agrees.** They use their usual password and two-factor code, unless the phone's browser is already signed in to the Hub. The Hub then always asks whether to sign in to the App on this phone, naming the User, who can agree, use another account, or cancel.
-4. **Trade the code for tokens.** The Hub sends the User back to the return address with a code, which works once, and only with the PKCE verifier it was asked for with. Trade it at the issuer's token endpoint for an access token, an ID token and a refresh token. The phone now shows under the User's connected phones.
-5. **Find the App.** The ID token carries the claim `app_url`, the App's address, such as `https://notes.example.com`. Call the App there, and nowhere else. It comes with the first sign-in and every refresh: replace the address you stored with it each time. An update of the App may change its address, and another App may then take the old one, so a Sister App that keeps calling it would hand that App its access tokens.
-6. **Call the App's server** with `Authorization: Bearer <access token>`. The App checks the token at the issuer's introspection endpoint with its own client id and secret: the answer is active only for a live token issued for this App, and its `client_id` is `phone:<the App's id>` for one its Sister App holds. The fixture App's `/phone/me` in [`signin.go`](../test/fixtures/apps/notes/signin.go) does this.
-7. **Stay signed in.** Access tokens last 15 minutes. Get new ones from the token endpoint with `grant_type=refresh_token`, `refresh_token` and `client_id`. The refresh token rotates at every use and lasts 30 days from the last use; keep only the newest.
-8. **Sign out** by revoking the refresh token at the issuer's revocation endpoint, which disconnects the phone. The phone's browser stays signed in to the Hub, as after signing in to any App, so tell the User.
-
-Rules for every Sister App:
-
-- Open the sign-in page in the system's browser sheet, where the User can see the address. Never use a web view inside the app: it could read the password, and it would make a forged QR code harder to spot.
-- Scan from inside the app. Every Sister App shares `ollinone://`, so the phone's own camera may open the wrong one.
-- Check that `app` in the code is your own App.
-- Show the Hub's address before opening the sign-in page.
-
-Restricting a User out of the App stops their phone's tokens at once, as it does the App's. The User sees their phones under "Your security", and they or an Admin may disconnect one; its tokens stop working at once. A User signing out of the App in a browser does not disconnect their phones. Uninstalling the App disconnects every phone connected to it.
-
-On a phone that is disconnected or goes unused for 30 days, the User must sign in again. So must they in these cases:
-
-- the answer to its token refresh is lost, since the old refresh token is already used up;
-- the Hub moves to another domain, which ends every token and changes the addresses the phone knows. The User first scans the new code or types the new address.
-
-App store reviewers can sign in only by Pairing too. Give them the address of a Hub they can reach, to type into the Sister App, and the username and password of a User there without two-factor sign-in. They need no second screen. You can also send them the QR code, which never runs out.
 
 ## Notices and User Deletion
 
 The Hub tells Apps about events in the Hub by notices, sent to the path the App declares as `notices.endpoint`. The only notice so far is User Deletion ([ADR 0007](adr/0007-user-deletion-is-broadcast-to-every-app.md)).
 
-When an Admin deletes a User, the User is signed out of the Hub at once, and every token Apps and phones hold for them stops working. Sessions Apps keep themselves go on until each App [ends its own](#sessions-and-signing-out). An Admin may undo it for 24 hours. After that, the Hub sends every App a notice, and the App must erase everything of that User's, except items they shared with others, which stay, credited to "deleted user". Erase nothing before the notice arrives.
+When an Admin deletes a User, the User is signed out of the Hub at once, and every token Apps hold for them stops working. Sessions Apps keep themselves go on until each App [ends its own](#sessions-and-signing-out). An Admin may undo it for 24 hours. After that, the Hub sends every App a notice, and the App must erase everything of that User's, except items they shared with others, which stay, credited to "deleted user". Erase nothing before the notice arrives.
 
 Every App must have a notice endpoint. One that stores nothing about Users still verifies each notice, and then simply answers `2xx`.
 

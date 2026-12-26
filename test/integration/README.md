@@ -100,7 +100,7 @@ Rules, because several runs share one Docker host:
 - Never use fixed host ports, container names or Compose project names.
   Create Docker objects through the stack's Compose project, or label/name
   them with the project's random name and remove them in `t.Cleanup`.
-- Assert only on what an Admin, User, App or Sister App could observe.
+- Assert only on what an Admin, User or App could observe.
   `hub.Compose` is for setting up conditions (restarting, simulating a lost
   volume), not for peeking at state.
 
