@@ -77,6 +77,10 @@ type Listing struct {
 	dir   string
 }
 
+// Release identifies the Source and signed inventory shown before install.
+// Identical packages in different catalogs have different review status.
+func (l Listing) Release() string { return string(l.Source) + ":" + l.entry.Digest }
+
 // Unreviewed says the OllinOne team has not reviewed the App by hand: it
 // comes from the Community Source.
 func (l Listing) Unreviewed() bool { return l.Source != Official }

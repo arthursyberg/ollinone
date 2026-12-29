@@ -190,6 +190,8 @@ func (l *Lifecycle) List(ctx context.Context) ([]App, error) {
 	return out, nil
 }
 
+var ErrReleaseChanged = errors.New("the Shop release changed")
+
 // Install installs the App with the given id from the Shop and returns it
 // once it answers its health check through its route. settings holds what
 // the Admin filled in for the settings the App Package declares, as
@@ -198,10 +200,13 @@ func (l *Lifecycle) List(ctx context.Context) ([]App, error) {
 // it created is left behind. Install carries on (and rolls back) even if
 // ctx is cancelled after it starts, so a closed browser tab never leaves
 // half an App.
-func (l *Lifecycle) Install(ctx context.Context, appID string, settings map[string]any) (App, error) {
+func (l *Lifecycle) Install(ctx context.Context, appID, release string, settings map[string]any) (App, error) {
 	listing, problems, err := l.shop.Check(ctx, appID)
 	if err != nil {
 		return App{}, err
+	}
+	if release != "" && listing.Release() != release {
+		return App{}, ErrReleaseChanged
 	}
 	m := listing.Manifest
 	if len(problems) > 0 {

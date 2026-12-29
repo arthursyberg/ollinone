@@ -20,6 +20,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "package", "sign", "catalog":
 			return packageCommand(args, stdout, stderr)
+		case "verify-source":
+			return verifySource(args[1:], stdout, stderr)
 		case "validate":
 			return packagecheck.Run("ollinone-dev validate", args[1:], stdout, stderr)
 		}
@@ -27,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, `usage: ollinone-dev validate [-previous DIR] DIR
        ollinone-dev package -key KEY -out NEW_DIR DIR
        ollinone-dev sign -key KEY DIR
-       ollinone-dev catalog -key KEY -source official|community -authors JSON REPO`)
+       ollinone-dev catalog -key KEY -source official|community -authors JSON REPO
+       ollinone-dev verify-source -source official|community -public-key BASE64 REPO`)
 	return 2
 }

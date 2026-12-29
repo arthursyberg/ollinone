@@ -85,8 +85,17 @@ func TestMigrateAndSignCatalog(t *testing.T) {
 	if err != nil || !minisign.Verify(catalog, msg, sig) {
 		t.Fatalf("bad catalog signature: %v", err)
 	}
+	verify := []string{"verify-source", "-source", "community", "-public-key", catalog.String(), repo}
+	var env bytes.Buffer
+	if run(verify, &env, &log) != 0 || env.String() != "OLLINONE_COMMUNITY_SOURCE_KEY="+catalog.String()+"\n" {
+		t.Fatalf("deployment settings %q: %s", env.String(), log.String())
+	}
 	if run([]string{"sign", "-key", sourceKey, app}, &log, &log) != 0 {
 		t.Fatal(log.String())
+	}
+	env.Reset()
+	if run(verify, &env, &log) == 0 || env.Len() != 0 {
+		t.Fatal("provided deployment settings for a changed package")
 	}
 	if run(args, &log, &log) == 0 {
 		t.Fatal("published a package from an unauthorized author")
