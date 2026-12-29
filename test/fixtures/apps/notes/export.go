@@ -7,8 +7,6 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/zitadel/oidc/v3/pkg/client/rp"
-	"github.com/zitadel/oidc/v3/pkg/oidc"
 )
 
 // Keep personal data separate from the fixture's unauthenticated probes
@@ -17,19 +15,8 @@ import (
 func (s *signIn) personalRoutes(mux *http.ServeMux, db *pgxpool.Pool) {
 	personal := func(handle func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "private, no-store")
-			c, err := r.Cookie(sessionCookie)
-			s.mu.Lock()
-			sess, ok := s.sessions[valueOf(c, err)]
-			party := s.party
-			s.mu.Unlock()
-			if !ok || sess.Subject == "" {
-				http.Error(w, "sign in required", http.StatusUnauthorized)
-				return
-			}
-			info, err := rp.Userinfo[*oidc.UserInfo](r.Context(), sess.access, oidc.BearerToken, sess.Subject, party)
-			if err != nil || info.Claims["role"] != "user" {
-				http.Error(w, "access denied", http.StatusForbidden)
+			sess, _, ok := s.authorize(w, r, "user")
+			if !ok {
 				return
 			}
 			handle(w, r, sess.Subject)

@@ -136,11 +136,7 @@ func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 	wantStatus(t, "bo's Hub session", bo.Get("/api/v1/session"), http.StatusUnauthorized)
 	wantError(t, "bo signing in again", signIn(hub.Client(t), map[string]string{"username": "bo", "password": "bo's long password"}),
 		http.StatusUnauthorized, "bad_credentials")
-	var me appUser
-	boInApp.DoURL(http.MethodGet, notesURL+"/me", nil).JSON(t, &me)
-	if me.UserinfoError == "" {
-		t.Fatalf("the Hub still vouches for bo to the App: %+v", me)
-	}
+	wantStatus(t, "deleted User's App session", boInApp.DoURL(http.MethodGet, notesURL+"/me", nil), http.StatusForbidden)
 	r := admin.Get("/api/v1/users")
 	var users struct{ Users []struct{ Username string } }
 	r.JSON(t, &users)

@@ -62,6 +62,7 @@ func main() {
 	}
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS notes (id serial PRIMARY KEY, text text NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS settings (singleton boolean PRIMARY KEY CHECK(singleton), greeting text NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS personal_notes (id bigserial PRIMARY KEY, owner text NOT NULL,
             text text NOT NULL, filename text NOT NULL, original bytea)`,
 		// owner is the OIDC subject of the User a note belongs to; a
@@ -87,8 +88,45 @@ func main() {
 
 	var sick atomic.Bool
 	mux := http.NewServeMux()
-	newSignIn(mux).personalRoutes(mux, db)
+	auth := newSignIn(mux)
+	auth.personalRoutes(mux, db)
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := auth.authorize(w, r, "admin"); !ok {
+			return
+		}
+		var greeting string
+		if err := db.QueryRow(r.Context(), `SELECT coalesce((SELECT greeting FROM settings),$1)`, os.Getenv("GREETING")).Scan(&greeting); err != nil {
+			http.Error(w, "cannot load settings", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]string{"greeting": greeting})
+	})
+	mux.HandleFunc("PUT /admin/greeting", func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := auth.authorize(w, r, "admin"); !ok {
+			return
+		}
+		var in struct{ Greeting string }
+		if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in) != nil || in.Greeting == "" {
+			http.Error(w, "invalid greeting", http.StatusBadRequest)
+			return
+		}
+		if _, err := db.Exec(r.Context(), `INSERT INTO settings(singleton,greeting) VALUES (true,$1)
+ ON CONFLICT(singleton) DO UPDATE SET greeting=excluded.greeting`, in.Greeting); err != nil {
+			http.Error(w, "cannot save settings", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	newNotices(mux, db)
+	mux.HandleFunc("GET /request-info", func(w http.ResponseWriter, r *http.Request) {
+		headers := http.Header{}
+		for key, values := range r.Header {
+			if strings.HasPrefix(key, "X-") || key == "Forwarded" {
+				headers[key] = values
+			}
+		}
+		writeJSON(w, headers)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if sick.Load() {
 			http.Error(w, "sick on purpose", http.StatusServiceUnavailable)
