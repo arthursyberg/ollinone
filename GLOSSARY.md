@@ -85,7 +85,7 @@ The **Hub** screen where an **Admin** browses and installs **Apps** from the **O
 _Avoid_: Store, marketplace, catalog
 
 **Source**:
-A signed catalog of **App Packages** the **Shop** draws from. There are exactly two: the **Official Source** and the **Community Source**.
+A signed catalog of **App Packages** the **Shop** draws from. The **Official Source** and the **Community Source** are the only Sources. An installed **App** gets updates from its recorded Source even when both list it. Removing a listing leaves installed Apps and their data intact.
 _Avoid_: Repo, registry, store
 
 **Official Source**:

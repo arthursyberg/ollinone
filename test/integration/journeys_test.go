@@ -540,10 +540,12 @@ func TestMainTasksTouch320(t *testing.T) {
 	t.Run("install_and_open_app", func(t *testing.T) {
 		t.Parallel()
 		source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
-		hub := harness.Start(t, harness.WithOfficialSource(source))
+		hub := harness.Start(t, harness.WithCommunitySource(source))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 
+		started := time.Now()
 		b := hub.Browser(t)
+		b.Run(emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "dark"}}))
 		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.Resize(320, 568)
 		b.SetCookies(fa.client.Cookies())
@@ -553,6 +555,7 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapRole(t, b, "link", "Shop")
 		tapRole(t, b, "link", "Fixture Notes")
 		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
+		checkInstallPage(t, b, "Unreviewed", "automated checks", "isolation")
 		tapRole(t, b, "button", "Install Fixture Notes")
 		waitForRole(t, b, "link", "Manage it")
 		b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
@@ -569,6 +572,11 @@ func TestMainTasksTouch320(t *testing.T) {
 		b.Eval(`document.body.innerText`, &body)
 		if !strings.Contains(body, "personal") {
 			t.Fatalf("expected Notes /me to show signed-in user personal, got %q", body)
+		}
+		elapsed := time.Since(started)
+		t.Logf("setup to personal Notes sign-in: %s", elapsed)
+		if elapsed >= 5*time.Minute {
+			t.Fatal("first use took five minutes or longer")
 		}
 	})
 }
@@ -653,7 +661,9 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		hub := harness.Start(t, harness.WithOfficialSource(source))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 
+		started := time.Now()
 		b := hub.Browser(t)
+		b.Run(emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "light"}}))
 		b.Resize(1280, 800)
 		b.SetCookies(fa.client.Cookies())
 		b.Navigate("/")
@@ -664,6 +674,7 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyTabToRole(t, b, "link", "Fixture Notes")
 		keyEnter(t, b)
 		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
+		checkInstallPage(t, b, "Official", "reviewed by hand")
 		keyTabToRole(t, b, "button", "Install Fixture Notes")
 		keyEnter(t, b)
 		waitForRole(t, b, "link", "Manage it")
@@ -683,6 +694,11 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		b.Eval(`document.body.innerText`, &body)
 		if !strings.Contains(body, "personal") {
 			t.Fatalf("expected Notes /me to show signed-in user personal, got %q", body)
+		}
+		elapsed := time.Since(started)
+		t.Logf("setup to personal Notes sign-in: %s", elapsed)
+		if elapsed >= 5*time.Minute {
+			t.Fatal("first use took five minutes or longer")
 		}
 	})
 }
@@ -721,4 +737,20 @@ func waitForURLPrefix(t *testing.T, b *harness.Browser, prefix string) {
 	var href string
 	b.Eval(`location.href`, &href)
 	t.Fatalf("URL did not reach prefix %q within 30s (got %q)", prefix, href)
+}
+
+func checkInstallPage(t *testing.T, b *harness.Browser, review ...string) {
+	t.Helper()
+	var visible string
+	b.Eval("document.body.innerText", &visible)
+	for _, word := range review {
+		if !strings.Contains(visible, word) {
+			t.Errorf("missing %q before install: %s", word, visible)
+		}
+	}
+	var prompted bool
+	b.Eval("Array.from(document.querySelectorAll('form input')).some(el => el.getClientRects().length > 0)", &prompted)
+	if prompted {
+		t.Fatal("standard install prompted for settings")
+	}
 }

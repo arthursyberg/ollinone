@@ -217,6 +217,7 @@ export interface UpdateRun {
 }
 
 export interface ShopApp {
+  release: string;
   id: string;
   name: string;
   version: string;
@@ -489,8 +490,8 @@ export const api = {
     call<AppRestriction>("PUT", `/apps/${encodeURIComponent(id)}/restriction`, r),
   appSignInQuestion: (request: string) => call<AppSignInQuestion>("GET", `/app-sign-in/${encodeURIComponent(request)}`),
   approveAppSignIn: (request: string) => call<{ redirect: string }>("POST", "/app-sign-in", { request }),
-  install: (appId: string, settings: SettingValues = {}) =>
-    call<{ app: InstalledApp }>("POST", "/apps", { appId, settings }),
+  install: (appId: string, release: string, settings: SettingValues = {}) =>
+    call<{ app: InstalledApp }>("POST", "/apps", { appId, release, settings }),
   appUpdates: () => call<{ updates: AppUpdate[] }>("GET", "/apps/updates"),
   updateApp: (id: string, version: string) =>
     call<{ app: InstalledApp; backup: string }>("POST", `/apps/${encodeURIComponent(id)}/update`, { version }),
