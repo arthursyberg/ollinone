@@ -68,6 +68,9 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			return
 		}
 		err = pgx.BeginFunc(r.Context(), db, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(r.Context(), `DELETE FROM personal_notes WHERE owner = $1`, n.Subject); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(r.Context(), `DELETE FROM notes WHERE owner = $1 AND NOT shared`, n.Subject); err != nil {
 				return err
 			}
