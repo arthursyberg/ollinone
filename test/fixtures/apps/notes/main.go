@@ -62,6 +62,8 @@ func main() {
 	}
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS notes (id serial PRIMARY KEY, text text NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS personal_notes (id bigserial PRIMARY KEY, owner text NOT NULL,
+            text text NOT NULL, filename text NOT NULL, original bytea)`,
 		// owner is the OIDC subject of the User a note belongs to; a
 		// shared note stays when its owner is deleted.
 		`ALTER TABLE notes ADD COLUMN IF NOT EXISTS owner text`,
@@ -85,7 +87,7 @@ func main() {
 
 	var sick atomic.Bool
 	mux := http.NewServeMux()
-	newSignIn(mux)
+	newSignIn(mux).personalRoutes(mux, db)
 	newNotices(mux, db)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if sick.Load() {
