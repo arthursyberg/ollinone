@@ -1,0 +1,23 @@
+id: org.example.notes
+name: Notes
+version: 1.2.0
+license: Proprietary
+author: Example Authors
+description: Shared notes.
+icon: icon.svg
+category: productivity
+dataVersion: 3
+images:
+  - name: web
+    image: example.org/notes@sha256:0f3c4a6f2b1e8d9c7a5b3e1f0d2c4b6a8e9f1d3c5b7a9e0f2d4c6b8a1e3f5d7c
+    web: true
+web: {address: notes, port: 8080, healthCheck: /healthz}
+needs:
+  databases:
+    - {name: main, engine: postgres, version: 99, extensions: [pg_trgm, pg_trgm, "bad name"]}
+    - {name: sessions, engine: redis, isolated: true, extensions: [hstore]}
+  storage:
+    - {name: local, class: database, retention: exclude}
+    - {name: uploads, class: mystery, retention: never}
+oidc: {redirectPaths: [/callback]}
+notices: {endpoint: /notices}
