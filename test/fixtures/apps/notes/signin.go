@@ -24,15 +24,16 @@ import (
 //	GET /me             who is signed in: from the ID token, and from the
 //	                    Hub's userinfo endpoint with the access token
 type signIn struct {
-	mu       sync.Mutex
-	party    rp.RelyingParty
-	sessions map[string]session
+	mu                sync.Mutex
+	party, adminParty rp.RelyingParty
+	sessions          map[string]session
 }
 
 type session struct {
 	Subject  string `json:"subject"`
 	Username string `json:"username"`
 	access   string
+	party    rp.RelyingParty
 }
 
 const sessionCookie = "notes_session"
@@ -40,7 +41,7 @@ const sessionCookie = "notes_session"
 func newSignIn(mux *http.ServeMux) *signIn {
 	s := &signIn{sessions: map[string]session{}}
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		party, err := s.relyingParty(r)
+		party, err := s.relyingParty(r, false)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -48,7 +49,15 @@ func newSignIn(mux *http.ServeMux) *signIn {
 		rp.AuthURLHandler(randomString, party)(w, r)
 	})
 	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
-		party, err := s.relyingParty(r)
+		party, err := s.relyingParty(r, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		rp.CodeExchangeHandler(s.signedIn, party)(w, r)
+	})
+	mux.HandleFunc("GET /admin/auth/callback", func(w http.ResponseWriter, r *http.Request) {
+		party, err := s.relyingParty(r, true)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -79,11 +88,19 @@ func discoveryURL() string { return os.Getenv("OLLINONE_OIDC_DISCOVERY_URL") }
 
 // relyingParty discovers the Hub on first use rather than at start, so the
 // App passes its health check before its route and the Hub's name exist.
-func (s *signIn) relyingParty(r *http.Request) (rp.RelyingParty, error) {
+func (s *signIn) relyingParty(r *http.Request, admin bool) (rp.RelyingParty, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.party != nil {
-		return s.party, nil
+	cached := &s.party
+	path := "/auth/callback"
+	scopes := []string{oidc.ScopeOpenID, oidc.ScopeProfile}
+	if admin {
+		cached = &s.adminParty
+		path = "/admin/auth/callback"
+		scopes = append(scopes, "ollinone:configure")
+	}
+	if *cached != nil {
+		return *cached, nil
 	}
 	client := hubClient()
 	key := make([]byte, 32)
@@ -94,8 +111,7 @@ func (s *signIn) relyingParty(r *http.Request) (rp.RelyingParty, error) {
 		os.Getenv("OLLINONE_OIDC_ISSUER"),
 		os.Getenv("OLLINONE_OIDC_CLIENT_ID"),
 		os.Getenv("OLLINONE_OIDC_CLIENT_SECRET"),
-		os.Getenv("OLLINONE_APP_URL")+"/auth/callback",
-		[]string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		os.Getenv("OLLINONE_APP_URL")+path, scopes,
 		rp.WithPKCE(httphelper.NewCookieHandler(key, key)),
 		rp.WithHTTPClient(client),
 		rp.WithCustomDiscoveryUrl(discoveryURL()),
@@ -103,42 +119,63 @@ func (s *signIn) relyingParty(r *http.Request) (rp.RelyingParty, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.party = party
+	*cached = party
 	return party, nil
 }
 
-func (s *signIn) signedIn(w http.ResponseWriter, r *http.Request, tokens *oidc.Tokens[*oidc.IDTokenClaims], _ string, _ rp.RelyingParty) {
+func (s *signIn) signedIn(w http.ResponseWriter, r *http.Request, tokens *oidc.Tokens[*oidc.IDTokenClaims], _ string, party rp.RelyingParty) {
 	id := randomString()
 	s.mu.Lock()
 	s.sessions[id] = session{
 		Subject:  tokens.IDTokenClaims.Subject,
 		Username: tokens.IDTokenClaims.PreferredUsername,
-		access:   tokens.AccessToken,
+		access:   tokens.AccessToken, party: party,
 	}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", Secure: true, HttpOnly: true,
 		SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, "/me", http.StatusFound)
+	destination := "/me"
+	if r.URL.Path == "/admin/auth/callback" {
+		destination = "/admin"
+	}
+	http.Redirect(w, r, destination, http.StatusFound)
 }
 
-func (s *signIn) me(w http.ResponseWriter, r *http.Request) {
+// Check the current Hub role and Restriction before serving any page,
+// API or export. Only the configuration entry point starts Admin sign-in.
+func (s *signIn) authorize(w http.ResponseWriter, r *http.Request, role string) (session, *oidc.UserInfo, bool) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	c, err := r.Cookie(sessionCookie)
 	s.mu.Lock()
 	sess, ok := s.sessions[valueOf(c, err)]
-	party := s.party
 	s.mu.Unlock()
+	if !ok || sess.Subject == "" {
+		if role == "admin" && r.Method == http.MethodGet && r.URL.Path == "/admin" {
+			party, err := s.relyingParty(r, true)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			} else {
+				rp.AuthURLHandler(randomString, party)(w, r)
+			}
+		} else {
+			http.Error(w, "sign in required", http.StatusUnauthorized)
+		}
+		return session{}, nil, false
+	}
+	info, err := rp.Userinfo[*oidc.UserInfo](r.Context(), sess.access, oidc.BearerToken, sess.Subject, sess.party)
+	if err != nil || info.Claims["role"] != role {
+		http.Error(w, "access denied", http.StatusForbidden)
+		return session{}, nil, false
+	}
+	return sess, info, true
+}
+
+func (s *signIn) me(w http.ResponseWriter, r *http.Request) {
+	sess, info, ok := s.authorize(w, r, "user")
 	if !ok {
-		http.Error(w, "not signed in", http.StatusUnauthorized)
 		return
 	}
-	out := map[string]any{"subject": sess.Subject, "username": sess.Username}
-	info, err := rp.Userinfo[*oidc.UserInfo](r.Context(), sess.access, oidc.BearerToken, sess.Subject, party)
-	if err != nil {
-		out["userinfoError"] = err.Error()
-	} else {
-		out["userinfoUsername"] = info.PreferredUsername
-	}
-	writeJSON(w, out)
+	writeJSON(w, map[string]string{"subject": sess.Subject, "username": sess.Username, "userinfoUsername": info.PreferredUsername})
 }
 
 func valueOf(c *http.Cookie, err error) string {

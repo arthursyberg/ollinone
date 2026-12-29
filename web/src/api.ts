@@ -64,6 +64,7 @@ export interface SignInRequest {
 
 /** What a sign-in that an App started is for; see internal/api/app_sign_in.go. */
 export interface AppSignInQuestion {
+  configuration?: boolean;
   appId: string;
   appName: string;
 }

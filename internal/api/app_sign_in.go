@@ -26,8 +26,9 @@ func (s *server) routesAppSignIn(mux *http.ServeMux) {
 }
 
 type appSignInJSON struct {
-	AppID   string `json:"appId"`
-	AppName string `json:"appName"`
+	AppID         string `json:"appId"`
+	AppName       string `json:"appName"`
+	Configuration bool   `json:"configuration"`
 }
 
 // getAppSignIn says what a sign-in request is for, whether or not anyone
@@ -39,7 +40,7 @@ func (s *server) getAppSignIn(w http.ResponseWriter, r *http.Request) {
 		s.appSignInError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, appSignInJSON{AppID: in.AppID, AppName: in.AppName})
+	writeJSON(w, http.StatusOK, appSignInJSON{AppID: in.AppID, AppName: in.AppName, Configuration: in.Configuration})
 }
 
 // bindingOf is what the browser holds to show it started the sign-in

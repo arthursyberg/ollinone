@@ -92,11 +92,7 @@ func TestAnAdminRestrictsAnAppToChosenUsers(t *testing.T) {
 
 	// What the App already holds for bo stops working at once.
 	r = bo.DoURL(http.MethodGet, notesURL+"/me", nil)
-	var who appUser
-	r.JSON(t, &who)
-	if who.UserinfoUsername != "" || who.UserinfoError == "" {
-		t.Fatalf("the App still reaches bo's userinfo after the restriction: %s %s", r.Status, r.Body)
-	}
+	wantStatus(t, "restricted session", r, http.StatusForbidden)
 
 	// bo is refused at sign-in, before reaching the App.
 	request := openApp(t, bo)
