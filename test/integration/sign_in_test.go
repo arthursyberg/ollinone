@@ -114,18 +114,18 @@ func TestASignedInUserArrivesAtAnAppSignedIn(t *testing.T) {
 		t.Fatalf("discovery offers PKCE methods %v, want S256 only", discovery.CodeChallengeMethodsSupported)
 	}
 
-	// Signed in at the Hub, the Admin opens the App and arrives signed in,
-	// with no form to fill in.
-	request := openApp(t, admin)
-	who := continueToApp(t, admin, request)
-	if who.Username != "ana" || who.Subject == "" {
-		t.Fatalf("the App sees %+v, want ana", who)
+	wantError(t, "Admin opening a personal App", admin.Post("/api/v1/app-sign-in", map[string]string{"request": openApp(t, admin)}), http.StatusForbidden, "app_not_allowed")
+	personal := signedInClient(t, hub, "personal", personalPassword)
+	request := openApp(t, personal)
+	who := continueToApp(t, personal, request)
+	if who.Username != "personal" || who.Subject == "" {
+		t.Fatalf("the App sees %+v, want personal", who)
 	}
-	if who.UserinfoUsername != "ana" {
+	if who.UserinfoUsername != "personal" {
 		t.Fatalf("the App's access token does not open the Hub's userinfo: %+v", who)
 	}
 	// A sign-in request works once.
-	wantError(t, "reusing a sign-in request", admin.Post("/api/v1/app-sign-in", map[string]string{"request": request}),
+	wantError(t, "reusing a sign-in request", personal.Post("/api/v1/app-sign-in", map[string]string{"request": request}),
 		http.StatusNotFound, "sign_in_request_invalid")
 
 	authorize := func(q url.Values) *harness.Response {

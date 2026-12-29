@@ -107,7 +107,7 @@ func (s *Service) SetupOpen(ctx context.Context) (bool, error) {
 // returns their Recovery Kit. Nothing is usable until CompleteSetup; a new
 // StartSetup replaces an unfinished one, so a closed browser tab never
 // locks the Hub.
-func (s *Service) StartSetup(ctx context.Context, username, password string) (PendingSetup, error) {
+func (s *Service) StartSetup(ctx context.Context, username, password, personalUsername, personalPassword string) (PendingSetup, error) {
 	if err := validateCredentials(username, password); err != nil {
 		return PendingSetup{}, err
 	}
@@ -118,21 +118,47 @@ func (s *Service) StartSetup(ctx context.Context, username, password string) (Pe
 	if !open {
 		return PendingSetup{}, ErrSetupCompleted
 	}
+	if err := validateCredentials(personalUsername, personalPassword); err != nil {
+		return PendingSetup{}, err
+	}
+	if username == personalUsername || password == personalPassword {
+		return PendingSetup{}, &InvalidError{Code: "separate_logins", Message: "choose different usernames and different passwords for the Admin and personal User"}
+	}
+	personalHash, err := hashPassword(personalPassword)
+	if err != nil {
+		return PendingSetup{}, err
+	}
 	hash, err := hashPassword(password)
 	if err != nil {
 		return PendingSetup{}, err
 	}
 	p := PendingSetup{Token: newToken(), RecoveryKit: RecoveryKit{RecoveryCode: newRecoveryCode()}}
-	_, err = s.db.Exec(ctx, `INSERT INTO setup_pending
-			(username, password_hash, recovery_code_hash, token_hash, expires_at)
-		VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// Recheck under the completion lock after the slow password hashes.
+		if _, err := tx.Exec(ctx, `LOCK TABLE setup_pending IN EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin')`).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return ErrSetupCompleted
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO setup_pending
+			(username, password_hash, recovery_code_hash, token_hash, expires_at, personal_username, personal_password_hash)
+		VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7)
 		ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username,
 			password_hash = EXCLUDED.password_hash,
+			personal_username = EXCLUDED.personal_username,
+			personal_password_hash = EXCLUDED.personal_password_hash,
 			recovery_code_hash = EXCLUDED.recovery_code_hash,
 			token_hash = EXCLUDED.token_hash,
 			expires_at = EXCLUDED.expires_at`,
-		username, hash, tokenHash(normalizeRecoveryCode(p.RecoveryKit.RecoveryCode)),
-		tokenHash(p.Token), setupLifetime.Seconds())
+			username, hash, tokenHash(normalizeRecoveryCode(p.RecoveryKit.RecoveryCode)),
+			tokenHash(p.Token), setupLifetime.Seconds(), personalUsername, personalHash)
+		return err
+	})
 	if err != nil {
 		return PendingSetup{}, fmt.Errorf("identity: %w", err)
 	}
@@ -140,8 +166,8 @@ func (s *Service) StartSetup(ctx context.Context, username, password string) (Pe
 }
 
 // CompleteSetup finishes first-run setup once the Admin proves they saved
-// the Recovery Kit by typing its recovery code back. It creates the first
-// Admin and signs them in.
+// the Recovery Kit by typing its recovery code back. It creates both identities
+// atomically and signs in only the Admin.
 func (s *Service) CompleteSetup(ctx context.Context, setupToken, recoveryCode, userAgent string) (Session, error) {
 	var session Session
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -156,10 +182,10 @@ func (s *Service) CompleteSetup(ctx context.Context, setupToken, recoveryCode, u
 		if adminExists {
 			return ErrSetupCompleted
 		}
-		var username, passwordHash string
+		var username, passwordHash, personalUsername, personalHash string
 		var codeHash []byte
-		err := tx.QueryRow(ctx, `SELECT username, password_hash, recovery_code_hash FROM setup_pending
-			WHERE token_hash = $1 AND expires_at > now()`, tokenHash(setupToken)).Scan(&username, &passwordHash, &codeHash)
+		err := tx.QueryRow(ctx, `SELECT username, password_hash, recovery_code_hash, personal_username, personal_password_hash FROM setup_pending
+			WHERE token_hash = $1 AND expires_at > now()`, tokenHash(setupToken)).Scan(&username, &passwordHash, &codeHash, &personalUsername, &personalHash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrSetupNotStarted
 		}
@@ -170,8 +196,12 @@ func (s *Service) CompleteSetup(ctx context.Context, setupToken, recoveryCode, u
 			return ErrRecoveryKitNotConfirmed
 		}
 		var id int64
-		if err := tx.QueryRow(ctx, `INSERT INTO users (username, password_hash, role, last_sign_in_at)
-			VALUES ($1, $2, 'admin', now()) RETURNING id`, username, passwordHash).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO users (username, password_hash, role, last_sign_in_at, dedicated_admin)
+			VALUES ($1, $2, 'admin', now(), true) RETURNING id`, username, passwordHash).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO users (username, password_hash, role)
+			VALUES ($1, $2, 'user')`, personalUsername, personalHash); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO admin_recovery_code (code_hash) VALUES ($1)

@@ -35,7 +35,7 @@ import { errorText, useSession } from "@/session";
 // How often setup asks whether the browser arrived, or a restore ended.
 const watchEvery = 2000;
 
-const steps = ["Connect", "Your domain", "Routes", "First Admin", "Recovery Kit", "Repairs"] as const;
+const steps = ["Connect", "Your domain", "Routes", "Logins", "Recovery Kit", "Repairs"] as const;
 
 /** stepOf is what FlowScreen shows of where a step is in setup. */
 function stepOf(name: (typeof steps)[number]) {
@@ -399,15 +399,18 @@ function AdminStep({
   const [restoring, setRestoring] = React.useState(status.restore?.state === "failed");
   const create = useAction(async (form: HTMLFormElement) => {
     const d = new FormData(form);
-    onStarted(await api.startSetup(String(d.get("username")).trim(), newPassword(d)));
+    onStarted(await api.startSetup(
+      String(d.get("username")).trim(), newPassword(d),
+      String(d.get("personalUsername")).trim(), newPassword(d, "personal-"),
+    ));
   });
   if (restoring && status.canRestore) return <RestoreStep status={status} next={next} onBack={() => setRestoring(false)} />;
   return (
     <FlowScreen
       icon={UserPlus}
-      {...stepOf("First Admin")}
-      title="Create the first Admin"
-      lede="Your Hub is reachable. This is you: the first Admin installs Apps, invites Users and manages the Hub."
+      {...stepOf("Logins")}
+      title="Create two logins"
+      lede="Use the Admin login to manage the Hub and the personal login to open Apps. Choose different usernames and passwords."
     >
       <form
         className="flex flex-1 flex-col"
@@ -417,9 +420,15 @@ function AdminStep({
         }}
       >
         <div className="flex flex-col gap-3">
-          <Label htmlFor="username">Username</Label>
+          <Label htmlFor="username">Admin username</Label>
           <Input id="username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required autoFocus />
-          <NewPasswordFields />
+          <NewPasswordFields label="Admin password" />
+          <Label htmlFor="personalUsername" className="mt-3">Personal username</Label>
+          <Input id="personalUsername" name="personalUsername" autoComplete="section-personal username" autoCapitalize="none" spellCheck={false} required />
+          <NewPasswordFields label="Personal password" prefix="personal-" />
+          <p className="text-sm text-muted-foreground">
+            The Admin cannot open personal records through the Hub. Anyone with root access to the host or the backup keys may still read raw data.
+          </p>
         </div>
         <FormFooter error={create.error} pending={create.pending} label="Continue" pendingLabel="Creating…">
           {status.canRestore && (
@@ -458,7 +467,7 @@ function RestoreStep({
   return (
     <FlowScreen
       icon={History}
-      {...stepOf("First Admin")}
+      {...stepOf("Logins")}
       title="Restore from a backup"
       lede={
         <>

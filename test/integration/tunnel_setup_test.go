@@ -114,7 +114,7 @@ func TestAFreshHubIsSetUpThroughItsTunnel(t *testing.T) {
 
 	// Nobody can create the first Admin before arriving through the
 	// Tunnel with the setup link: not at home, not through the Tunnel.
-	first := map[string]string{"username": "ana", "password": "correct horse battery"}
+	first := map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": "ana", "password": "correct horse battery"}
 	wantError(t, "creating the first Admin at the Core's address", home.Post("/api/v1/setup", first), http.StatusForbidden, "not_through_tunnel")
 	wantError(t, "creating the first Admin without the setup link", edge.Post("/api/v1/setup", first), http.StatusForbidden, "setup_not_claimed")
 

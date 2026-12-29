@@ -53,7 +53,7 @@ func install(c *harness.Client, appID string) *harness.Response {
 
 func installedApps(t *testing.T, c *harness.Client) []installedApp {
 	t.Helper()
-	r := c.Get("/api/v1/apps")
+	r := c.Get("/api/v1/apps?all=true")
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("apps: %s %s", r.Status, r.Body)
 	}

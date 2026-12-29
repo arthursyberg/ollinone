@@ -87,6 +87,29 @@ func (h *hub) addUser(name string, role identity.Role) identity.User {
 // trades for tokens.
 func (h *hub) code(u identity.User) string {
 	h.t.Helper()
+	next, err := h.approve(u)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.provider.ServeHTTP(w, httptest.NewRequest(http.MethodGet, next, nil))
+	code := h.location(w).Query().Get("code")
+	if code == "" {
+		h.t.Fatalf("signing in gave no code: %d %s", w.Code, w.Body)
+	}
+	return code
+}
+
+func TestOnlyPersonalLoginsCanApproveAppSignIn(t *testing.T) {
+	h := newHub(t)
+	if _, err := h.approve(h.ana); err != oidcprovider.ErrNotAllowed {
+		t.Fatalf("Admin approval: %v", err)
+	}
+	h.askAll(h.provider, []url.Values{tradeCode(h.code(h.bo))})
+}
+
+func (h *hub) approve(u identity.User) (string, error) {
+	h.t.Helper()
 	challenge := sha256.Sum256([]byte(verifier))
 	w := httptest.NewRecorder()
 	h.provider.ServeHTTP(w, httptest.NewRequest(http.MethodGet, hubURL+"/oidc/authorize?"+url.Values{
@@ -100,17 +123,7 @@ func (h *hub) code(u identity.User) string {
 			binding = c.Value
 		}
 	}
-	next, err := h.provider.Approve(context.Background(), id, binding, u)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	h.provider.ServeHTTP(w, httptest.NewRequest(http.MethodGet, next, nil))
-	code := h.location(w).Query().Get("code")
-	if code == "" {
-		h.t.Fatalf("signing in gave no code: %d %s", w.Code, w.Body)
-	}
-	return code
+	return h.provider.Approve(context.Background(), id, binding, u)
 }
 
 func (h *hub) location(w *httptest.ResponseRecorder) *url.URL {
@@ -265,7 +278,7 @@ func TestARestrictedOrDeletedUserGetsNoTokens(t *testing.T) {
 	for name, shutOut := range map[string]func(*hub) error{
 		"restricted": func(h *hub) error {
 			_, err := restrictions.New(h.db).Set(context.Background(), notesID,
-				restrictions.Restriction{Restricted: true, Users: []string{"ana"}})
+				restrictions.Restriction{Restricted: true, Users: []string{}})
 			return err
 		},
 		"deleted": func(h *hub) error {

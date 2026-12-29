@@ -456,8 +456,8 @@ func (s *storage) SetIntrospectionFromToken(ctx context.Context, in *oidc.Intros
 	return nil
 }
 
-// setUserinfo fills in the claims a User's scopes allow. The Hub knows
-// Users only by id and username.
+// setUserinfo fills in the claims a User's scopes allow. Profile includes
+// the role so Apps can exclude configuration sessions from personal data.
 func (s *storage) setUserinfo(ctx context.Context, info *oidc.UserInfo, sub string, scopes []string) error {
 	id, err := parseSubject(sub)
 	if err != nil {
@@ -475,6 +475,7 @@ func (s *storage) setUserinfo(ctx context.Context, info *oidc.UserInfo, sub stri
 		case oidc.ScopeOpenID:
 			info.Subject = subject(u.ID)
 		case oidc.ScopeProfile:
+			info.AppendClaims("role", string(u.Role))
 			info.PreferredUsername = u.Username
 			info.Name = u.Username
 		}

@@ -617,7 +617,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	b2.Resize(1280, 800)
 	b2.Run(chromedp.Navigate(link.URL), chromedp.WaitReady("body", chromedp.ByQuery))
 	waitForFlowReady(t, b2)
-	waitForFlowText(t, b2, "Create the first Admin")
+	waitForFlowText(t, b2, "Create two logins")
 	checkAllViewports(t, b2, "step4_admin")
 
 	// Check ReachableStep on the first browser at Core's own address.
@@ -683,22 +683,28 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	// Go back to First Admin form and test error + completion -> Recovery Kit -> Repair Key -> Finished.
 	b2.Resize(1280, 800)
 	b2.Run(chromedp.Click(`button[aria-label="Back"]`, chromedp.ByQuery))
-	waitForFlowText(t, b2, "Create the first Admin")
+	waitForFlowText(t, b2, "Create two logins")
 
 	// Error state on First Admin: mismatched passwords.
 	setFieldAndSubmit(t, b2, map[string]string{
-		`input[name="username"]`:         "alexander-maximilian-von-longname",
-		`input[name="newPassword"]`:      "a long admin password",
-		`input[name="newPasswordAgain"]`: "different admin password",
+		`input[name="username"]`:                  "alexander-maximilian-von-longname",
+		`input[name="personalUsername"]`:          "personal",
+		`input[name="personal-newPassword"]`:      personalPassword,
+		`input[name="personal-newPasswordAgain"]`: personalPassword,
+		`input[name="newPassword"]`:               "a long admin password",
+		`input[name="newPasswordAgain"]`:          "different admin password",
 	}, `button[type="submit"]`)
 	waitForFlowText(t, b2, "same")
 	checkAllViewports(t, b2, "step4_error")
 
 	// Valid First Admin -> Step 5 (Save your Recovery Kit).
 	setFieldAndSubmit(t, b2, map[string]string{
-		`input[name="username"]`:         "alexander-maximilian-von-longname",
-		`input[name="newPassword"]`:      "a long admin password",
-		`input[name="newPasswordAgain"]`: "a long admin password",
+		`input[name="username"]`:                  "alexander-maximilian-von-longname",
+		`input[name="personalUsername"]`:          "personal",
+		`input[name="personal-newPassword"]`:      personalPassword,
+		`input[name="personal-newPasswordAgain"]`: personalPassword,
+		`input[name="newPassword"]`:               "a long admin password",
+		`input[name="newPasswordAgain"]`:          "a long admin password",
 	}, `button[type="submit"]`)
 	waitForFlowText(t, b2, "Save your Recovery Kit")
 	checkAllViewports(t, b2, "step5_recovery_kit")

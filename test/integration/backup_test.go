@@ -211,7 +211,7 @@ func TestRecoveryKitHoldsTheBackupKey(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
 	c := hub.SetupClient(t)
-	r := c.Post("/api/v1/setup", map[string]string{"username": "ana", "password": "a long admin password"})
+	r := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": "ana", "password": "a long admin password"})
 	var started setupStarted
 	r.JSON(t, &started)
 	if len(started.RecoveryKit.BackupKey) < 40 {

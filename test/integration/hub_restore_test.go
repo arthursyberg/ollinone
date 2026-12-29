@@ -82,7 +82,8 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	writeNotesData(t, admin, otherURL)
 	otherBefore := readNotesData(t, admin, otherURL)
 	wantStatus(t, "uninstalling the other App", uninstall(admin, otherID, nil), http.StatusNoContent)
-	anaInApp := continueToApp(t, admin, openApp(t, admin))
+	personal := signedInClient(t, old, "personal", personalPassword)
+	personalInApp := continueToApp(t, personal, openApp(t, personal))
 	bo := invite(t, old, admin, "bo", "bo's long password")
 	boID := continueToApp(t, bo, openApp(t, bo)).Subject
 	addNote(t, admin, notesURL, "bo's diary", boID, false)
@@ -144,8 +145,9 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		t.Fatalf("installed Apps after the restore = %+v", apps)
 	}
 	wantAppState(t, admin, notesID, "running", "healthy")
-	if got := continueToApp(t, admin, openApp(t, admin)); got.Subject != anaInApp.Subject {
-		t.Fatalf("ana arrives at the App as %+v, want %+v", got, anaInApp)
+	personal = signedInClient(t, fresh, "personal", personalPassword)
+	if got := continueToApp(t, personal, openApp(t, personal)); got.Subject != personalInApp.Subject {
+		t.Fatalf("personal arrives at the App as %+v, want %+v", got, personalInApp)
 	}
 	notesAfter := readNotesData(t, admin, notesURL)
 	if notesAfter.redis != notesBefore.redis || notesAfter.file != notesBefore.file || notesAfter.key != notesBefore.key ||
@@ -254,7 +256,8 @@ func TestAHubRestoredOntoANewDomainBringsItsAppsBackThere(t *testing.T) {
 	installNotes(t, ana.client, notesID)
 	writeNotesData(t, ana.client, notesURL)
 	before := readNotesData(t, ana.client, notesURL)
-	anaInApp := continueToApp(t, ana.client, openApp(t, ana.client))
+	personal := signedInClient(t, old, "personal", personalPassword)
+	personalInApp := continueToApp(t, personal, openApp(t, personal))
 	invite(t, old, ana.client, "bo", "bo's long password")
 	wantStatus(t, "adding the drive", setDestination(ana.client, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
 	takeBackup(t, ana.client)
@@ -270,8 +273,9 @@ func TestAHubRestoredOntoANewDomainBringsItsAppsBackThere(t *testing.T) {
 	if after := readNotesData(t, admin, appURL); !sameData(after, before) {
 		t.Fatalf("at the new domain the App finds %+v, want %+v", after, before)
 	}
-	if got := continueToAppAt(t, admin, newDomain, openAppAt(t, admin, newDomain)); got.Subject != anaInApp.Subject {
-		t.Fatalf("ana arrives at the App as %+v, want %+v", got, anaInApp)
+	personal = signedInClient(t, fresh, "personal", personalPassword)
+	if got := continueToAppAt(t, personal, newDomain, openAppAt(t, personal, newDomain)); got.Subject != personalInApp.Subject {
+		t.Fatalf("personal arrives at the App as %+v, want %+v", got, personalInApp)
 	}
 	bo := fresh.Client(t)
 	wantStatus(t, "bo signing in", signIn(bo, map[string]string{"username": "bo", "password": "bo's long password"}), http.StatusOK)

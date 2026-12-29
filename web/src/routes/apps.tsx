@@ -1,4 +1,4 @@
-import { ChevronRight, ExternalLink, FileText, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
+import { ChevronRight, FileText, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
 import * as React from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
@@ -375,14 +375,6 @@ function OneApp({ id }: { id: string }) {
               <SourceBadge unreviewed={st.source === "community"} />
             </div>
           </>
-        }
-        actions={
-          <Button asChild variant="secondary" className="w-full sm:w-auto">
-            <a href={st.url}>
-              Open
-              <ExternalLink aria-hidden="true" />
-            </a>
-          </Button>
         }
       />
       {error && <Alert variant="destructive">The state shown may be out of date. {error.text}</Alert>}

@@ -13,9 +13,8 @@ import (
 const UserDeletionGrace = 24 * time.Hour
 
 var (
-	// ErrDeleteSelf refuses an Admin deleting themselves: another
-	// Admin must, so nobody locks themselves out by mistake.
-	ErrDeleteSelf = errors.New("you cannot delete yourself; ask another Admin")
+	// ErrDeleteSelf refuses an Admin deleting themselves.
+	ErrDeleteSelf = errors.New("you cannot delete the Admin")
 	// ErrUndoTooLate means the undo window has ended and the User is, or
 	// is being, erased.
 	ErrUndoTooLate = errors.New("this User Deletion can no longer be undone")
@@ -45,12 +44,8 @@ type Deletion struct {
 func (s *Service) DeleteUser(ctx context.Context, by User, username string, grace time.Duration) (Deletion, error) {
 	var d Deletion
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		admins, err := lockAdmins(ctx, tx)
-		if err != nil {
-			return err
-		}
 		var role Role
-		err = tx.QueryRow(ctx, `SELECT id, username, role FROM users
+		err := tx.QueryRow(ctx, `SELECT id, username, role FROM users
 			WHERE username = $1 AND deleted_at IS NULL FOR UPDATE`, username).Scan(&d.UserID, &d.Username, &role)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -61,7 +56,7 @@ func (s *Service) DeleteUser(ctx context.Context, by User, username string, grac
 		if d.UserID == by.ID {
 			return ErrDeleteSelf
 		}
-		if role == RoleAdmin && admins == 1 {
+		if role == RoleAdmin {
 			return ErrLastAdmin
 		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET deleted_at = now() WHERE id = $1`, d.UserID); err != nil {
@@ -115,7 +110,7 @@ func (s *Service) UndoDeletion(ctx context.Context, userID int64) (UserInfo, err
 		if _, err := tx.Exec(ctx, `DELETE FROM user_deletions WHERE user_id = $1`, userID); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `UPDATE users SET deleted_at = NULL WHERE id = $1
+		return tx.QueryRow(ctx, `UPDATE users SET deleted_at = NULL, role = 'user' WHERE id = $1
 			RETURNING username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at`,
 			userID).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
 	})

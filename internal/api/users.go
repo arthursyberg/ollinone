@@ -65,19 +65,9 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
 
+// Reject stale clients explicitly. Roles are fixed at creation.
 func (s *server) setRole(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Role string `json:"role"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	u, err := s.Identity.SetRole(r.Context(), r.PathValue("username"), identity.Role(in.Role))
-	if err != nil {
-		s.identityError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toUserInfoJSON(u))
+	writeError(w, http.StatusConflict, "fixed_role", "the Admin and personal Users have separate, fixed roles")
 }
 
 func (s *server) createPasswordReset(w http.ResponseWriter, r *http.Request) {

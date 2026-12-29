@@ -85,7 +85,7 @@ function Refused({ question, username }: { question: AppSignInQuestion; username
     <FlowScreen
       icon={UserX}
       title={`${username} cannot open ${question.appName}`}
-      lede={`An Admin chose who may open ${question.appName}, and ${username} is not among them. Ask an Admin for access.`}
+      lede={`Sign in with a personal User login that has access to ${question.appName}.`}
     >
       <div className="mt-auto pt-6">
         <GoToHub />
