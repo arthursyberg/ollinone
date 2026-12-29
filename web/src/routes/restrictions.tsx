@@ -30,7 +30,7 @@ export function RestrictionsPage() {
   const load = React.useCallback(() => {
     setData({ state: "loading" });
     Promise.all([api.allApps(), api.users()])
-      .then(([{ apps }, { users }]) => setData({ state: "loaded", apps, usernames: users.map((u) => u.username) }))
+      .then(([{ apps }, { users }]) => setData({ state: "loaded", apps, usernames: users.filter((u) => u.role === "user").map((u) => u.username) }))
       .catch((err) => setData({ state: "failed", message: errorText(err) }));
   }, []);
   React.useEffect(load, [load]);

@@ -187,7 +187,7 @@ func TestACommunityAppPromotedToOfficialKeepsItsAppData(t *testing.T) {
 	before := readNotesData(t, hub.Client(t), appURL)
 
 	sourceOf := func() string {
-		r := admin.Get("/api/v1/apps")
+		r := admin.Get("/api/v1/apps?all=true")
 		var out struct{ Apps []struct{ ID, Source string } }
 		r.JSON(t, &out)
 		if len(out.Apps) != 1 {

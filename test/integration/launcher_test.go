@@ -56,7 +56,7 @@ func TestTheLauncherShowsTheIconOfEachAppAUserMayOpen(t *testing.T) {
 	// Nobody signed out gets it, and a User the App is restricted from
 	// gets neither the App nor its icon.
 	wantStatus(t, "fetching the icon signed out", hub.Client(t).Get(icon), http.StatusUnauthorized)
-	restrict(t, admin, restriction{Restricted: true, Users: []string{"ana"}})
+	restrict(t, admin, restriction{Restricted: true, Users: []string{"personal"}})
 	if apps := launcher(t, bo); len(apps) != 0 {
 		t.Fatalf("bo's launcher after the restriction = %+v, want empty", apps)
 	}

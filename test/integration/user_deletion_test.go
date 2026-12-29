@@ -144,8 +144,8 @@ func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 	r := admin.Get("/api/v1/users")
 	var users struct{ Users []struct{ Username string } }
 	r.JSON(t, &users)
-	if len(users.Users) != 1 || users.Users[0].Username != "ana" {
-		t.Fatalf("the Users are %+v, want only ana", users.Users)
+	if len(users.Users) != 2 || users.Users[0].Username != "ana" || users.Users[1].Username != "personal" {
+		t.Fatalf("the Users are %+v, want ana and personal", users.Users)
 	}
 	wantError(t, "deleting bo twice", admin.Do(http.MethodDelete, "/api/v1/users/bo", nil), http.StatusNotFound, "not_found")
 
@@ -167,11 +167,6 @@ func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 		t.Fatalf("the App was sent notices %v for an undone deletion", got)
 	}
 
-	// A deleted Admin no longer counts towards the Hub keeping one.
-	wantStatus(t, "promoting bo", admin.Do(http.MethodPut, "/api/v1/users/bo/role", map[string]string{"role": "admin"}), http.StatusOK)
-	deleteUser(t, admin, "bo")
-	wantError(t, "demoting the last Admin left", admin.Do(http.MethodPut, "/api/v1/users/ana/role", map[string]string{"role": "user"}),
-		http.StatusConflict, "last_admin")
 }
 
 func TestAfterTheUndoWindowEveryAppErasesTheDeletedUser(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/arthursyberg/OllinOne/internal/identity"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/sources"
@@ -290,6 +291,10 @@ func (s *server) refreshShop(w http.ResponseWriter, r *http.Request) {
 func (s *server) listApps(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("all") == "true" {
 		s.adminOnly(s.listAllApps)(w, r)
+		return
+	}
+	if currentUser(r).Role != identity.RoleUser {
+		writeJSON(w, http.StatusOK, map[string]any{"apps": []appJSON{}})
 		return
 	}
 	hidden, err := s.Restrictions.RestrictedOut(r.Context(), currentUser(r).ID)

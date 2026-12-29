@@ -414,7 +414,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   setupStatus: () => call<SetupStatus>("GET", "/setup"),
-  startSetup: (username: string, password: string) => call<SetupStarted>("POST", "/setup", { username, password }),
+  startSetup: (username: string, password: string, personalUsername: string, personalPassword: string) =>
+    call<SetupStarted>("POST", "/setup", { username, password, personalUsername, personalPassword }),
   completeSetup: (setupToken: string, recoveryCode: string) =>
     call<{ user: User }>("POST", "/setup/complete", { setupToken, recoveryCode }),
   setupTunnel: (token: string) => call<SetupStatus>("POST", "/setup/tunnel", { token }),
@@ -442,8 +443,6 @@ export const api = {
   revokeSession: (id: number) => call<void>("DELETE", `/me/sessions/${id}`),
 
   users: () => call<{ users: UserInfo[] }>("GET", "/users"),
-  setRole: (username: string, role: "admin" | "user") =>
-    call<UserInfo>("PUT", `/users/${encodeURIComponent(username)}/role`, { role }),
   createPasswordReset: (username: string) =>
     call<Link>("POST", `/users/${encodeURIComponent(username)}/password-reset`),
   resetSecondFactor: (username: string) => call<void>("DELETE", `/users/${encodeURIComponent(username)}/second-factor`),

@@ -234,7 +234,7 @@ function NoApps({ admin }: { admin: boolean }) {
     <div className="flex flex-col items-start gap-4">
       <p className="max-w-sm text-lg leading-relaxed text-muted-foreground">
         {admin
-          ? "Your Hub is ready. Add an App from the Shop and it takes its place on the ring, for you and everyone you invite."
+          ? "Use Settings to manage Apps. Sign out and use your personal login to open them."
           : "There are no Apps here yet. When an Admin adds Apps for you, they show up right here."}
       </p>
       {admin && (

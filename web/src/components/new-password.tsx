@@ -2,31 +2,31 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 /** NewPasswordFields asks for a new password twice; newPassword reads them. */
-export function NewPasswordFields({ label = "Password", autoFocus = false }: { label?: string; autoFocus?: boolean }) {
+export function NewPasswordFields({ label = "Password", autoFocus = false, prefix = "" }: { label?: string; autoFocus?: boolean; prefix?: string }) {
   return (
     <>
-      <Label htmlFor="new-password" className="mt-2">
+      <Label htmlFor={prefix + "new-password"} className="mt-2">
         {label}
       </Label>
       <Input
-        id="new-password"
-        name="newPassword"
+        id={prefix + "new-password"}
+        name={prefix + "newPassword"}
         type="password"
-        autoComplete="new-password"
+        autoComplete={prefix ? "section-personal new-password" : "new-password"}
         minLength={12}
         required
         autoFocus={autoFocus}
-        aria-describedby="new-password-hint"
+        aria-describedby={prefix + "new-password-hint"}
       />
-      <p id="new-password-hint" className="text-sm text-muted-foreground">
+      <p id={prefix + "new-password-hint"} className="text-sm text-muted-foreground">
         At least 12 characters.
       </p>
-      <Label htmlFor="new-password-again">{label} again</Label>
+      <Label htmlFor={prefix + "new-password-again"}>{label} again</Label>
       <Input
-        id="new-password-again"
-        name="newPasswordAgain"
+        id={prefix + "new-password-again"}
+        name={prefix + "newPasswordAgain"}
         type="password"
-        autoComplete="new-password"
+        autoComplete={prefix ? "section-personal new-password" : "new-password"}
         minLength={12}
         required
       />
@@ -35,8 +35,8 @@ export function NewPasswordFields({ label = "Password", autoFocus = false }: { l
 }
 
 /** newPassword is the password typed into NewPasswordFields, if both match. */
-export function newPassword(d: FormData): string {
-  const password = String(d.get("newPassword"));
-  if (password !== String(d.get("newPasswordAgain"))) throw new Error("The two new passwords are not the same.");
+export function newPassword(d: FormData, prefix = ""): string {
+  const password = String(d.get(prefix + "newPassword"));
+  if (password !== String(d.get(prefix + "newPasswordAgain"))) throw new Error("The two new passwords are not the same.");
   return password;
 }

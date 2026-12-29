@@ -21,9 +21,8 @@ var (
 	ErrInviteInvalid = errors.New("this invite link has expired, was revoked or was already used")
 	ErrResetInvalid  = errors.New("this password reset link has expired or was already used")
 	ErrUsernameTaken = errors.New("that username is taken")
-	// ErrLastAdmin refuses anything that would leave the Hub without an
-	// Admin.
-	ErrLastAdmin = errors.New("the Hub must keep at least one Admin")
+	// ErrLastAdmin protects the Admin from deletion.
+	ErrLastAdmin = errors.New("the Admin cannot be removed")
 )
 
 // Link is a one-time link an Admin hands to someone in person or by their
@@ -134,56 +133,12 @@ func (s *Service) ListUsers(ctx context.Context) ([]UserInfo, error) {
 	})
 }
 
-// SetRole promotes a User to Admin or demotes an Admin to User. It refuses
-// to demote the last Admin. A newly promoted Admin must turn on two-factor
-// sign-in before they can use any Admin screen.
-func (s *Service) SetRole(ctx context.Context, username string, role Role) (UserInfo, error) {
-	if role != RoleAdmin && role != RoleUser {
-		return UserInfo{}, &InvalidError{Code: "invalid_role", Message: `a role is "admin" or "user"`}
-	}
-	var u UserInfo
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		admins, err := lockAdmins(ctx, tx)
-		if err != nil {
-			return err
-		}
-		err = tx.QueryRow(ctx, `SELECT username, role FROM users WHERE username = $1 AND deleted_at IS NULL FOR UPDATE`,
-			username).Scan(&u.Username, &u.Role)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if u.Role == RoleAdmin && role == RoleUser && admins == 1 {
-			return ErrLastAdmin
-		}
-		return tx.QueryRow(ctx, `UPDATE users SET role = $2 WHERE username = $1
-			RETURNING username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at`,
-			username, role).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
-	})
-	return u, err
-}
-
-// lockAdmins locks every Admin row until the transaction ends and returns
-// how many there are, so concurrent demotions cannot together remove the
-// last Admin. User Deletion calls it too before removing an Admin. A User
-// being deleted no longer counts.
-func lockAdmins(ctx context.Context, tx pgx.Tx) (int, error) {
-	rows, err := tx.Query(ctx, `SELECT id FROM users WHERE role = 'admin' AND deleted_at IS NULL FOR UPDATE`)
-	if err != nil {
-		return 0, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	return len(ids), err
-}
-
 // CreatePasswordReset makes a password reset link for a User who forgot
 // their password. Making a new one replaces any earlier link for them.
 func (s *Service) CreatePasswordReset(ctx context.Context, by User, username string) (Link, error) {
 	l := Link{Token: newToken()}
 	err := s.db.QueryRow(ctx, `INSERT INTO password_resets (user_id, token_hash, created_by, expires_at)
-		SELECT id, $2, $3, now() + make_interval(secs => $4) FROM users WHERE username = $1 AND deleted_at IS NULL
+		SELECT id, $2, $3, now() + make_interval(secs => $4) FROM users WHERE username = $1 AND role = 'user' AND deleted_at IS NULL
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash,
 			created_by = EXCLUDED.created_by, expires_at = EXCLUDED.expires_at
 		RETURNING expires_at`,
