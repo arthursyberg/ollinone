@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -94,7 +95,7 @@ func buildPackage(dir, out string, key minisign.PrivateKey) error {
 		return err
 	}
 	for _, name := range append([]string{apppackage.ManifestFile, m.Icon}, m.Screenshots...) {
-		data, err := root.ReadFile(name)
+		data, err := fs.ReadFile(root.FS(), name)
 		if err != nil {
 			return err
 		}

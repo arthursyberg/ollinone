@@ -112,11 +112,11 @@ func verify(dir, name string, key minisign.PublicKey) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	data, err := root.ReadFile(name)
+	data, err := fs.ReadFile(root.FS(), name)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := root.ReadFile(name + ".minisig")
+	sig, err := fs.ReadFile(root.FS(), name + ".minisig")
 	if err != nil {
 		return nil, err
 	}
