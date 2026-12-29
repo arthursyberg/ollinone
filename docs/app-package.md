@@ -156,7 +156,7 @@ Every browser reaches the Hub and every App through the Tunnel, at `https://hub.
 - Use the authorization code flow with PKCE (`S256`). Requests without PKCE, with the `plain` method, or for any other flow are refused. Only `response_mode=query` is offered.
 - Authenticate to the token endpoint with the client secret, by HTTP Basic or in the form body.
 - Scopes: `openid`; `profile` adds `preferred_username` (and `name`), the User's Hub username; `offline_access` adds a refresh token, which rotates at every use and lasts 30 days from the last use.
-- The subject (`sub`) is the User's stable id on this Hub. Keep the User's data under it, not under the username, which someone else may get once the User is deleted. The id and the username are all the Hub tells an App about a User: there is no email address, and nothing says whether they are an Admin.
+- The subject (`sub`) is the User's stable id on this Hub. Keep the User's data under it, not under the username, which someone else may get once the User is deleted. The profile also includes `role` (`user` or `admin`). An Admin may configure an App but may never use personal routes.
 - Access tokens are opaque and last 15 minutes; use them at the userinfo endpoint. ID tokens are signed RS256 and carry the profile claims.
 - Discover the issuer at the first sign-in, not at start, and keep the health check independent of it. The Hub may not be answering yet when the App's containers start, as after the machine restarts, and an App that exits because of that is restarted, only to exit again, until the Hub answers. During an install or update, a single exit is enough to [fail it](#limits).
 - Discover everything from `$OLLINONE_OIDC_DISCOVERY_URL` (with `zitadel/oidc`, `rp.WithCustomDiscoveryUrl`), keeping `$OLLINONE_OIDC_ISSUER` as the issuer: the document there names the issuer `https://hub.<the Admin's domain>/oidc`, and the authorization and end-session endpoints browsers open under it, but the endpoints the App's server calls (token, userinfo, introspection, revocation and keys) at the Hub's address inside the Core. The App's server so reaches the Hub over plain HTTP on Docker networks that never leave the machine, with no certificate to trust, and tokens it receives still name the one issuer.
@@ -178,6 +178,29 @@ Signing out of the Hub does not sign a User out of any App, and signing out of a
 - **To sign out every browser**, send this one to the end-session endpoint with `id_token_hint`, the User's last ID token (an expired one will do), and `post_logout_redirect_uri`, which must be exactly `$OLLINONE_APP_URL/`, with the slash. The Hub ends every token the App's server got by signing the User in, so their sessions in other browsers end at the next renewal.
 
 Either way, show the User a page that says they are signed out of the App and still signed in to the Hub, with a button to sign in again. Do not go straight to sign-in from there, or from `/`, where the end-session endpoint returns them: still signed in at the Hub, they would be back in the App at once.
+
+## Personal export
+
+Offer a download in the App to each signed-in User. Check current Hub userinfo on
+each request, including direct URLs. Require a matching OIDC subject and the
+`user` role. Deny access if the check fails or the User is restricted. Derive
+ownership from that subject alone. Reject owner selectors and ignore identity
+headers. App access and sharing never confer the right to export someone else's
+records.
+
+Return the caller's records as UTF-8 JSON or CSV with their original files.
+Include the original names and link each file to its record. Use unique safe
+archive paths independent of filenames and serve the download as a private,
+non-cacheable attachment. Never substitute thumbnails or converted media.
+
+The [Notes reference API](../test/fixtures/apps/notes/export.go) accepts
+`POST /personal/notes` with JSON fields `text` and optionally `filename` and
+`original` (base64 bytes). Open `/export` after signing in to download a ZIP.
+Its `records.json` array points to unchanged bytes at `originals/<id>` via
+each attachment's `original` field. The test-only storage probes are separate.
+For release review, repeat the [export test](../test/integration/export_test.go)
+with two Users and different files of the same name. Compare the downloaded
+bytes, check the Admin cannot export and recheck a saved URL after a Restriction.
 
 ## Notices and User Deletion
 
