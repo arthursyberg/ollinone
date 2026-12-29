@@ -59,6 +59,7 @@ settings:
 oidc:
   redirectPaths:
     - /auth/callback
+    - /admin/auth/callback
 
 notices:
   endpoint: /ollinone/notices

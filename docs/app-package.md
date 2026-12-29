@@ -8,7 +8,7 @@ The Hub does not guard an App's pages. Through the Tunnel every App is on the pu
 
 1. **Check sign-in itself, on every route** except the health check, the sign-in routes, the notice endpoint and anything you mean the whole internet to see. Anyone can read the health check's answer, so leave out versions, error details and anything about Users.
 2. **Verify the signature of every notice.** Anyone can send a request to the notice endpoint, through the Tunnel or from another App. The Hub's signature is the only thing that tells a real notice from a forged one that would erase a User's data; see [Notices](#notices-and-user-deletion).
-3. **End its own sessions when the Hub refuses the User.** The Hub cannot end a session the App keeps, such as a cookie, so a deleted or restricted User stays in the App until the App ends it; see [Sessions and signing out](#sessions-and-signing-out).
+3. **End its own sessions when the Hub refuses the User.** The Hub cannot end a session the App keeps, such as a cookie, so a deleted or restricted User stays in the App until the App ends it; see [Sessions and signing out](#personal-sessions-and-signing-out).
 
 ## Screens
 
@@ -168,7 +168,15 @@ Every browser reaches the Hub and every App through the Tunnel, at `https://hub.
 
 The fixture App's [`signin.go`](../test/fixtures/apps/notes/signin.go) shows signing in with the `zitadel/oidc` relying party. It is a test App, not a model for the rest: it never renews or ends a session, and most of its other routes check nobody's sign-in.
 
-### Sessions and signing out
+### App configuration
+
+For configuration under `/admin`, register a separate `/admin/auth/callback` in `oidc.redirectPaths` and request `openid profile ollinone:configure`. The Hub reserves this flow for the Admin. Configuration tokens cannot be renewed. Start a new configuration sign-in when they expire.
+
+Check the subject and role via userinfo before each protected request. Require `admin` for configuration and `user` for all personal pages, APIs, files and exports. Reject failed checks. Never include personal data in settings. The [configuration decision](adr/0017-app-configuration-sign-in.md) describes the checks for each Official release.
+
+Caddy supplies `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and a fresh `X-Request-Id`. Use them for request context only. Identity comes from OIDC.
+
+### Personal sessions and signing out
 
 The session an App keeps once a User has signed in, such as a cookie, is the App's own. When an Admin deletes the User or restricts them out of the App, the tokens the App holds for them stop working at once, but its session goes on until the App ends it. So tie each session to its tokens:
 
@@ -211,7 +219,7 @@ bytes, check the Admin cannot export and recheck a saved URL after a Restriction
 
 The Hub tells Apps about events in the Hub by notices, sent to the path the App declares as `notices.endpoint`. The only notice so far is User Deletion ([ADR 0007](adr/0007-user-deletion-is-broadcast-to-every-app.md)).
 
-When an Admin deletes a User, the User is signed out of the Hub at once, and every token Apps hold for them stops working. Sessions Apps keep themselves go on until each App [ends its own](#sessions-and-signing-out). An Admin may undo it for 24 hours. After that, the Hub sends every App a notice, and the App must erase everything of that User's, except items they shared with others, which stay, credited to "deleted user". Erase nothing before the notice arrives.
+When an Admin deletes a User, the User is signed out of the Hub at once, and every token Apps hold for them stops working. Sessions Apps keep themselves go on until each App [ends its own](#personal-sessions-and-signing-out). An Admin may undo it for 24 hours. After that, the Hub sends every App a notice, and the App must erase everything of that User's, except items they shared with others, which stay, credited to "deleted user". Erase nothing before the notice arrives.
 
 Every App must have a notice endpoint. One that stores nothing about Users still verifies each notice, and then simply answers `2xx`.
 

@@ -209,9 +209,9 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute) obj {
 		// share an @id.
 		id := "app-" + a.AppID
 		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
-			tunnelRoutes = append(tunnelRoutes, tunnelRoute("tunnel-"+id, a.TunnelHost, a.Upstream))
+			tunnelRoutes = append(tunnelRoutes, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))
 		}
-		routes = append(routes, proxyRoute(id, obj{"host": []string{a.Host}}, a.Upstream))
+		routes = append(routes, appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}"))
 	}
 	// Caddy ends HTTPS nowhere: Cloudflare's edge ends it for every
 	// browser, and inside the Core everything is plain HTTP.
@@ -257,16 +257,22 @@ func markTunnel() obj {
 	}
 }
 
-// tunnelRoute sends requests for host that came through the tunnel to
-// upstream, telling it the browser used HTTPS (Cloudflare's edge ended it),
-// so Apps build https addresses.
-func tunnelRoute(id, host, upstream string) obj {
-	return proxyRoute(id, obj{"host": []string{host}}, upstream, obj{"X-Forwarded-Proto": []string{"https"}})
+// appRoute supplies the matched App origin and a new request ID. Only the
+// Tunnel uses the address stamped by Cloudflare. Internal callers cannot
+// select an address by setting Cloudflare's header.
+func appRoute(id, host, upstream, scheme, address string) obj {
+	return proxyRoute(id, obj{"host": []string{host}}, upstream, obj{
+		"Host":              []string{host},
+		"X-Forwarded-Host":  []string{host},
+		"X-Forwarded-Proto": []string{scheme},
+		"X-Forwarded-For":   []string{address},
+		"X-Request-Id":      []string{"{http.request.uuid}"},
+	})
 }
 
 // hubRoute sends requests that match (all, if match is nil) to the Hub,
 // telling it the door they came in by. Through the Tunnel the browser used
-// HTTPS, as for tunnelRoute.
+// HTTPS, as for Apps.
 func hubRoute(id string, match obj, upstream, door string) obj {
 	set := obj{DoorHeader: []string{door}}
 	if door == DoorTunnel {
@@ -281,20 +287,25 @@ func notFound(server string) obj {
 	return obj{"@id": server + "-not-found", "handle": []obj{{"handler": "static_response", "status_code": http.StatusNotFound}}}
 }
 
-// proxyRoute sends requests that match to upstream, setting the request
-// headers in setHeaders, if given, on the way.
-func proxyRoute(id string, match obj, upstream string, setHeaders ...obj) obj {
+// proxyRoute sends requests that match to upstream, discarding client
+// forwarding metadata before Caddy constructs the outbound headers.
+func proxyRoute(id string, match obj, upstream string, setHeaders obj) obj {
 	proxy := obj{
 		"handler":   "reverse_proxy",
 		"upstreams": []obj{{"dial": upstream}},
 	}
-	if len(setHeaders) > 0 {
-		proxy["headers"] = obj{"request": obj{"set": setHeaders[0]}}
+	headers := obj{"set": setHeaders}
+	if _, hub := setHeaders[DoorHeader]; !hub {
+		headers["delete"] = []string{"Cf-Connecting-Ip"}
 	}
+	proxy["headers"] = obj{"request": headers}
+	scrub := obj{"handler": "headers", "request": obj{"delete": []string{
+		"Forwarded", "X-Forwarded-*", "X-Real-Ip", "X-Original-*", "X-Rewrite-Url", "X-Request-Id", "True-Client-Ip", DoorHeader,
+	}}}
 	route := obj{
 		"@id":      id,
 		"terminal": true,
-		"handle":   []obj{proxy},
+		"handle":   []obj{scrub, proxy},
 	}
 	if match != nil {
 		route["match"] = []obj{match}

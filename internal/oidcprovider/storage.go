@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -65,6 +67,8 @@ func (a *authRequest) GetSubject() string {
 	return subject(*a.userID)
 }
 
+const configurationScope = "ollinone:configure"
+
 // CreateAuthRequest stores a validated authorization request. It is where
 // PKCE becomes mandatory: the library itself requires it only of public
 // clients, and would accept the plain method.
@@ -80,13 +84,21 @@ func (s *storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ 
 	if r.ResponseMode != "" && r.ResponseMode != oidc.ResponseModeQuery {
 		return nil, oidc.ErrInvalidRequest().WithDescription("only response_mode=query is supported")
 	}
+	// A separate, registered callback prevents a configuration code from
+	// reaching an older App's personal sign-in handler.
+	u, err := url.Parse(r.RedirectURI)
+	config := slices.Contains(r.Scopes, configurationScope)
+	if err != nil || config != (u.EscapedPath() == "/admin/auth/callback") ||
+		config && (!slices.Contains(r.Scopes, oidc.ScopeProfile) || slices.Contains(r.Scopes, oidc.ScopeOfflineAccess)) {
+		return nil, oidc.ErrInvalidRequest().WithDescription("configuration requires the Admin callback and profile without offline access")
+	}
 	// Forget sign-ins that were never finished.
 	if _, err := s.db.Exec(ctx, `DELETE FROM oidc_auth_requests WHERE expires_at < now()`); err != nil {
 		return nil, err
 	}
 	a := &authRequest{id: newID(), appID: r.ClientID, redirectURI: r.RedirectURI, state: r.State,
 		nonce: r.Nonce, responseMode: string(r.ResponseMode), codeChallenge: r.CodeChallenge, scopes: r.Scopes}
-	_, err := s.db.Exec(ctx, `INSERT INTO oidc_auth_requests
+	_, err = s.db.Exec(ctx, `INSERT INTO oidc_auth_requests
 			(id, client_id, redirect_uri, scopes, state, nonce, response_mode, code_challenge, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9))`,
 		a.id, a.appID, a.redirectURI, a.scopes, a.state, a.nonce, a.responseMode, a.codeChallenge,
@@ -125,10 +137,10 @@ func (s *storage) findWaiting(ctx context.Context, id, binding string) (waitingR
 		return waitingRequest{}, ErrRequestInvalid
 	}
 	w := waitingRequest{authRequest: &authRequest{}}
-	err := s.db.QueryRow(ctx, `SELECT r.client_id, a.name
+	err := s.db.QueryRow(ctx, `SELECT r.client_id, a.name, r.scopes
 		FROM oidc_auth_requests r JOIN apps a ON a.id = r.client_id
 		WHERE r.id = $1 AND r.browser_hash = $2 AND r.expires_at > now() AND r.user_id IS NULL`, id, hash(binding)).
-		Scan(&w.appID, &w.appName)
+		Scan(&w.appID, &w.appName, &w.scopes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return waitingRequest{}, ErrRequestInvalid
 	}
@@ -187,7 +199,7 @@ type queryRower = interface {
 // with refresh token refreshID, if any.
 func (s *storage) insertAccessToken(ctx context.Context, db queryRower, appID string, userID int64,
 	refreshID *string, scopes, audience []string) (string, time.Time, error) {
-	if err := s.checkAllowed(ctx, db, appID, userID); err != nil {
+	if err := s.checkAllowed(ctx, db, appID, userID, scopes); err != nil {
 		if errors.Is(err, ErrNotAllowed) {
 			return "", time.Time{}, oidc.ErrInvalidGrant().WithDescription("%s", err.Error())
 		}
@@ -407,15 +419,21 @@ func (s *storage) accessToken(ctx context.Context, tokenID, sub string) (accessT
 	if err != nil {
 		return t, err
 	}
-	return t, s.checkAllowed(ctx, s.db, t.clientID, userID)
+	return t, s.checkAllowed(ctx, s.db, t.clientID, userID, t.scopes)
 }
 
 // checkAllowed returns ErrNotAllowed when the User userID is restricted
 // out of the App clientID. Every token the Provider issues or accepts passes
 // here, so restricting a User out takes effect at once. db is the
 // transaction the caller holds, if any.
-func (s *storage) checkAllowed(ctx context.Context, db queryRower, clientID string, userID int64) error {
-	ok, err := s.restrictions.Allowed(ctx, db, clientID, userID)
+func (s *storage) checkAllowed(ctx context.Context, db queryRower, clientID string, userID int64, scopes []string) error {
+	var ok bool
+	var err error
+	if slices.Contains(scopes, configurationScope) {
+		err = db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='admin' AND deleted_at IS NULL)`, userID).Scan(&ok)
+	} else {
+		ok, err = s.restrictions.Allowed(ctx, db, clientID, userID)
+	}
 	if err != nil {
 		return err
 	}
