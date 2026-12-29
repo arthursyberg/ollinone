@@ -8,6 +8,8 @@ into a Hub module or assert on how Docker or Caddy were called.
 
 ## Running
 
+For a reproducible pre-MVP household, use the [historical baseline](../baseline/README.md). Its old role expectations run only against the pinned revision.
+
 Needs Docker (with Compose v2), Go and Node.js on the host. Where the Docker
 socket the Hub mounts belongs to another group than on the host (Docker
 Desktop's is root's), set `OLLINONE_DOCKER_GID` (`0` there). Tests that
