@@ -1,6 +1,6 @@
 # App Package format
 
-An App Package is a folder holding `ollinone.yaml`, the manifest, plus the icon and screenshots it names. Its container images live in a registry and are named in the manifest by digest. [`pkg/apppackage/testdata/valid`](../pkg/apppackage/testdata/valid/ollinone.yaml) is a complete example, and [The manifest](#the-manifest) lists every field.
+An App Package is a folder holding `ollinone.yaml`, the manifest, plus the icon and screenshots it names. Published packages include a signed file inventory. Its container images live in a registry and are named in the manifest by digest. [`pkg/apppackage/testdata/valid`](../pkg/apppackage/testdata/valid/ollinone.yaml) is a complete example, and [The manifest](#the-manifest) lists every field.
 
 ## Security rules
 
@@ -90,7 +90,30 @@ apps/
     screenshots/list.png
 ```
 
-The Hub clones the default branch of each Source and lists every package whose manifest it can read. The checker runs again at install, so a package that is listed can still be refused.
+### Publishing a signed package
+
+Build the Dev CLI with `go build -o ollinone-dev ./cmd/ollinone-dev`. Use separate Minisign **Ed25519** keys for each App Author and Source. Keep secret keys outside all checkouts. For encrypted keys, supply `OLLINONE_SIGNING_PASSWORD` through your secret manager for that invocation.
+
+An App Author can build a new package directory from the sample App.
+
+```sh
+mkdir -p "$SOURCE/apps"
+./ollinone-dev package -key "$AUTHOR_KEY" -out "$SOURCE/apps/notes" pkg/apppackage/testdata/valid
+```
+
+This copies only the checked manifest and declared assets. The sample demonstrates verification and uses example image references. Publish real registry images pinned by digest before installing. The inventory `ollinone-package.json` records SHA-256 hashes of every package file except the inventory and its detached `.minisig` signature. The manifest binds all image digests. The Hub can check these references offline. The container engine checks image content when pulling by digest.
+
+For **migration**, each author runs `./ollinone-dev sign -key "$AUTHOR_KEY" "$SOURCE/apps/notes"` on their existing, reviewed package directory. Repeat for every folder, including Calendar, Spending and Trips in the Community Source. This preserves existing files and replaces the inventory and signature. Use a dedicated package folder without symlinks or unrelated files.
+
+The Source maintainer independently verifies each author's public key and stores its base64 line by folder in a trusted JSON file outside the submission checkout, for example `{"notes":"<author public key>"}`. Use `{}` for an empty Source. Review the App IDs and changes, then sign the catalog.
+
+```sh
+./ollinone-dev catalog -source community -authors "$AUTHORS_JSON" -key "$SOURCE_KEY" "$SOURCE"
+```
+
+Use `-source official` and the Official key for the Official Source. Commit `catalog.json`, `catalog.json.minisig` and the signed package folders together. Rebuild the catalog after each change. The catalog binds the Source name, each folder, author key and inventory digest. The Hub trusts only keys configured independently via [the deployment settings](../deploy/README.md). Set the Source public keys before rolling out the new Hub, including in any older Compose file.
+
+The Shop verifies the catalog and all listed packages during refresh. If a refresh fails, the running Hub keeps its last verified listings. Unsigned repositories cannot supply new listings. The Shop rechecks files and signatures against the authenticated entries before install or update. A signed package must also pass the manifest checker. Installed Apps and their data stay in place.
 
 ## What an installed App gets
 

@@ -20,3 +20,12 @@ func TestTheHubsUpstreamNamesThePlatformNetworkWhateverAnOlderComposeFileSays(t 
 		t.Fatalf("Caddy reaches the Hub at %q, want %q", c.HubUpstream, want)
 	}
 }
+
+func TestRejectInvalidSourceKey(t *testing.T) {
+	for _, name := range []string{"OLLINONE_OFFICIAL_SOURCE_KEY", "OLLINONE_COMMUNITY_SOURCE_KEY"} {
+		env := map[string]string{"OLLINONE_DATABASE_URL": "postgres://hub@/hub", name: "invalid"}
+		if _, err := loadConfig(func(k string) string { return env[k] }); err == nil {
+			t.Fatalf("accepted invalid %s", name)
+		}
+	}
+}
