@@ -46,7 +46,12 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `web.port` | Yes | The port the web image listens on, 1 to 65535 |
 | `web.healthCheck` | Yes | A path starting with `/` |
 | `needs.databases` | No | List of `name` and `engine`, which is `postgres` or `redis`; see [Databases](#databases) |
-| `needs.storage`, `needs.secrets` | No | Lists of `name` |
+| `needs.databases[].version` | No | Major version. Use `16` or `17` for PostgreSQL and `9` for Valkey (engine `redis`). Omit to use the Core default. |
+| `needs.databases[].isolated` | No | Set to `true` to request a separate PostgreSQL instance. |
+| `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names. Availability depends on the database image. |
+| `needs.storage`, `needs.secrets` | No | Lists of named areas and keys respectively |
+| `needs.storage[].class` | No | `data` (default), `configuration`, `database` (including SQLite files), `cache` or `media` |
+| `needs.storage[].retention` | No | `standard` (default), `critical` or `exclude`. Only cache and media may use `exclude`. |
 | `needs.databases[].name`, `needs.storage[].name`, `needs.secrets[].name` | Yes | Lower-case letters, digits and hyphens, starting with a letter; each name once in its list |
 | `settings` | No | What the Admin fills in at install; see [Settings](#settings) |
 | `settings[].key` | Yes | Upper-case letters, digits and underscores, starting with a letter; each key once. Not starting with `OLLINONE_`, which the Hub keeps for its own variables, and not `PATH`, `HOME`, `HOSTNAME`, `USER`, `PWD`, `SHELL`, `TERM` or `LANG`. |
@@ -65,7 +70,7 @@ A Core is an x86-64 machine, so build every image for `linux/amd64`. An image fo
 
 ## Checks
 
-One checker, `apppackage.Check`, decides whether a package is accepted. It is meant to be run by the Hub at install and by the Community Source on every submission; App Authors run it locally with `ollinone-package-check`. A package is refused when:
+One checker, `apppackage.Check`, decides whether a package is accepted. It is meant to be run by the Hub at install and by the Community Source on every submission; App Authors run it locally with `ollinone-dev validate` or `ollinone-package-check`. A package is refused when:
 
 - the manifest is not valid YAML, has a field the format does not know, or breaks a rule in [the table above](#the-manifest);
 - the icon or a screenshot it names is not in the package;
@@ -283,6 +288,17 @@ A Hub offers the new version to its Admins and updates only when one approves it
 The Admin can later roll the update back the same way, which also rolls App Data back to the moment before the update. So run schema migrations at start, as for a reinstall, and raise `dataVersion` when they change the data's shape.
 
 ## Running the checker
+
+Run the Dev CLI from the repository root. A valid package exits 0. An invalid package exits 1 and lists problems by manifest field. Usage errors and invalid previous packages exit 2.
+
+```sh
+go build -o ollinone-dev ./cmd/ollinone-dev
+./ollinone-dev validate pkg/apppackage/testdata/valid
+./ollinone-dev validate pkg/apppackage/testdata/incompatible
+./ollinone-dev validate -previous path/to/1.2.0 path/to/1.3.0
+```
+
+Existing scripts can continue using the standalone checker.
 
 ```sh
 go run ./cmd/ollinone-package-check path/to/package

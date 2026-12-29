@@ -76,6 +76,9 @@ func decode(raw []byte) (*Manifest, error) {
 		}
 		return nil, err
 	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("expected exactly one YAML document")
+	}
 	return &m, nil
 }
 
@@ -244,13 +247,16 @@ func (c *checker) needs(n Needs) map[string]bool {
 	for i, db := range n.Databases {
 		field := fmt.Sprintf("needs.databases[%d]", i)
 		c.name(field+".name", db.Name, seen)
+		c.database(field, db)
 		if !slices.Contains(engines, db.Engine) {
 			c.add(field+".engine", "%q is not supported; the Hub provides %s", db.Engine, strings.Join(engines, " and "))
 		}
 	}
 	storage := map[string]bool{}
-	for i, s := range n.Storage {
-		c.name(fmt.Sprintf("needs.storage[%d].name", i), s.Name, storage)
+	for i := range n.Storage {
+		field := fmt.Sprintf("needs.storage[%d]", i)
+		c.name(field+".name", n.Storage[i].Name, storage)
+		c.storage(field, &n.Storage[i])
 	}
 	secrets := map[string]bool{}
 	for i, s := range n.Secrets {

@@ -34,3 +34,18 @@ func expectProblem(t *testing.T, problems []apppackage.Problem, field, want stri
 	}
 	t.Fatalf("expected a problem on %q mentioning %q, got:\n%s", field, want, apppackage.FormatProblems(problems))
 }
+
+func TestStorageDefaultsProtectLegacyData(t *testing.T) {
+	m, problems := apppackage.Check(edited(t, "      class: media\n      retention: standard", ""))
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	if area := m.Needs.Storage[0]; area.Class != "data" || area.Retention != "standard" {
+		t.Fatalf("legacy area: %+v", area)
+	}
+}
+
+func TestNoSecondManifestCanOverrideValidatedDeclarations(t *testing.T) {
+	_, problems := apppackage.Check(edited(t, "endpoint: /ollinone/notices", "endpoint: /ollinone/notices\n---\nlicense: Proprietary"))
+	expectProblem(t, problems, "", "one YAML document")
+}
