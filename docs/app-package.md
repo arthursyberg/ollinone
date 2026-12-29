@@ -115,9 +115,26 @@ Use `-source official` and the Official key for the Official Source. Commit `cat
 
 The Shop verifies the catalog and all listed packages during refresh. If a refresh fails, the running Hub keeps its last verified listings. Unsigned repositories cannot supply new listings. The Shop rechecks files and signatures against the authenticated entries before install or update. A signed package must also pass the manifest checker. Installed Apps and their data stay in place.
 
+### Check the deployment offline
+
+Before deployment, use clean Source checkouts and independently trusted base64 public keys. Each command checks the catalog signature, package inventories, author signatures, manifest compatibility and coverage of the package folders. Copy the printed public key settings into the Hub environment only after both commands succeed.
+
+```sh
+./ollinone-dev verify-source -source community -public-key "$COMMUNITY_PUBLIC_KEY" "$COMMUNITY"
+./ollinone-dev verify-source -source official -public-key "$OFFICIAL_PUBLIC_KEY" "$OFFICIAL"
+```
+
+To rehearse migration without production credentials, run the following from OllinOne with both Source repositories checked out beside it. The test signs temporary copies with disposable keys and opens them through the Shop. It never changes the originals.
+
+```sh
+OLLINONE_SOURCE_PARENT="$(cd .. && pwd)" go test -count=1 ./internal/sources -run TestMigrateCurrentSources -v
+```
+
+The Shop labels Community releases **Unreviewed**. Automated checks cannot establish User isolation. Each Official release needs human review, including isolation checks. If both Sources list the same ID, the Shop shows Official for new installs. Installed Apps retain their recorded Source for updates, even after promotion. A missing entry or an unavailable Source leaves installed Apps and App Data intact. Roll back catalog changes by publishing the previous signed catalog and corresponding packages together.
+
 ## What an installed App gets
 
-At install the Hub runs the checker, asks the Admin for the App's settings, creates what the App needs, and starts its containers.
+At install the Hub runs the checker, uses the App’s default settings unless the Admin chooses to customize them or a required value is missing, creates what the App needs, and starts its containers.
 
 Every container receives these environment variables. In them, `<NAME>` is a name from the manifest in upper case, with `-` turned into `_`:
 

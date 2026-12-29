@@ -294,15 +294,15 @@ function OneShopApp({ id }: { id: string }) {
         <div role="note" className="rounded-2xl border-2 border-caution bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Not reviewed by OllinOne</p>
           <p className="text-muted-foreground">
-            This App comes from the Community Source. It passed OllinOne's automated checks, but nobody at OllinOne has
-            reviewed it. Install it only if you trust {app.author}.
+            This Community release passed automated checks only. Nobody at OllinOne checked data isolation.
+            Other Users or the Admin might see your private records. Install only if you trust {app.author}.
           </p>
         </div>
       ) : (
         <div role="note" className="rounded-2xl bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Reviewed by OllinOne</p>
           <p className="text-muted-foreground">
-            This App comes from the Official Source and is reviewed by OllinOne at every version.
+            Every Official release is reviewed by hand. OllinOne checks that each User’s private records stay private.
           </p>
         </div>
       )}
@@ -370,10 +370,12 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
  * App and sets up its App Data, so it says so while it works.
  */
 function InstallCard({ app, onInstalled }: { app: ShopApp; onInstalled: () => void }) {
+  const needsInput = app.settings.some((s) => s.required && (s.default === undefined || s.default === ""));
+  const [customize, setCustomize] = React.useState(needsInput);
   const [draft, setDraft] = React.useState<SettingDraft>(() => settingDraft(app.settings));
   const [installed, setInstalled] = React.useState<{ app: InstalledApp; keptData: boolean } | null>(null);
   const install = useAction(async () => {
-    const { app: done } = await api.install(app.id, settingValues(app.settings, draft));
+    const { app: done } = await api.install(app.id, app.release, customize ? settingValues(app.settings, draft) : {});
     setInstalled({ app: done, keptData: app.keptData });
     onInstalled();
   });
@@ -421,7 +423,18 @@ function InstallCard({ app, onInstalled }: { app: ShopApp; onInstalled: () => vo
         {app.keptData && (
           <Alert>{app.name} kept its App Data when it was Uninstalled: installing it again picks it back up.</Alert>
         )}
-        {app.settings.length > 0 && (
+        {app.settings.length > 0 && !needsInput && (
+          <Button
+            type="button"
+            variant="secondary"
+            aria-expanded={customize}
+            disabled={install.pending}
+            onClick={() => setCustomize(!customize)}
+          >
+            {customize ? "Use defaults" : "Customize settings"}
+          </Button>
+        )}
+        {customize && (
           <fieldset className="flex flex-col gap-4" disabled={install.pending}>
             <legend className="mb-1 font-display text-lg font-extrabold">Settings for {app.name}</legend>
             {app.settings.map((s) => {

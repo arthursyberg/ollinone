@@ -281,13 +281,7 @@ func run(log *slog.Logger) error {
 		_, err := users.EraseDue(ctx, notices.QueueDeletion)
 		return err
 	})
-	// Fetch the Sources now and every refresh interval, switching Apps
-	// the Official Source has promoted over to it.
-	go shop.Run(ctx, cfg.SourcesRefreshInterval, func(ctx context.Context) {
-		if _, err := apps.FollowPromotions(ctx); err != nil {
-			log.Warn("following promotions to the Official Source", "err", err)
-		}
-	})
+	go shop.Run(ctx, cfg.SourcesRefreshInterval, nil)
 
 	select {
 	case err := <-errc:
