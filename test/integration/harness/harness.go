@@ -551,6 +551,8 @@ func sourceOverride(t testing.TB, official, community string) string {
 		if src.dir == "" {
 			continue
 		}
+		pub := trustFixture(t, src.dir, src.name)
+		fmt.Fprintf(&env, "      %s_KEY: %q\n", src.variable, pub)
 		mounted := "/run/ollinone/test-sources/" + src.name
 		fmt.Fprintf(&env, "      %s: %s\n", src.variable, mounted)
 		fmt.Fprintf(&vols, "      - %q\n", src.dir+":"+mounted+":ro")

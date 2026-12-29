@@ -87,6 +87,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
 | `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; browsers reach Apps at `<app>.<the Tunnel's domain>`. |
+| `OLLINONE_OFFICIAL_SOURCE_KEY` / `OLLINONE_COMMUNITY_SOURCE_KEY` | unset | Trusted Minisign Ed25519 public key for each Source, base64 line only. Obtain independently from the maintainer. An unset key prevents that Source from listing Apps. [Sign and migrate packages](../docs/app-package.md#publishing-a-signed-package) before upgrading. |
 | `OLLINONE_OFFICIAL_SOURCE` / `OLLINONE_COMMUNITY_SOURCE` | OllinOne's fixed addresses (see `internal/sources`) | Git URLs of the Sources the Shop lists; `off` leaves one out. A path on the Hub's disk must be a bare repository. |
 | `OLLINONE_SOURCES_REFRESH_INTERVAL` | `1h` | How often the Hub fetches both Sources again, so new Apps and versions appear on their own. An App installed from the Community Source switches to the Official Source once promoted there, keeping its App Data. |
 | `OLLINONE_APP_START_TIMEOUT` | `3m` | How long a new App may take to pass its health check before its install is rolled back. |

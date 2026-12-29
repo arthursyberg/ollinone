@@ -3,8 +3,8 @@
 //
 //	apps/<any folder name>/ollinone.yaml (plus the icon and screenshots it names)
 //
-// The Hub clones each Source into a local cache and lists every App Package
-// it finds. Packages are listed as they are; the checker runs at install.
+// The Hub clones each Source into a local cache and verifies its signed catalog
+// and packages. The checker runs again at install and update.
 package sources
 
 import (
@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"aead.dev/minisign"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -31,6 +31,7 @@ import (
 	"github.com/go-git/go-git/v5/storage/memory"
 
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
+	"github.com/arthursyberg/OllinOne/pkg/apppackage/signing"
 )
 
 // Sources on the Core's own disk are read in process: the Hub image has
@@ -62,6 +63,7 @@ type Source struct {
 	// URL is the Git repository's address: an https:// URL, or a path or
 	// file:// URL to a repository on the Core.
 	URL string
+	Key minisign.PublicKey
 }
 
 // Listing is one App Package as the Shop shows it.
@@ -70,8 +72,9 @@ type Listing struct {
 	Manifest *apppackage.Manifest
 	// pkg is the App Package's files, for the checker; dir is the folder
 	// they are in.
-	pkg apppackage.Package
-	dir string
+	entry signing.Entry
+	pkg   apppackage.Package
+	dir   string
 }
 
 // Unreviewed says the OllinOne team has not reviewed the App by hand: it
@@ -131,6 +134,10 @@ func (c *Shop) refreshLocked(ctx context.Context) error {
 		if err == nil {
 			err = clone(ctx, src.URL, dir)
 		}
+		var listings []Listing
+		if err == nil {
+			listings, err = read(src, dir, c.log)
+		}
 		if err != nil {
 			os.RemoveAll(dir)
 			errs = append(errs, fmt.Errorf("sources: fetching the %s Source: %w", src.Name, err))
@@ -145,7 +152,7 @@ func (c *Shop) refreshLocked(ctx context.Context) error {
 			os.RemoveAll(old)
 		}
 		c.dirs[src.Name] = dir
-		entries = append(entries, read(src.Name, dir, c.log)...)
+		entries = append(entries, listings...)
 	}
 	c.all = entries
 	c.entries = dedupe(entries)
@@ -192,6 +199,9 @@ func (c *Shop) File(ctx context.Context, appID, name string) ([]byte, error) {
 			continue
 		}
 		if name == "" || (name != l.Manifest.Icon && !slices.Contains(l.Manifest.Screenshots, name)) {
+			return nil, ErrNoSuchFile
+		}
+		if err := l.entry.Verify(l.dir); err != nil {
 			return nil, ErrNoSuchFile
 		}
 		root, err := os.OpenRoot(l.dir)
@@ -310,6 +320,9 @@ func (c *Shop) check(ctx context.Context, appID string, source Name) (Listing, [
 	}
 	for _, l := range entries {
 		if l.Manifest.ID == appID && (source == "" || l.Source == source) {
+			if err := l.entry.Verify(l.dir); err != nil {
+				return Listing{}, nil, err
+			}
 			m, problems := apppackage.Check(l.pkg)
 			if m != nil {
 				l.Manifest = m
@@ -370,33 +383,38 @@ func defaultBranch(ctx context.Context, url string) (plumbing.ReferenceName, err
 // read lists the App Packages in a cloned Source. A package whose manifest
 // cannot be read at all is skipped and logged; one that reads but fails
 // other checks is still listed, and refused at install.
-func read(name Name, repo string, log *slog.Logger) []Listing {
-	appsDir := filepath.Join(repo, "apps")
-	ents, err := os.ReadDir(appsDir)
+func read(src Source, repo string, log *slog.Logger) ([]Listing, error) {
+	name := src.Name
+	catalog, err := signing.VerifyCatalog(repo, string(name), src.Key)
 	if err != nil {
-		if log != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Warn("reading Source", "source", name, "err", err)
-		}
-		return nil
+		return nil, err
 	}
 	var out []Listing
-	for _, e := range ents {
-		if !e.IsDir() {
-			continue
+	for folder, entry := range catalog {
+		if !filepath.IsLocal(folder) || folder == "." || filepath.Base(folder) != folder {
+			return nil, fmt.Errorf("invalid catalog folder %q", folder)
 		}
-		dir := filepath.Join(appsDir, e.Name())
+		dir := filepath.Join(repo, "apps", folder)
+		for _, path := range []string{filepath.Dir(dir), dir} {
+			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+				return nil, fmt.Errorf("expected package directory %s", path)
+			}
+		}
+		if err := entry.Verify(dir); err != nil {
+			return nil, fmt.Errorf("%s: %w", folder, err)
+		}
 		pkg := os.DirFS(dir)
 		m, problems := apppackage.Check(pkg)
 		if m == nil || m.ID == "" {
 			if log != nil {
-				log.Warn("skipping unreadable App Package", "source", name, "folder", e.Name(), "problems", apppackage.FormatProblems(problems))
+				log.Warn("skipping unreadable App Package", "source", name, "folder", folder, "problems", apppackage.FormatProblems(problems))
 			}
 			continue
 		}
-		out = append(out, Listing{Source: name, Manifest: m, pkg: pkg, dir: dir})
+		out = append(out, Listing{Source: name, Manifest: m, pkg: pkg, dir: dir, entry: entry})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Manifest.Name < out[j].Manifest.Name })
-	return out
+	return out, nil
 }
 
 // dedupe keeps the first listing of each App id: Official Sources come

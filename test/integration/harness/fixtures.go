@@ -232,6 +232,14 @@ func PublishToSource(t testing.TB, source string, apps ...FixtureApp) {
 			t.Fatal(err)
 		}
 	}
+	publishFixture(t, source)
+}
+
+func publishFixture(t testing.TB, source string) {
+	dir := filepath.Dir(source)
+	if entry, ok := fixtures.Load(source); ok {
+		entry.(fixtureSigner).sign(t, dir)
+	}
 	if err := commitAll(dir); err != nil {
 		t.Fatalf("committing fixture Source: %v", err)
 	}

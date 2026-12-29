@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"aead.dev/minisign"
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
@@ -41,8 +42,9 @@ type config struct {
 	// OLLINONE_OFFICIAL_SOURCE and OLLINONE_COMMUNITY_SOURCE: Git URLs of
 	// the Sources. They default to the fixed addresses OllinOne publishes
 	// them at; "off" leaves a Source out (empty here).
-	OfficialSource  string
-	CommunitySource string
+	OfficialSource            string
+	CommunitySource           string
+	OfficialKey, CommunityKey minisign.PublicKey
 	// OLLINONE_SOURCES_REFRESH_INTERVAL: how often the Hub fetches the
 	// Sources again (a Go duration such as 1h).
 	SourcesRefreshInterval time.Duration
@@ -183,6 +185,16 @@ func loadConfig(getenv func(string) string) (config, error) {
 		BackupKeyFile:       get("OLLINONE_BACKUP_KEY_FILE", "/var/lib/ollinone/hub/backup.key"),
 		BackupStagingDir:    get("OLLINONE_BACKUP_STAGING_DIR", "/var/lib/ollinone/backup"),
 		BackupAt:            get("OLLINONE_BACKUP_AT", "02:30"),
+	}
+	for name, key := range map[string]*minisign.PublicKey{
+		"OLLINONE_OFFICIAL_SOURCE_KEY":  &c.OfficialKey,
+		"OLLINONE_COMMUNITY_SOURCE_KEY": &c.CommunityKey,
+	} {
+		if value := get(name, ""); value != "" {
+			if err := key.UnmarshalText([]byte(value)); err != nil || key.Algorithm() != minisign.EdDSA {
+				return c, fmt.Errorf("%s must be a Minisign Ed25519 public key", name)
+			}
+		}
 	}
 	if c.PlatformNetwork == "" {
 		c.PlatformNetwork = c.Instance + "_hub"

@@ -33,7 +33,7 @@ func TestShopAndDevCLIAgree(t *testing.T) {
 				}
 				pkg[name] = string(raw)
 			}
-			shop := New([]Source{{Official, source(t, pkg)}}, t.TempDir(), nil)
+			shop := New([]Source{source(t, Official, pkg)}, t.TempDir(), nil)
 			_, problems, err := shop.Check(t.Context(), "org.example.notes")
 			if err != nil || len(problems) != tc.count {
 				t.Fatalf("Shop returned %v: %v", err, problems)
