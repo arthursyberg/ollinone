@@ -30,10 +30,15 @@ needs:
   databases:
     - name: main
       engine: postgres
+      version: 17
+      extensions: [pg_trgm]
+      isolated: true
     - name: cache
       engine: redis
   storage:
     - name: uploads
+      class: media
+      retention: standard
   secrets:
     - name: cookie-key
 
