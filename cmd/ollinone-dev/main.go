@@ -18,10 +18,15 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "package", "sign", "catalog":
+			return packageCommand(args, stdout, stderr)
 		case "validate":
 			return packagecheck.Run("ollinone-dev validate", args[1:], stdout, stderr)
 		}
 	}
-	fmt.Fprintln(stderr, "usage: ollinone-dev validate [-previous DIR] DIR")
+	fmt.Fprintln(stderr, `usage: ollinone-dev validate [-previous DIR] DIR
+       ollinone-dev package -key KEY -out NEW_DIR DIR
+       ollinone-dev sign -key KEY DIR
+       ollinone-dev catalog -key KEY -source official|community -authors JSON REPO`)
 	return 2
 }

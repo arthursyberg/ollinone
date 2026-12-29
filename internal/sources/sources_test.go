@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"aead.dev/minisign"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -47,14 +48,22 @@ func app(id, name, category string) pkgFiles {
 
 // source makes a Git repository holding the packages, one folder each,
 // and returns the path the Hub reads it at.
-func source(t *testing.T, pkgs ...pkgFiles) string {
+func source(t *testing.T, name Name, pkgs ...pkgFiles) Source {
 	t.Helper()
 	dir := t.TempDir()
 	if _, err := git.PlainInit(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	publish(t, dir, pkgs...)
-	return filepath.Join(dir, ".git")
+	return trustedSource(t, dir, name)
+}
+
+var pub, key, _ = minisign.GenerateEdDSAKey(nil)
+
+func trustedSource(t *testing.T, dir string, name Name) Source {
+	signSource(t, dir, name, key)
+	commitSource(t, dir)
+	return Source{name, filepath.Join(dir, ".git"), pub}
 }
 
 func publish(t *testing.T, dir string, pkgs ...pkgFiles) {
@@ -75,6 +84,14 @@ func publish(t *testing.T, dir string, pkgs ...pkgFiles) {
 			if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	commitSource(t, dir)
+}
+func commitSource(t *testing.T, dir string) {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
+		if _, err := git.PlainInit(dir, false); err != nil {
+			t.Fatal(err)
 		}
 	}
 	r, err := git.PlainOpen(dir)
@@ -102,12 +119,12 @@ func ids(ls []Listing) []string {
 }
 
 func TestAnAppInBothSourcesIsListedOnceAsOfficial(t *testing.T) {
-	official := source(t, app("org.example.notes", "Notes", "productivity"))
-	community := source(t,
+	official := source(t, Official, app("org.example.notes", "Notes", "productivity"))
+	community := source(t, Community,
 		app("org.example.notes", "Notes", "productivity"),
 		app("org.example.photos", "Photos", "media"),
 	)
-	shop := New([]Source{{Official, official}, {Community, community}}, t.TempDir(), nil)
+	shop := New([]Source{official, community}, t.TempDir(), nil)
 	got, err := shop.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -121,12 +138,12 @@ func TestAnAppInBothSourcesIsListedOnceAsOfficial(t *testing.T) {
 }
 
 func TestFilterBySearchCategoryAndSource(t *testing.T) {
-	official := source(t, app("org.example.notes", "Notes", "productivity"))
-	community := source(t,
+	official := source(t, Official, app("org.example.notes", "Notes", "productivity"))
+	community := source(t, Community,
 		app("org.example.photos", "Photos", "media"),
 		app("org.example.notebook", "Notebook", "Productivity"),
 	)
-	shop := New([]Source{{Official, official}, {Community, community}}, t.TempDir(), nil)
+	shop := New([]Source{official, community}, t.TempDir(), nil)
 	all, err := shop.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -157,9 +174,8 @@ func TestFilterBySearchCategoryAndSource(t *testing.T) {
 func TestFileServesOnlyTheIconAndScreenshots(t *testing.T) {
 	secret := filepath.Join(t.TempDir(), "secret.png")
 	os.WriteFile(secret, []byte("a secret"), 0o644)
-	evil := app("org.example.evil", "Evil", "media")
-	evil["icon.png"] = "symlink:" + secret
-	shop := New([]Source{{Community, source(t, app("org.example.notes", "Notes", "productivity"), evil)}}, t.TempDir(), nil)
+	cache := t.TempDir()
+	shop := New([]Source{source(t, Community, app("org.example.notes", "Notes", "productivity"), app("org.example.evil", "Evil", "media"))}, cache, nil)
 	ctx := context.Background()
 	if _, err := shop.List(ctx); err != nil {
 		t.Fatal(err)
@@ -176,6 +192,16 @@ func TestFileServesOnlyTheIconAndScreenshots(t *testing.T) {
 			t.Errorf("File(%q) err = %v, want ErrNoSuchFile", name, err)
 		}
 	}
+	icons, err := filepath.Glob(filepath.Join(cache, "*", "apps/b/icon.png"))
+	if err != nil || len(icons) != 1 {
+		t.Fatal(err, icons)
+	}
+	if err = os.Remove(icons[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(secret, icons[0]); err != nil {
+		t.Fatal(err)
+	}
 	if b, err := shop.File(ctx, "org.example.evil", "icon.png"); !errors.Is(err, ErrNoSuchFile) {
 		t.Errorf("an icon linking out of its package = %q, %v; want ErrNoSuchFile", b, err)
 	}
@@ -190,7 +216,7 @@ func TestRunRefreshesTheSourcesOnItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	publish(t, work, app("org.example.notes", "Notes", "productivity"))
-	shop := New([]Source{{Community, filepath.Join(work, ".git")}}, t.TempDir(), nil)
+	shop := New([]Source{trustedSource(t, work, Community)}, t.TempDir(), nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -199,6 +225,7 @@ func TestRunRefreshesTheSourcesOnItsOwn(t *testing.T) {
 	<-refreshed
 
 	publish(t, work, app("org.example.notes", "Notes", "productivity"), app("org.example.photos", "Photos", "media"))
+	trustedSource(t, work, Community)
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
@@ -215,9 +242,9 @@ func TestRunRefreshesTheSourcesOnItsOwn(t *testing.T) {
 func TestCheckInReadsOnlyThatSourcesVersion(t *testing.T) {
 	newer := app("org.example.notes", "Notes", "productivity")
 	newer["ollinone.yaml"] = strings.Replace(newer["ollinone.yaml"], "version: 1.0.0", "version: 1.1.0", 1)
-	official := source(t, app("org.example.notes", "Notes", "productivity"))
-	community := source(t, newer, app("org.example.photos", "Photos", "media"))
-	shop := New([]Source{{Official, official}, {Community, community}}, t.TempDir(), nil)
+	official := source(t, Official, app("org.example.notes", "Notes", "productivity"))
+	community := source(t, Community, newer, app("org.example.photos", "Photos", "media"))
+	shop := New([]Source{official, community}, t.TempDir(), nil)
 	ctx := context.Background()
 
 	for _, tc := range []struct {

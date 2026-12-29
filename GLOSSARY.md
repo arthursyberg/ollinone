@@ -77,7 +77,7 @@ The **First-party App** that serves OllinOne's own help inside every **Hub**, wr
 _Avoid_: Docs app, manual, example app
 
 **App Package**:
-What an **App Author** publishes so a **Hub** can install an **App**: a manifest declaring what the **App** needs from the **Core**, plus its container images.
+What an **App Author** publishes so a **Hub** can install an **App**: a manifest declaring what the **App** needs from the **Core**, its container image digests and assets, and a signed inventory of those files.
 _Avoid_: Bundle, manifest, recipe
 
 **Shop**:
@@ -85,7 +85,7 @@ The **Hub** screen where an **Admin** browses and installs **Apps** from the **O
 _Avoid_: Store, marketplace, catalog
 
 **Source**:
-A list of **App Packages** the **Shop** draws from. There are exactly two: the **Official Source** and the **Community Source**.
+A signed catalog of **App Packages** the **Shop** draws from. There are exactly two: the **Official Source** and the **Community Source**.
 _Avoid_: Repo, registry, store
 
 **Official Source**:

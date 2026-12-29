@@ -96,10 +96,10 @@ func run(log *slog.Logger) error {
 	})
 	var srcs []sources.Source
 	if cfg.OfficialSource != "" {
-		srcs = append(srcs, sources.Source{Name: sources.Official, URL: cfg.OfficialSource})
+		srcs = append(srcs, sources.Source{Name: sources.Official, URL: cfg.OfficialSource, Key: cfg.OfficialKey})
 	}
 	if cfg.CommunitySource != "" {
-		srcs = append(srcs, sources.Source{Name: sources.Community, URL: cfg.CommunitySource})
+		srcs = append(srcs, sources.Source{Name: sources.Community, URL: cfg.CommunitySource, Key: cfg.CommunityKey})
 	}
 	shop := sources.New(srcs, cfg.SourcesCache, log)
 
