@@ -155,7 +155,11 @@ type credentials struct {
 }
 
 func (s *server) startSetup(w http.ResponseWriter, r *http.Request) {
-	var in credentials
+	var in struct {
+		credentials
+		PersonalUsername string `json:"personalUsername"`
+		PersonalPassword string `json:"personalPassword"`
+	}
 	if !readJSON(w, r, &in) {
 		return
 	}
@@ -163,7 +167,7 @@ func (s *server) startSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "restoring", "the Hub is being restored from a backup")
 		return
 	}
-	p, err := s.Identity.StartSetup(r.Context(), in.Username, in.Password)
+	p, err := s.Identity.StartSetup(r.Context(), in.Username, in.Password, in.PersonalUsername, in.PersonalPassword)
 	if err != nil {
 		s.identityError(w, r, err)
 		return

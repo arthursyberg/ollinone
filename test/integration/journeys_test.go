@@ -425,9 +425,12 @@ func TestMainTasksTouch320(t *testing.T) {
 		hubTab.Resize(320, 568)
 
 		// Step 4: Create the first Admin
-		tapAndTypeRole(t, hubTab, "textbox", "Username", "ana")
-		tapAndTypeRole(t, hubTab, "textbox", "Password", "correct-horse-battery-staple")
-		tapAndTypeRole(t, hubTab, "textbox", "Password again", "correct-horse-battery-staple")
+		tapAndTypeRole(t, hubTab, "textbox", "Admin username", "ana")
+		tapAndTypeRole(t, hubTab, "textbox", "Admin password", "correct-horse-battery-staple")
+		tapAndTypeRole(t, hubTab, "textbox", "Admin password again", "correct-horse-battery-staple")
+		tapAndTypeRole(t, hubTab, "textbox", "Personal username", "personal")
+		tapAndTypeRole(t, hubTab, "textbox", "Personal password", personalPassword)
+		tapAndTypeRole(t, hubTab, "textbox", "Personal password again", personalPassword)
 		tapRole(t, hubTab, "button", "Continue")
 
 		// Step 5: Recovery Kit — read the recovery code shown on screen and type it back
@@ -551,7 +554,9 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapRole(t, b, "link", "Fixture Notes")
 		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
 		tapRole(t, b, "button", "Install Fixture Notes")
-		waitForRole(t, b, "link", "Open Fixture Notes")
+		waitForRole(t, b, "link", "Manage it")
+		b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
+		b.Navigate("/")
 
 		// Go Home, open Fixture Notes from the Launcher, and land in it signed in.
 		tapRole(t, b, "link", "Home")
@@ -562,8 +567,8 @@ func TestMainTasksTouch320(t *testing.T) {
 		waitForURLPrefix(t, b, waitAppURL+"/me")
 		var body string
 		b.Eval(`document.body.innerText`, &body)
-		if !strings.Contains(body, "ana") {
-			t.Fatalf("expected Notes /me to show signed-in user ana, got %q", body)
+		if !strings.Contains(body, "personal") {
+			t.Fatalf("expected Notes /me to show signed-in user personal, got %q", body)
 		}
 	})
 }
@@ -661,7 +666,9 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
 		keyTabToRole(t, b, "button", "Install Fixture Notes")
 		keyEnter(t, b)
-		waitForRole(t, b, "link", "Open Fixture Notes")
+		waitForRole(t, b, "link", "Manage it")
+		b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
+		b.Navigate("/")
 
 		// Go Home, open Fixture Notes from the Launcher, and land in it signed in.
 		keyTabToRole(t, b, "link", "Home")
@@ -674,8 +681,8 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		waitForURLPrefix(t, b, waitAppURL+"/me")
 		var body string
 		b.Eval(`document.body.innerText`, &body)
-		if !strings.Contains(body, "ana") {
-			t.Fatalf("expected Notes /me to show signed-in user ana, got %q", body)
+		if !strings.Contains(body, "personal") {
+			t.Fatalf("expected Notes /me to show signed-in user personal, got %q", body)
 		}
 	})
 }

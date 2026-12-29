@@ -36,7 +36,7 @@ type setupSSHStep struct {
 func finishSetup(t *testing.T, hub *harness.Hub, username string) *harness.Client {
 	t.Helper()
 	c := hub.SetupClient(t)
-	r := c.Post("/api/v1/setup", map[string]string{"username": username, "password": "a long admin password"})
+	r := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": username, "password": "a long admin password"})
 	wantStatus(t, "start setup", r, http.StatusCreated)
 	var started setupStarted
 	r.JSON(t, &started)

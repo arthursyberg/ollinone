@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, PackageOpen, RotateCw } from "lucide-react";
+import { CheckCircle2, PackageOpen, RotateCw } from "lucide-react";
 import * as React from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 
@@ -386,15 +386,9 @@ function InstallCard({ app, onInstalled }: { app: ShopApp; onInstalled: () => vo
           {installed.app.name} is installed
         </p>
         <p className="text-muted-foreground">
-          {installed.keptData ? "It picked up the App Data it kept. " : ""}Every User it is open to finds it on their home screen.
+          {installed.keptData ? "It picked up the App Data it kept. " : ""}Sign in with a permitted personal login to open this App.
         </p>
         <div className="flex flex-wrap gap-2">
-          <Button asChild>
-            <a href={installed.app.url}>
-              Open {installed.app.name}
-              <ExternalLink aria-hidden="true" />
-            </a>
-          </Button>
           <Button asChild variant="secondary">
             <Link to={`/settings/apps/${encodeURIComponent(installed.app.id)}`}>Manage it</Link>
           </Button>
