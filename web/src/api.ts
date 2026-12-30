@@ -415,6 +415,18 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+// A brief connection reset while returning from an App can interrupt either
+// sign-in read. Retry once, without replaying approval or any HTTP refusal.
+async function signInRead<T>(path: string): Promise<T> {
+  try {
+    return await call<T>("GET", path);
+  } catch (err) {
+    if (!(err instanceof TypeError)) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return call<T>("GET", path);
+  }
+}
+
 export const api = {
   setupStatus: () => call<SetupStatus>("GET", "/setup"),
   startSetup: (username: string, password: string, personalUsername: string, personalPassword: string) =>
@@ -428,7 +440,7 @@ export const api = {
   setupRepairKey: (key: string) => call<{ key: RepairKey }>("POST", "/setup/ssh-key", { key }),
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
   restoreHub: (body: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", body),
-  session: () => call<{ user: User }>("GET", "/session"),
+  session: () => signInRead<{ user: User }>("/session"),
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
   signIn: (req: SignInRequest) => call<SignedIn>("POST", "/session", req),
@@ -491,7 +503,7 @@ export const api = {
   appRestriction: (id: string) => call<AppRestriction>("GET", `/apps/${encodeURIComponent(id)}/restriction`),
   setAppRestriction: (id: string, r: AppRestriction) =>
     call<AppRestriction>("PUT", `/apps/${encodeURIComponent(id)}/restriction`, r),
-  appSignInQuestion: (request: string) => call<AppSignInQuestion>("GET", `/app-sign-in/${encodeURIComponent(request)}`),
+  appSignInQuestion: (request: string) => signInRead<AppSignInQuestion>(`/app-sign-in/${encodeURIComponent(request)}`),
   approveAppSignIn: (request: string) => call<{ redirect: string }>("POST", "/app-sign-in", { request }),
   install: (appId: string, release: string, settings: SettingValues = {}) =>
     call<{ app: InstalledApp }>("POST", "/apps", { appId, release, settings }),
