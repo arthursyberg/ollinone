@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/appupdates"
@@ -48,9 +47,6 @@ type Deps struct {
 	// Notices delivers User Deletion notices to Apps; Admins see which
 	// Apps have confirmed each. Nil shows none.
 	Notices *notices.Notices
-	// UserDeletionGrace is how long an Admin may undo a User Deletion;
-	// zero means identity.UserDeletionGrace.
-	UserDeletionGrace time.Duration
 	// Alerts is the list of Hub problems Admins see.
 	Alerts *alerts.Alerts
 	// Backup takes and restores backups and holds the backup key for the

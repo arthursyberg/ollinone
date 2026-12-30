@@ -32,7 +32,7 @@ const DeletedUser = "deleted user"
 // against OLLINONE_NOTICE_KEY and it names this App; acting on one twice
 // does no harm, as the Hub may send it again.
 func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
-	var refusing atomic.Bool
+	var refusing, loseAck atomic.Bool
 	mux.HandleFunc("POST /ollinone/notices", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 		if err != nil {
@@ -85,6 +85,10 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			return
 		}
 		log.Printf("erased deleted User %s", n.Subject)
+		if loseAck.Swap(false) {
+			http.Error(w, "lost acknowledgement after commit", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /ollinone/notices", func(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +116,8 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 		refusing.Store(true)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /notices/accept", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /notices/accept", func(w http.ResponseWriter, r *http.Request) {
+		loseAck.Store(r.URL.Query().Get("loseAck") == "1")
 		refusing.Store(false)
 		w.WriteHeader(http.StatusNoContent)
 	})

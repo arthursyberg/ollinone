@@ -282,7 +282,7 @@ func TestARestrictedOrDeletedUserGetsNoTokens(t *testing.T) {
 			return err
 		},
 		"deleted": func(h *hub) error {
-			_, err := h.users.DeleteUser(context.Background(), h.ana, "bo", time.Hour)
+			_, err := h.users.DeleteUser(context.Background(), h.ana, "bo")
 			return err
 		},
 	} {

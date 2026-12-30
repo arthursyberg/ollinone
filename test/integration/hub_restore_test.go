@@ -66,7 +66,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
 	opts := []harness.Option{harness.WithOfficialSource(source),
 		harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders),
-		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "2s"),
+		harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),
 		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s")}
 

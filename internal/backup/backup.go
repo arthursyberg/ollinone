@@ -346,7 +346,7 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string,
 		tag = tagPreUpdate
 	}
 	args := []string{"backup", root, "--host", "ollinone", "--tag", tag, "--tag", kind,
-		"--exclude", root + "/hub/keys/" + filepath.Base(b.cfg.KeyFile), "--json"}
+		"--exclude", root + "/hub/keys/" + filepath.Base(b.cfg.KeyFile), "--exclude", root + "/hub/keys/" + DeletionLogFile + "*", "--json"}
 	for _, a := range what.Apps {
 		args = append(args, "--tag", "app="+a.ID)
 	}

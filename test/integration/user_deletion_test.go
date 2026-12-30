@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
 )
 
@@ -18,6 +19,7 @@ type userDeletion struct {
 	ID        string
 	Username  *string
 	DeletedBy string
+	DeletedAt time.Time
 	EraseAt   time.Time
 	ErasedAt  *time.Time
 	CanUndo   bool
@@ -107,7 +109,7 @@ func otherNotes(m string) string {
 
 func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 	t.Parallel()
-	hub := harness.Start(t, harness.WithOfficialSource(harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})))
+	hub := harness.Start(t, harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "1s"), harness.WithOfficialSource(harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})))
 	admin := signedInAdmin(t, hub)
 	installNotes(t, admin, notesID)
 	bo := invite(t, hub, admin, "bo", "bo's long password")
@@ -128,7 +130,7 @@ func TestDeletingAUserSignsThemOutEverywhereUntilUndone(t *testing.T) {
 	if d.ID != who.Subject || d.Username == nil || *d.Username != "bo" || !d.CanUndo || d.DeletedBy != "ana" {
 		t.Fatalf("the deletion is %+v, want bo's (%s), undoable, by ana", d, who.Subject)
 	}
-	if left := time.Until(d.EraseAt); left < 23*time.Hour || left > 25*time.Hour {
+	if d.EraseAt.Sub(d.DeletedAt) != 24*time.Hour {
 		t.Fatalf("bo is to be erased at %s, want in 24 hours", d.EraseAt)
 	}
 
@@ -171,7 +173,7 @@ func TestAfterTheUndoWindowEveryAppErasesTheDeletedUser(t *testing.T) {
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
 	hub := harness.Start(t, harness.WithOfficialSource(source),
-		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "5s"),
+		harness.WithEnv("HUBTEST_DELETION_WINDOW", "5s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),
 		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s"))
 	admin := signedInAdmin(t, hub)
@@ -219,8 +221,8 @@ func TestAfterTheUndoWindowEveryAppErasesTheDeletedUser(t *testing.T) {
 		map[string]any{"id": "user.deleted/" + cyID, "type": "user.deleted", "app": notesID, "subject": cyID})
 	wantStatus(t, "an unsigned notice", r, http.StatusUnauthorized)
 
-	// Once the App takes notices again, the retry gets through.
-	wantStatus(t, "the App accepting notices", admin.DoURL(http.MethodPost, notesURL+"/notices/accept", nil), http.StatusNoContent)
+	// Lose one acknowledgement after the App commits. It must apply the same signed Notice twice.
+	wantStatus(t, "the App accepting notices", admin.DoURL(http.MethodPost, notesURL+"/notices/accept?loseAck=1", nil), http.StatusNoContent)
 	eventually(t, time.Minute, "the App confirming", func() string {
 		for _, a := range deletionOf(t, admin, boID).Apps {
 			if a.ID == notesID && a.ConfirmedAt != nil {
@@ -229,8 +231,11 @@ func TestAfterTheUndoWindowEveryAppErasesTheDeletedUser(t *testing.T) {
 		}
 		return "not confirmed"
 	})
+	if got := noticesReceived(t, cy, notesURL); !slices.Equal(got, []string{boID, boID}) {
+		t.Fatalf("wanted two signed deliveries for bo, got %v", got)
+	}
 	want := []ownedNote{{"shopping list bo shared", "deleted user", true}, {"cy's diary", cyID, false}}
-	if got := ownedNotes(t, admin, notesURL); !slices.Equal(got, want) {
+	if got := ownedNotes(t, cy, notesURL); !slices.Equal(got, want) {
 		t.Fatalf("after bo's deletion the App holds %+v, want %+v", got, want)
 	}
 	if deletionOf(t, admin, boID).Complete {
@@ -251,7 +256,7 @@ func TestRestoringAnAppErasesDeletedUsersAgain(t *testing.T) {
 	t.Parallel()
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithOfficialSource(source),
-		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "2s"),
+		harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),
 		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s"))
 	admin := signedInAdmin(t, hub)
@@ -282,5 +287,41 @@ func TestRestoringAnAppErasesDeletedUsersAgain(t *testing.T) {
 	}
 	if d := deletionOf(t, admin, boID); !d.Complete {
 		t.Fatalf("after restoring, the deletion is %+v, want confirmed again", d)
+	}
+}
+
+// The Recovery Kit must unlock deletion history without a single snapshot.
+func TestDeletionHistorySurvivesRestartWithoutBackups(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithEnv("HUBTEST_DELETION_WINDOW", "6s"),
+		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
+	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	invite(t, hub, admin.client, "bo", "bo's long password")
+	invite(t, hub, admin.client, "cy", "cy's long password")
+	bo := deleteUser(t, admin.client, "bo")
+	cy := deleteUser(t, admin.client, "cy")
+	time.Sleep(5 * time.Second)
+	wantStatus(t, "undo just before expiry", admin.client.Post("/api/v1/user-deletions/"+cy.ID+"/undo", nil), http.StatusOK)
+	eventually(t, time.Minute, "bo erased", func() string {
+		bo = deletionOf(t, admin.client, bo.ID)
+		if bo.ErasedAt == nil {
+			return "still pending"
+		}
+		return ""
+	})
+	hub.Restart(t, "hub")
+	signedInClient(t, hub, "cy", "cy's long password")
+	raw := hub.Compose(t, "exec", "-T", "hub", "cat", "/var/lib/ollinone/hub/deletions.enc")
+	entries, err := backup.OpenDeletionLog([]byte(raw), admin.backupKey)
+	if err != nil || len(entries) != 1 || itoa(entries[0].UserID) != bo.ID || !entries[0].ErasedAt.Equal(*bo.ErasedAt) {
+		t.Fatalf("wrong recovery history: %v, %v", entries, err)
+	}
+	if _, err := backup.OpenDeletionLog([]byte(raw), "wrong key"); err == nil {
+		t.Fatal("accepted a different Recovery Kit")
+	}
+	damaged := []byte(raw)
+	damaged[0] ^= 1
+	if _, err := backup.OpenDeletionLog(damaged, admin.backupKey); err == nil {
+		t.Fatal("accepted corrupted history")
 	}
 }

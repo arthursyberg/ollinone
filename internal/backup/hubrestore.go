@@ -398,7 +398,7 @@ func (b *Backup) stageKeys(dir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup: the backup holds no keys of the Hub: %w", err)
 	}
-	skip := []string{filepath.Base(b.cfg.KeyFile), planFile, restoreKeyFile}
+	skip := []string{filepath.Base(b.cfg.KeyFile), planFile, restoreKeyFile, DeletionLogFile, DeletionLogFile + ".new"}
 	var out []string
 	for _, e := range entries {
 		name := e.Name()

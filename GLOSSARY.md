@@ -51,7 +51,7 @@ An **Admin**'s choice that only the **Users** they name may open an **App**. Eve
 _Avoid_: Permission, ACL, allow list
 
 **User Deletion**:
-An **Admin** removing a **User** from a **Hub**. After 24 hours every **App** erases everything of theirs, except items shared with others, which stay credited to "deleted user". A restored backup never brings a deleted **User** back.
+An **Admin** removing a **User** from a **Hub**. Access ends immediately. An **Admin** can undo this for 24 hours. At expiry the **Hub** records a **Deletion Tombstone Log** entry and every **App** erases everything of theirs, except items shared with others, which stay credited to "deleted user". A restored backup never brings a deleted **User** back.
 _Avoid_: Account removal, offboarding
 
 **App Author**:
@@ -63,6 +63,9 @@ _Avoid_: Developer, publisher, maintainer
 **App**:
 A piece of software a **Hub** runs on behalf of its **Users**, reachable only at the address the **Hub** gives it, using only the sign-in and databases the **Core** provides. Never part of the OllinOne repo itself.
 _Avoid_: Plugin, service, module
+
+**Deletion Tombstone Log**:
+Encrypted history of erased **User** identifiers and erasure times kept independently of snapshots. The **Recovery Kit** backup key opens it.
 
 **Notice**:
 A signed message the **Hub** sends an **App** at the endpoint its **App Package** declares, which the **App** acknowledges once it has acted on it. The only one is **User Deletion**: the **Hub** retries until every **App** confirms, and holds the notice for an **Uninstalled** **App** until it is installed again.
