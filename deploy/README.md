@@ -101,7 +101,6 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Tunnel Repair at the Core's own address, on the home network. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup before it raises an Alert. |
-| `OLLINONE_USER_DELETION_GRACE` | `24h` | How long an Admin may undo a User Deletion before the User is erased and every App is told to erase their data. Keep it at 24h on a real Hub; tests shorten it. |
 | `OLLINONE_NOTICE_RETRY_MIN` | `30s` | How long the Hub waits before sending an App a notice it did not acknowledge again; the wait doubles at each failure, up to an hour. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup to a destination before it raises an Alert. |
 | `OLLINONE_BACKUP_TEST_EVERY` | `168h` | How often each Backup Destination is checked and test-restored from, after the nightly backup. |

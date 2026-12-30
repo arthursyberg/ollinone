@@ -68,6 +68,9 @@ type Notice struct {
 
 // Config is how Notices reaches Apps and how patiently it retries.
 type Config struct {
+	// SyncDeletionLog makes the selected committed erasures durable outside
+	// snapshots before any App can acknowledge them.
+	SyncDeletionLog func(context.Context) error
 	// CaddyInternal is where the Hub reaches Caddy's plain-HTTP server
 	// inside the Core (router.InternalPort); every notice goes through it
 	// to the App's home address.
@@ -283,7 +286,7 @@ func (n *Notices) pending(ctx context.Context, where string, args ...any) ([]del
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (delivery, error) {
+	due, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (delivery, error) {
 		var d delivery
 		var hasEndpoint bool
 		err := r.Scan(&d.userID, &d.appID, &d.url, &hasEndpoint, &d.deletedAt, &d.attempts)
@@ -292,6 +295,15 @@ func (n *Notices) pending(ctx context.Context, where string, args ...any) ([]del
 		}
 		return d, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Read the queue first so a concurrent commit cannot bypass the log.
+	// Also flush when no Apps are installed.
+	if err := n.cfg.SyncDeletionLog(ctx); err != nil {
+		return nil, err
+	}
+	return due, nil
 }
 
 // attempt sends one notice and records how it went.

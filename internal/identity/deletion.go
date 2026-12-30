@@ -38,10 +38,10 @@ type Deletion struct {
 
 // DeleteUser starts a User Deletion: the User is signed out everywhere at
 // once (their Hub sessions and App sign-ins) and can no longer
-// sign in. An Admin may undo it until grace has passed; then
+// sign in. An Admin may undo it for 24 hours; then
 // EraseDue removes them. It refuses to delete the last Admin or the Admin
 // asking.
-func (s *Service) DeleteUser(ctx context.Context, by User, username string, grace time.Duration) (Deletion, error) {
+func (s *Service) DeleteUser(ctx context.Context, by User, username string) (Deletion, error) {
 	var d Deletion
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var role Role
@@ -68,7 +68,7 @@ func (s *Service) DeleteUser(ctx context.Context, by User, username string, grac
 		d.DeletedBy = by.Username
 		return tx.QueryRow(ctx, `INSERT INTO user_deletions (user_id, username, deleted_by, erase_at)
 			VALUES ($1, $2, $3, now() + make_interval(secs => $4)) RETURNING deleted_at, erase_at`,
-			d.UserID, d.Username, by.ID, grace.Seconds()).Scan(&d.DeletedAt, &d.EraseAt)
+			d.UserID, d.Username, by.ID, deletionWindow().Seconds()).Scan(&d.DeletedAt, &d.EraseAt)
 	})
 	return d, err
 }
