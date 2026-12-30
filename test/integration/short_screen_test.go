@@ -72,7 +72,6 @@ func measureFixedBars(t *testing.T, b *harness.Browser) fixedBarsReport {
 }
 
 func TestShortScreensLeaveRoomForThePage(t *testing.T) {
-	t.Parallel()
 
 	hub := harness.Start(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "shortscreenadmin").client

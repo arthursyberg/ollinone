@@ -267,7 +267,6 @@ func assertPurged(t *testing.T, hub *harness.Hub, admin *harness.Client) {
 }
 
 func TestAdminPurgesSeparatelyFromKeptData(t *testing.T) {
-	t.Parallel()
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithOfficialSource(source))
 	admin := signedInAdmin(t, hub)
