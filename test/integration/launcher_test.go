@@ -61,7 +61,9 @@ func TestTheLauncherShowsTheIconOfEachAppAUserMayOpen(t *testing.T) {
 		t.Fatalf("bo's launcher after the restriction = %+v, want empty", apps)
 	}
 	wantError(t, "bo fetching a restricted App's icon", bo.Get(icon), http.StatusNotFound, "not_installed")
-	wantStatus(t, "ana fetching the icon", admin.Get(icon), http.StatusOK)
+	wantError(t, "the excluded Admin fetching the icon", admin.Get(icon), http.StatusNotFound, "not_installed")
+	personal := signedInClient(t, hub, "personal", personalPassword)
+	wantStatus(t, "the allowed personal login fetching the icon", personal.Get(icon), http.StatusOK)
 	wantError(t, "an icon of an App that is not installed", bo.Get("/api/v1/apps/org.example.none/icon"),
 		http.StatusNotFound, "not_installed")
 }
