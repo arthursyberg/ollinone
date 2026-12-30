@@ -11,11 +11,13 @@ import { AppSignInPage } from "@/routes/app-sign-in";
 import { NotFound, SignedIn } from "@/routes/gates";
 import { Launcher } from "@/routes/launcher";
 import { SettingsLayout, SettingsOverview } from "@/routes/settings";
+import { SetupPage } from "@/routes/setup";
 import { SignInPage } from "@/routes/sign-in";
-import { SessionProvider } from "@/session";
+import { SessionProvider, useSession } from "@/session";
 
 // What everyone opens comes with the page; each other screen is fetched
 // when it first opens.
+const AdminMigration = lazyScreen(() => import("@/routes/admin-migration"), "AdminMigration");
 const AlertsPage = lazyScreen(() => import("@/routes/alerts-page"), "AlertsPage");
 const AppPage = lazyScreen(() => import("@/routes/apps"), "AppPage");
 const AppsPage = lazyScreen(() => import("@/routes/apps"), "AppsPage");
@@ -25,7 +27,6 @@ const RecoveryKitPage = lazyScreen(() => import("@/routes/recovery-kit"), "Recov
 const ResetPasswordPage = lazyScreen(() => import("@/routes/join"), "ResetPasswordPage");
 const RestrictionsPage = lazyScreen(() => import("@/routes/restrictions"), "RestrictionsPage");
 const SecurityPage = lazyScreen(() => import("@/routes/security"), "SecurityPage");
-const SetupPage = lazyScreen(() => import("@/routes/setup"), "SetupPage");
 const ShopAppPage = lazyScreen(() => import("@/routes/shop"), "ShopAppPage");
 const ShopPage = lazyScreen(() => import("@/routes/shop"), "ShopPage");
 const SshPage = lazyScreen(() => import("@/routes/ssh"), "SshPage");
@@ -36,6 +37,8 @@ const UpdatesPage = lazyScreen(() => import("@/routes/updates-page"), "UpdatesPa
 const UsersPage = lazyScreen(() => import("@/routes/users"), "UsersPage");
 
 function App() {
+  const { session } = useSession();
+  if (session.state === "signed-in" && session.user.legacyAdmin) return <AdminMigration />;
   return (
     <Routes>
       {/* Full-screen flows. */}

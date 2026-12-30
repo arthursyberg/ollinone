@@ -430,7 +430,7 @@ func (s *storage) checkAllowed(ctx context.Context, db queryRower, clientID stri
 	var ok bool
 	var err error
 	if slices.Contains(scopes, configurationScope) {
-		err = db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='admin' AND deleted_at IS NULL)`, userID).Scan(&ok)
+		err = db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='admin' AND dedicated_admin AND deleted_at IS NULL)`, userID).Scan(&ok)
 	} else {
 		ok, err = s.restrictions.Allowed(ctx, db, clientID, userID)
 	}
