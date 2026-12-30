@@ -294,7 +294,7 @@ function OneShopApp({ id }: { id: string }) {
         <div role="note" className="rounded-2xl border-2 border-caution bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Not reviewed by OllinOne</p>
           <p className="text-muted-foreground">
-            This Community release passed automated checks only. Nobody at OllinOne checked data isolation.
+            This release from the Community Source passed automated checks only. Nobody at OllinOne checked data isolation.
             Other Users or the Admin might see your private records. Install only if you trust {app.author}.
           </p>
         </div>
@@ -302,7 +302,7 @@ function OneShopApp({ id }: { id: string }) {
         <div role="note" className="rounded-2xl bg-card px-4 py-3 leading-snug">
           <p className="font-bold">Reviewed by OllinOne</p>
           <p className="text-muted-foreground">
-            Every Official release is reviewed by hand. OllinOne checks that each User’s private records stay private.
+            Every release in the Official Source is reviewed by hand. OllinOne checks that each User’s private records stay private.
           </p>
         </div>
       )}

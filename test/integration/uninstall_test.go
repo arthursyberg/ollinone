@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
+	"github.com/chromedp/chromedp"
 )
 
 type keptData struct {
@@ -221,7 +222,7 @@ func TestUninstallKeepsAppDataAndReinstallPicksItUp(t *testing.T) {
 	}
 }
 
-func TestUninstallCanPurgeAtTheSameTime(t *testing.T) {
+func TestUninstallRejectsLegacyPurgeEvenWhenConfirmed(t *testing.T) {
 	t.Parallel()
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithOfficialSource(source))
@@ -229,23 +230,17 @@ func TestUninstallCanPurgeAtTheSameTime(t *testing.T) {
 	installNotes(t, admin, notesID)
 	writeNotesData(t, hub.Client(t), "https://notes."+harness.Domain)
 
-	// Purge needs the App's name typed back; without it nothing happens.
-	if r := uninstall(admin, notesID, map[string]any{"purge": true}); r.StatusCode != http.StatusUnprocessableEntity || errorCode(t, r) != "confirmation_needed" {
-		t.Fatalf("Uninstall and Purge without confirming: %s %s", r.Status, r.Body)
+	for _, confirm := range []string{"", "Fixture Notes"} {
+		r := uninstall(admin, notesID, map[string]any{"purge": true, "confirm": confirm})
+		if r.StatusCode != http.StatusUnprocessableEntity || errorCode(t, r) != "separate_purge_required" {
+			t.Fatalf("legacy destructive Uninstall: %s %s", r.Status, r.Body)
+		}
 	}
 	if apps := installedApps(t, admin); len(apps) != 1 {
-		t.Fatalf("an unconfirmed Uninstall and Purge removed the App: %+v", apps)
+		t.Fatalf("legacy request removed the App: %+v", apps)
 	}
-	if r := uninstall(admin, notesID, map[string]any{"purge": true, "confirm": "Fixture Notes"}); r.StatusCode != http.StatusNoContent {
-		t.Fatalf("Uninstall and Purge: %s %s", r.Status, r.Body)
-	}
-	if apps := installedApps(t, admin); len(apps) != 0 {
-		t.Fatalf("installed Apps = %+v", apps)
-	}
-	assertPurged(t, hub, admin)
-	installNotes(t, admin, notesID)
-	if fresh := readNotesData(t, hub.Client(t), "https://notes."+harness.Domain); len(fresh.notes) != 0 || fresh.file != "" {
-		t.Fatalf("after Uninstall and Purge a new install finds %+v", fresh)
+	if data := readNotesData(t, hub.Client(t), "https://notes."+harness.Domain); len(data.notes) != 1 || data.notes[0] != "milk" {
+		t.Fatalf("legacy request lost data: %+v", data)
 	}
 	if r := uninstall(admin, notesID, nil); r.StatusCode != http.StatusNoContent {
 		t.Fatalf("Uninstall: %s %s", r.Status, r.Body)
@@ -268,5 +263,74 @@ func assertPurged(t *testing.T, hub *harness.Hub, admin *harness.Client) {
 	}
 	if v := appVolumes(t, hub); v != "" {
 		t.Fatalf("volumes left after Purge: %s", v)
+	}
+}
+
+func TestAdminPurgesSeparatelyFromKeptData(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
+
+	b := hub.Browser(t)
+	b.SetCookies(admin.Cookies())
+	b.Navigate("/settings/apps/" + notesID)
+	click := func(selector string) {
+		waitForSelector(t, b, selector)
+		b.Run(chromedp.Click(selector, chromedp.ByQuery))
+	}
+	click(`section[aria-labelledby="uninstall"] button`)
+	waitForSelector(t, b, "dialog[open]")
+	var dialog string
+	b.Eval(`document.querySelector("dialog[open]").innerText`, &dialog)
+	if strings.Contains(dialog, "Purge") || !strings.Contains(dialog, "kept") {
+		t.Fatalf("expected only a data-preserving Uninstall, got %s", dialog)
+	}
+	click(`dialog[open] button[type="submit"]`)
+	click(`section[aria-labelledby="kept-data"] li button`)
+	waitForSelector(t, b, "dialog[open] input")
+	b.Eval(`document.querySelector("dialog[open]").innerText`, &dialog)
+	if !strings.Contains(dialog, "backups") || !strings.Contains(dialog, "retention") {
+		t.Fatalf("Purge must explain backup retention: %s", dialog)
+	}
+	b.Run(chromedp.SendKeys("dialog[open] input", "Fixture Notes", chromedp.ByQuery))
+	click(`dialog[open] button[type="submit"]:enabled`)
+	waitForSelectorGone(t, b, "dialog[open]")
+	if kept := keptDataOf(t, admin); len(kept) != 0 {
+		t.Fatalf("kept App Data after confirmation: %+v", kept)
+	}
+}
+
+func TestPurgeDropsOnlyThatAppsPendingNotices(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t,
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
+	hub := harness.Start(t, harness.WithOfficialSource(source),
+		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "2s"),
+		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
+	admin := signedInAdmin(t, hub)
+	for _, id := range []string{notesID, otherID} {
+		installNotes(t, admin, id)
+		wantStatus(t, "Uninstall", uninstall(admin, id, nil), http.StatusNoContent)
+	}
+	invite(t, hub, admin, "bo", "bo's long password")
+	d := deleteUser(t, admin, "bo")
+	eventually(t, time.Minute, "both Apps awaiting reinstall", func() string {
+		d = deletionOf(t, admin, d.ID)
+		if len(d.Apps) == 2 && !d.Complete {
+			return ""
+		}
+		return "waiting for both Notices"
+	})
+	wantStatus(t, "Purge", purgeKept(admin, notesID, "Fixture Notes"), http.StatusNoContent)
+	d = deletionOf(t, admin, d.ID)
+	if d.Complete || len(d.Apps) != 1 || d.Apps[0].ID != otherID || d.Apps[0].ConfirmedAt != nil {
+		t.Fatalf("expected only the other App's pending Notice, got %+v", d)
+	}
+	installNotes(t, admin, notesID)
+	if got := noticesReceived(t, admin, notesURL); len(got) != 0 {
+		t.Fatalf("fresh install received purged Notices: %v", got)
 	}
 }

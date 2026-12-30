@@ -171,17 +171,11 @@ func TestOverlaysFitEveryScreen(t *testing.T) {
 		openUninstallDialog := func() {
 			tapButtonContaining(t, b, "#main", "Uninstall ")
 			waitForSelector(t, b, dialogSel)
-			// Check "Also Purge its App Data" so the ConfirmName form input appears too.
-			var checked bool
-			b.Eval(`(() => {
-				const cb = document.querySelector('dialog[open] input[type="checkbox"]');
-				if (cb && !cb.checked) cb.click();
-				return !!cb && cb.checked;
-			})()`, &checked)
-			if !checked {
-				t.Fatal("failed to check purge checkbox in Uninstall dialog")
+			var offered bool
+			b.Eval(`document.querySelector('dialog[open]').innerText.includes("Purge")`, &offered)
+			if offered {
+				t.Fatal("Uninstall offered to Purge App Data")
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
 
 		for _, vp := range testViewports {

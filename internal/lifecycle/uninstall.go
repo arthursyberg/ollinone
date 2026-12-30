@@ -28,18 +28,8 @@ var (
 
 // ErrUninstallIncomplete means the App is Uninstalled (its record is
 // gone), but some of it could not be removed yet; the Hub finishes when it
-// next starts. A Purge asked for with it was not attempted.
+// next starts.
 var ErrUninstallIncomplete = errors.New("lifecycle: the App was Uninstalled, but removing it fully failed; the Hub finishes when it next starts")
-
-// PurgeFailedError means an Uninstall succeeded but the Purge asked for
-// with it did not: the App Data is still kept and can be Purged later.
-type PurgeFailedError struct{ Err error }
-
-func (e *PurgeFailedError) Error() string {
-	return "lifecycle: the App was Uninstalled, but Purging its App Data failed: " + e.Err.Error()
-}
-
-func (e *PurgeFailedError) Unwrap() error { return e.Err }
 
 // KeptData is the App Data of an Uninstalled App, kept until it is
 // installed again or Purged.
@@ -54,11 +44,11 @@ type KeptData struct {
 	Bytes int64
 }
 
-// Uninstall removes an installed App and keeps its App Data, or destroys
-// that too when purge is set. Like Install, it carries on even if ctx is
+// Uninstall removes an installed App and keeps its App Data.
+// Like Install, it carries on even if ctx is
 // cancelled once it starts. A Hub stopped halfway finishes the removal
 // on its next start (Recover).
-func (l *Lifecycle) Uninstall(ctx context.Context, appID string, purge bool) error {
+func (l *Lifecycle) Uninstall(ctx context.Context, appID string) error {
 	ctx = context.WithoutCancel(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -88,14 +78,7 @@ func (l *Lifecycle) Uninstall(ctx context.Context, appID string, purge bool) err
 		l.data.Release(ctx, appID),
 	}
 	if err := errors.Join(errs...); err != nil {
-		// Purging now could fail halfway on volumes its containers still
-		// use: the App Data stays kept, and can be Purged once it is.
 		return fmt.Errorf("%w: %w", ErrUninstallIncomplete, err)
-	}
-	if purge {
-		if err := l.purge(ctx, appID); err != nil {
-			return &PurgeFailedError{Err: err}
-		}
 	}
 	return nil
 }

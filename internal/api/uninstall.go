@@ -25,41 +25,26 @@ type keptDataJSON struct {
 	Bytes *int64 `json:"bytes"`
 }
 
-// uninstallApp Uninstalls an App and keeps its App Data, or Purges it too
-// with {"purge": true, "confirm": "<the App's name>"}.
 func (s *server) uninstallApp(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Purge   bool   `json:"purge"`
-		Confirm string `json:"confirm"`
+		Purge bool `json:"purge"`
 	}
 	if r.ContentLength != 0 && !readJSON(w, r, &in) {
 		return
 	}
 	id := r.PathValue("id")
 	if in.Purge {
-		name, err := s.installedName(r, id)
-		if err != nil {
-			s.runningError(w, r, err)
-			return
-		}
-		if !confirmed(w, in.Confirm, name) {
-			return
-		}
+		writeError(w, http.StatusUnprocessableEntity, "separate_purge_required",
+			"Uninstall always keeps App Data. To remove it, Purge separately after Uninstall.")
+		return
 	}
-	err := s.Lifecycle.Uninstall(r.Context(), id, in.Purge)
-	var purgeFailed *lifecycle.PurgeFailedError
+	err := s.Lifecycle.Uninstall(r.Context(), id)
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.As(err, &purgeFailed):
-		s.logError("purge at Uninstall failed", id, err)
-		writeError(w, http.StatusBadGateway, "purge_failed", err.Error())
 	case errors.Is(err, lifecycle.ErrUninstallIncomplete):
 		s.logError("Uninstall incomplete", id, err)
 		msg := "the App was Uninstalled and its data kept, but removing it fully failed; the Hub finishes when it next starts"
-		if in.Purge {
-			msg += ". Its data was not Purged: Purge it from the kept data list"
-		}
 		writeError(w, http.StatusBadGateway, "uninstall_incomplete", msg)
 	default:
 		s.runningError(w, r, err)

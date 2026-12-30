@@ -141,6 +141,7 @@ func TestNothingInTheHubNeedsAMouseHover(t *testing.T) {
 				browser.Navigate("/settings/shop/" + tc.id)
 				waitForScreenReady(t, browser)
 				waitForSelector(t, browser, "h1")
+				waitForSelector(t, browser, `#main [role="note"]`)
 
 				var res struct {
 					BadgeTitle string `json:"badgeTitle"`

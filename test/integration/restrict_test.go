@@ -134,8 +134,8 @@ func TestARestrictionStaysWithAppDataUntilPurged(t *testing.T) {
 	}
 
 	// Purged, it starts over open to every User.
-	wantStatus(t, "Uninstall and Purge", uninstall(admin, notesID, map[string]any{"purge": true, "confirm": "Fixture Notes"}),
-		http.StatusNoContent)
+	wantStatus(t, "Uninstall", uninstall(admin, notesID, nil), http.StatusNoContent)
+	wantStatus(t, "Purge", purgeKept(admin, notesID, "Fixture Notes"), http.StatusNoContent)
 	installNotes(t, admin, notesID)
 	if !seesNotes(t, bo) {
 		t.Fatal("bo does not see the App installed after a Purge")
