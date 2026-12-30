@@ -22,11 +22,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return packageCommand(args, stdout, stderr)
 		case "verify-source":
 			return verifySource(args[1:], stdout, stderr)
+		case "simulate":
+			if err := simulate(args[1:], stdout, stderr); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
 		case "validate":
 			return packagecheck.Run("ollinone-dev validate", args[1:], stdout, stderr)
 		}
 	}
-	fmt.Fprintln(stderr, `usage: ollinone-dev validate [-previous DIR] DIR
+	fmt.Fprintln(stderr, `usage: ollinone-dev simulate [-app-port PORT]
+       ollinone-dev validate [-previous DIR] DIR
        ollinone-dev package -key KEY -out NEW_DIR DIR
        ollinone-dev sign -key KEY DIR
        ollinone-dev catalog -key KEY -source official|community -authors JSON REPO
