@@ -34,7 +34,6 @@ type overlayReport struct {
 }
 
 func TestOverlaysFitEveryScreen(t *testing.T) {
-	t.Parallel()
 
 	const longAdmin = "alexander-maximilian-von-longname"
 	const longUser = "christopher-bartholomew-longusername"

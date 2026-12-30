@@ -106,8 +106,12 @@ What the harness gives you (`test/integration/harness`):
 
 Rules, because several runs share one Docker host:
 
-- Every test gets its own stack via `harness.Start`; mark tests
-  `t.Parallel()`.
+- Give each test its own stack via `harness.Start`. Use `t.Parallel()` for
+  API tests. Keep tests that launch Chromium sequential, including their
+  parents and subtests. Docker creates and removes host network interfaces
+  as stacks start and stop. Chromium can interpret those changes as a lost
+  connection during navigation or form submission. Go runs the sequential
+  tests before releasing the parallel tests in this package.
 - Never use fixed host ports, container names or Compose project names.
   Create Docker objects through the stack's Compose project, or label/name
   them with the project's random name and remove them in `t.Cleanup`.
