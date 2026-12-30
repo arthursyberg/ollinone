@@ -106,16 +106,16 @@ func (s *Store) write(k Key) error {
 	return nil
 }
 
-// setupStepOpen is true while first-run setup offers its SSH step: the
-// first Admin exists, alone, still without a second factor and created
-// less than the setup window ago ($1, in seconds), and the step was not
-// taken. The step needs no second factor, so it closes for good as soon
-// as the Hub is past setup: from then on only settings, which need one,
-// change the key.
-const setupStepOpen = `EXISTS (SELECT 1 FROM users WHERE role = 'admin'
-		AND created_at > now() - make_interval(secs => $1))
-	AND (SELECT count(*) FROM users) = 1
-	AND NOT EXISTS (SELECT 1 FROM users WHERE totp_secret IS NOT NULL)
+// First-run setup creates the dedicated Admin and personal User in one
+// transaction, so their created_at defaults share the same timestamp. A
+// migrated Admin must never open this pre-second-factor route. The last
+// TOTP step survives recovery even when the authenticator secret is cleared.
+const setupStepOpen = `EXISTS (
+		SELECT 1 FROM users a JOIN users p ON p.created_at = a.created_at
+		WHERE a.dedicated_admin AND p.role = 'user' AND p.deleted_at IS NULL
+			AND a.created_at > now() - make_interval(secs => $1))
+	AND (SELECT count(*) FROM users) = 2
+	AND NOT EXISTS (SELECT 1 FROM users WHERE totp_secret IS NOT NULL OR totp_last_step <> 0)
 	AND NOT EXISTS (SELECT 1 FROM ssh_setup_step)`
 
 // SetupStepOpen reports whether first-run setup still offers its SSH step.
