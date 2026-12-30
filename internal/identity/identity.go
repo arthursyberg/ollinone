@@ -31,6 +31,7 @@ type User struct {
 	// SecondFactor is whether the User signs in with an authenticator
 	// app code as well as their password. Admins must.
 	SecondFactor bool
+	LegacyAdmin  bool
 }
 
 // Session is a signed-in User on one device. Token is the secret the
@@ -248,9 +249,9 @@ func (s *Service) SignIn(ctx context.Context, c Credentials) (SignedIn, error) {
 		var lastStep int64
 		var locked bool
 		err := tx.QueryRow(ctx, `SELECT id, username, role, password_hash, totp_secret, totp_last_step,
-				coalesce(second_factor_locked_until > now(), false)
+				coalesce(second_factor_locked_until > now(), false), role='admin' AND NOT dedicated_admin
 			FROM users WHERE username = $1 AND deleted_at IS NULL FOR UPDATE`,
-			c.Username).Scan(&u.ID, &u.Username, &u.Role, &hash, &secret, &lastStep, &locked)
+			c.Username).Scan(&u.ID, &u.Username, &u.Role, &hash, &secret, &lastStep, &locked, &u.LegacyAdmin)
 		if errors.Is(err, pgx.ErrNoRows) {
 			_, _ = checkPassword(dummyHash, c.Password)
 			return ErrBadCredentials
@@ -308,8 +309,8 @@ func (s *Service) SessionUser(ctx context.Context, token string) (User, error) {
 	err := s.db.QueryRow(ctx, `UPDATE sessions s SET last_seen_at = now()
 		FROM users u
 		WHERE u.id = s.user_id AND s.token_hash = $1 AND s.expires_at > now() AND u.deleted_at IS NULL
-		RETURNING u.id, u.username, u.role, u.totp_secret IS NOT NULL`,
-		tokenHash(token)).Scan(&u.ID, &u.Username, &u.Role, &u.SecondFactor)
+		RETURNING u.id, u.username, u.role, u.totp_secret IS NOT NULL, u.role='admin' AND NOT u.dedicated_admin`,
+		tokenHash(token)).Scan(&u.ID, &u.Username, &u.Role, &u.SecondFactor, &u.LegacyAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNoSession
 	}

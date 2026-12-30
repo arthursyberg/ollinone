@@ -447,28 +447,9 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapAndTypeRole(t, hubTab, "textbox", "Type the recovery code back to confirm you saved it", code)
 		tapRole(t, hubTab, "button", "I saved it")
 
-		// Step 6: Optional Repair Key step (if shown in this environment) -> Skip
-		// Wait briefly for either Skip or Finished ("Later")
-		deadline := time.Now().Add(15 * time.Second)
-		var finishedDirectly bool
-		for time.Now().Before(deadline) {
-			ensureRoleHelper(t, hubTab)
-			var hasSkip, hasLater bool
-			hubTab.Eval(`Boolean(window.__ollinRole.find("button", "Skip"))`, &hasSkip)
-			hubTab.Eval(`Boolean(window.__ollinRole.find("button", "Later"))`, &hasLater)
-			if hasSkip {
-				tapRole(t, hubTab, "button", "Skip")
-				break
-			}
-			if hasLater {
-				finishedDirectly = true
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !finishedDirectly {
-			waitForRole(t, hubTab, "button", "Later")
-		}
+		// Step 6: The fresh Hub offers the optional Repair Key exactly once.
+		tapRole(t, hubTab, "button", "Skip")
+		waitForRole(t, hubTab, "button", "Later")
 		tapRole(t, hubTab, "button", "Later")
 
 		// Should land on the Hub Launcher signed in as "ana".

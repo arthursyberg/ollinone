@@ -3,6 +3,7 @@
 export interface User {
   username: string;
   role: "admin" | "user";
+  legacyAdmin?: boolean;
   secondFactor: boolean;
 }
 
@@ -428,6 +429,8 @@ export const api = {
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
   restoreHub: (body: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", body),
   session: () => call<{ user: User }>("GET", "/session"),
+  migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
+    call<SignedIn>("POST", "/admin-migration", req),
   signIn: (req: SignInRequest) => call<SignedIn>("POST", "/session", req),
   signOut: () => call<void>("DELETE", "/session"),
 

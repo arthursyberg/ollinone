@@ -210,8 +210,10 @@ func pairPre89Phone(t *testing.T, hub *harness.Hub, user *harness.Client, appID,
 	return tokens.AccessToken, tokens.RefreshToken
 }
 
-// appTokensForUser obtains an App's own access and refresh tokens for user.
-func appTokensForUser(t *testing.T, hub *harness.Hub, user *harness.Client, clientID, clientSecret string) (access, refresh string) {
+// The old Hub predates the role claim required by Notes. Establish Bo's
+// identity through the App's OIDC flow and userinfo, then compare it with
+// the identity Notes sees after upgrading.
+func pre89BoTokens(t *testing.T, hub *harness.Hub, user *harness.Client, clientID, clientSecret string) (subject, access, refresh string) {
 	t.Helper()
 	redirectURI := notesURL + "/auth/callback"
 	code, verifier := oidcCodeFlow(t, hub, user, clientID, redirectURI, nil, func(request string) any {
@@ -235,7 +237,41 @@ func appTokensForUser(t *testing.T, hub *harness.Hub, user *harness.Client, clie
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" {
 		t.Fatalf("missing App tokens in %s", r.Body)
 	}
-	return tokens.AccessToken, tokens.RefreshToken
+	r = hub.Inside(t).DoURLWithHeaders(http.MethodGet, inside+"/oidc/userinfo", nil,
+		http.Header{"Authorization": {"Bearer " + tokens.AccessToken}})
+	wantStatus(t, "pre-upgrade App userinfo", r, http.StatusOK)
+	var info struct {
+		Subject  string `json:"sub"`
+		Username string `json:"preferred_username"`
+	}
+	r.JSON(t, &info)
+	if info.Subject == "" || info.Username != "bo" {
+		t.Fatalf("expected Bo's pre-upgrade identity, got %+v", info)
+	}
+	return info.Subject, tokens.AccessToken, tokens.RefreshToken
+}
+
+func migratePre89Admin(t *testing.T, admin *harness.Client, recoveryCode string) {
+	t.Helper()
+	wantError(t, "legacy login cannot manage users", admin.Get("/api/v1/users"), http.StatusForbidden, "migration_required")
+	wantStatus(t, "choose the dedicated Admin", admin.Post(migrationURL, map[string]string{
+		"operator": "ana", "username": "manager", "password": "a separate admin password", "recoveryCode": recoveryCode,
+	}), http.StatusOK)
+	turnOnSecondFactor(t, admin)
+	r := admin.Get("/api/v1/users")
+	wantStatus(t, "list migrated logins", r, http.StatusOK)
+	var users userListing
+	r.JSON(t, &users)
+	roles := map[string]string{}
+	for _, user := range users.Users {
+		roles[user.Username] = user.Role
+	}
+	if len(roles) != 3 || roles["manager"] != "admin" || roles["ana"] != "user" || roles["bo"] != "user" {
+		t.Fatalf("unexpected roles after migration: %v", roles)
+	}
+	wantError(t, "Admin cannot open personal Notes", admin.Post("/api/v1/app-sign-in", map[string]string{
+		"request": openApp(t, admin),
+	}), http.StatusForbidden, "app_not_allowed")
 }
 
 func introspectToken(t *testing.T, hub *harness.Hub, clientID, clientSecret, token string) bool {
@@ -346,8 +382,7 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 
 	clientID, _ := appEnv(t, admin, notesURL, "OLLINONE_OIDC_CLIENT_ID")
 	clientSecret, _ := appEnv(t, admin, notesURL, "OLLINONE_OIDC_CLIENT_SECRET")
-	boInApp := continueToApp(t, bo, openApp(t, bo))
-	appAccess, appRefresh := appTokensForUser(t, hub, bo, clientID, clientSecret)
+	boSubject, appAccess, appRefresh := pre89BoTokens(t, hub, bo, clientID, clientSecret)
 	phoneAccess, phoneRefresh := pairPre89Phone(t, hub, bo, notesID, "Bo's phone")
 
 	reg := startRegistry(t)
@@ -385,8 +420,9 @@ func TestUpdatingFromPreSisterAppRemovalSignsOutPhonesButKeepsSessionsAndApps(t 
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	if got := continueToApp(t, bo, openApp(t, bo)); got.Subject != boInApp.Subject {
-		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
+	migratePre89Admin(t, admin, ana.recoveryCode)
+	if got := continueToApp(t, bo, openApp(t, bo)); got.Subject != boSubject {
+		t.Fatalf("bo arrives at the App as %+v, want subject %q", got, boSubject)
 	}
 
 	// The App with sisterApp in its manifest keeps running with its App Data.
@@ -417,7 +453,9 @@ func TestRestoringAPreSisterAppBackupBringsBackUsersAndAppsWithoutPhones(t *test
 	installNotes(t, admin, notesID)
 	writeNotesData(t, admin, notesURL)
 	before := readNotesData(t, admin, notesURL)
-	boInApp := continueToApp(t, bo, openApp(t, bo))
+	clientID, _ := appEnv(t, admin, notesURL, "OLLINONE_OIDC_CLIENT_ID")
+	clientSecret, _ := appEnv(t, admin, notesURL, "OLLINONE_OIDC_CLIENT_SECRET")
+	boSubject, _, _ := pre89BoTokens(t, old, bo, clientID, clientSecret)
 	phoneAccess, phoneRefresh := pairPre89Phone(t, old, bo, notesID, "Bo's phone")
 
 	wantStatus(t, "adding the drive", setDestination(admin, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
@@ -433,6 +471,7 @@ func TestRestoringAPreSisterAppBackupBringsBackUsersAndAppsWithoutPhones(t *test
 
 	restoredAdmin := fresh.Client(t)
 	wantStatus(t, "ana signing in", signIn(restoredAdmin, map[string]string{"username": "ana", "password": ana.password, "code": ana.auth.code()}), http.StatusOK)
+	migratePre89Admin(t, restoredAdmin, ana.recoveryCode)
 	restoredBo := fresh.Client(t)
 	wantStatus(t, "bo signing in", signIn(restoredBo, map[string]string{"username": "bo", "password": "bo's long password"}), http.StatusOK)
 
@@ -440,12 +479,12 @@ func TestRestoringAPreSisterAppBackupBringsBackUsersAndAppsWithoutPhones(t *test
 	if after := readNotesData(t, restoredAdmin, notesURL); !sameData(after, before) {
 		t.Fatalf("after restore App Data = %+v, want %+v", after, before)
 	}
-	if got := continueToApp(t, restoredBo, openApp(t, restoredBo)); got.Subject != boInApp.Subject {
-		t.Fatalf("bo arrives at the App as %+v, want %+v", got, boInApp)
+	if got := continueToApp(t, restoredBo, openApp(t, restoredBo)); got.Subject != boSubject {
+		t.Fatalf("bo arrives at the App as %+v, want subject %q", got, boSubject)
 	}
 
-	clientID, _ := appEnv(t, restoredAdmin, notesURL, "OLLINONE_OIDC_CLIENT_ID")
-	clientSecret, _ := appEnv(t, restoredAdmin, notesURL, "OLLINONE_OIDC_CLIENT_SECRET")
+	clientID, _ = appEnv(t, restoredAdmin, notesURL, "OLLINONE_OIDC_CLIENT_ID")
+	clientSecret, _ = appEnv(t, restoredAdmin, notesURL, "OLLINONE_OIDC_CLIENT_SECRET")
 	assertPhoneTokensRefused(t, fresh, clientID, clientSecret, phoneAccess, phoneRefresh)
 
 	// Restored App with sisterApp in its manifest updates to a version without it and rolls back.
