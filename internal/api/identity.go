@@ -22,6 +22,7 @@ const sessionCookie = "ollinone_session"
 type userJSON struct {
 	Username     string `json:"username"`
 	Role         string `json:"role"`
+	LegacyAdmin  bool   `json:"legacyAdmin,omitempty"`
 	SecondFactor bool   `json:"secondFactor"`
 }
 
@@ -30,7 +31,7 @@ type sessionJSON struct {
 }
 
 func toSessionJSON(u identity.User) sessionJSON {
-	return sessionJSON{User: userJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor}}
+	return sessionJSON{User: userJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor, LegacyAdmin: u.LegacyAdmin}}
 }
 
 func (s *server) routesIdentity(mux *http.ServeMux) {
@@ -39,7 +40,8 @@ func (s *server) routesIdentity(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/setup/complete", s.claimedOnly(s.completeSetup))
 	mux.HandleFunc("POST "+Prefix+"/setup/restore", s.claimedOnly(s.restoreHub))
 	mux.HandleFunc("POST "+Prefix+"/session", s.signIn)
-	mux.HandleFunc("GET "+Prefix+"/session", s.signedIn(s.getSession))
+	mux.HandleFunc("GET "+Prefix+"/session", s.withSession(s.getSession))
+	mux.HandleFunc("POST "+Prefix+"/admin-migration", s.withSession(s.migrateAdmin))
 	mux.HandleFunc("DELETE "+Prefix+"/session", s.signOut)
 	s.routesUsers(mux)
 	s.routesMe(mux)
@@ -50,6 +52,17 @@ type userKey struct{}
 // signedIn refuses requests without a valid session and passes the User on
 // in the request context (see currentUser).
 func (s *server) signedIn(next http.HandlerFunc) http.HandlerFunc {
+	return s.withSession(func(w http.ResponseWriter, r *http.Request) {
+		if currentUser(r).LegacyAdmin {
+			writeError(w, http.StatusForbidden, "migration_required", "choose the household Admin before continuing")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// Legacy sessions may only inspect their own status or complete migration.
+func (s *server) withSession(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(sessionCookie)
 		if err != nil {
@@ -298,6 +311,8 @@ func (s *server) identityError(w http.ResponseWriter, r *http.Request, err error
 	switch {
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusUnprocessableEntity, invalid.Code, invalid.Message)
+	case errors.Is(err, identity.ErrWrongOperator):
+		writeError(w, http.StatusForbidden, "wrong_operator", err.Error())
 	case errors.Is(err, identity.ErrSetupCompleted):
 		writeError(w, http.StatusConflict, "setup_completed", err.Error())
 	case errors.Is(err, identity.ErrSetupNotStarted):
@@ -340,4 +355,33 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
+}
+
+func (s *server) migrateAdmin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		credentials
+		Operator     string `json:"operator"`
+		RecoveryCode string `json:"recoveryCode"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := currentUser(r)
+	if !u.LegacyAdmin || in.Operator != u.Username {
+		s.identityError(w, r, identity.ErrWrongOperator)
+		return
+	}
+	cookie, _ := r.Cookie(sessionCookie)
+	session, err := s.Identity.MigrateAdmin(r.Context(), cookie.Value, in.Operator, identity.Credentials{
+		Username:     in.Username,
+		Password:     in.Password,
+		RecoveryCode: in.RecoveryCode,
+		UserAgent:    r.UserAgent(),
+	}, s.OIDC.RevokeAll)
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	setSessionCookie(w, session)
+	writeJSON(w, http.StatusOK, toSessionJSON(session.User))
 }

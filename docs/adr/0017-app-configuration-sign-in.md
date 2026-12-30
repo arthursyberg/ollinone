@@ -21,3 +21,23 @@ Official review repeats direct route checks for every release with the Admin,
 a permitted User and a restricted User. Include forged headers, stale sessions
 and exports. Community Apps may lack this review. Host root access and backup
 keys can expose raw data outside the Hub.
+
+## Upgrading a household with combined logins
+
+A combined login is a migration input only. Even with a valid session, it
+can only check its session, sign out or finish the upgrade. The Hub checks
+the dedicated Admin flag on every configuration grant. This also applies to
+older households brought back by Hub Restore.
+
+The household chooses an operator by signing in as that former Admin and
+confirming their name on the upgrade screen. Require the current Recovery
+Kit code and a new login with a distinct password. Leave the Kit valid for
+recovery. Serialise cutovers and recheck the session and Kit before changing
+roles. Create the dedicated Admin, turn every combined login into a personal
+User, revoke their Hub sessions and clear OIDC grants in one transaction.
+This preserves User identifiers, App ownership and Restrictions. All Apps
+must sign in again because an old grant may predate role separation.
+
+An interrupted transaction leaves the same upgrade available. If the
+transaction committed but the browser lost its response, sign in with the
+new Admin credentials and finish two-factor setup under Password and sign-in.

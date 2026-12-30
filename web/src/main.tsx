@@ -12,10 +12,11 @@ import { NotFound, SignedIn } from "@/routes/gates";
 import { Launcher } from "@/routes/launcher";
 import { SettingsLayout, SettingsOverview } from "@/routes/settings";
 import { SignInPage } from "@/routes/sign-in";
-import { SessionProvider } from "@/session";
+import { SessionProvider, useSession } from "@/session";
 
 // What everyone opens comes with the page; each other screen is fetched
 // when it first opens.
+const AdminMigration = lazyScreen(() => import("@/routes/admin-migration"), "AdminMigration");
 const AlertsPage = lazyScreen(() => import("@/routes/alerts-page"), "AlertsPage");
 const AppPage = lazyScreen(() => import("@/routes/apps"), "AppPage");
 const AppsPage = lazyScreen(() => import("@/routes/apps"), "AppsPage");
@@ -36,6 +37,8 @@ const UpdatesPage = lazyScreen(() => import("@/routes/updates-page"), "UpdatesPa
 const UsersPage = lazyScreen(() => import("@/routes/users"), "UsersPage");
 
 function App() {
+  const { session } = useSession();
+  if (session.state === "signed-in" && session.user.legacyAdmin) return <AdminMigration />;
   return (
     <Routes>
       {/* Full-screen flows. */}

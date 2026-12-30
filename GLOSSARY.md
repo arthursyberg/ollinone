@@ -43,7 +43,7 @@ A person with an account on a **Hub**. Signs in once at the **Hub** to reach eve
 _Avoid_: Account, member
 
 **Admin**:
-The one operator login that manages a configured **Hub** and its **Apps**. It can open App configuration under `/admin`. Personal records and exports require a separate **User** login.
+The one operator login that manages a configured **Hub** and its **Apps**. It can open App configuration under `/admin`. Personal records and exports require a separate **User** login. On upgrade, the chosen former Admin verifies the **Recovery Kit** and creates that separate operator login. All former Admin logins become personal **Users**.
 _Avoid_: Owner, superuser
 
 **Restriction**:
