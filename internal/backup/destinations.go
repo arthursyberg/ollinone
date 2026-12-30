@@ -269,6 +269,8 @@ type repository struct {
 	label string
 	// location is RESTIC_REPOSITORY in the runner.
 	location string
+	// bucket locates sidecar objects outside restic snapshots.
+	bucket *DestinationSettings
 	// env adds to the runner's environment (a bucket's keys).
 	env []string
 	// network is the runner's network: "none" but for a bucket.
@@ -307,6 +309,7 @@ func (b *Backup) hubDisk() repository {
 func (b *Backup) repositoryFor(name string, s DestinationSettings, secret string) repository {
 	r := repository{name: name, label: s.Describe(), network: "none", secret: secret}
 	if s.Kind == KindS3 {
+		r.bucket = &s
 		r.network = bucketNetwork
 		r.location = "s3:" + s.Endpoint + "/" + s.Bucket + "/" + s.Prefix
 		r.env = []string{"AWS_ACCESS_KEY_ID=" + s.AccessKeyID, "AWS_SECRET_ACCESS_KEY=" + secret}
