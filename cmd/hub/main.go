@@ -179,10 +179,12 @@ func run(log *slog.Logger) error {
 	}
 
 	data := provisioner.New(dataCfg)
+	var backups *backup.Backup
 	notify, err := notices.New(ctx, notices.Config{
-		CaddyInternal: cfg.CaddyInternal,
-		RetryMin:      cfg.NoticeRetryMin,
-		RetryMax:      time.Hour,
+		SyncDeletionLog: func(ctx context.Context) error { return backups.SyncDeletionLog(ctx) },
+		CaddyInternal:   cfg.CaddyInternal,
+		RetryMin:        cfg.NoticeRetryMin,
+		RetryMax:        time.Hour,
 	}, db, log)
 	if err != nil {
 		return err
@@ -202,11 +204,14 @@ func run(log *slog.Logger) error {
 	defer apps.Close()
 
 	problems := alerts.New(db)
-	backups, err := backup.New(backupCfg, db, data, sec, dataCfg.Valkey, apps, problems, log)
+	backups, err = backup.New(backupCfg, db, data, sec, dataCfg.Valkey, apps, problems, log)
 	if err != nil {
 		return err
 	}
 	defer backups.Close()
+	if err := backups.SyncDeletionLog(ctx); err != nil {
+		return err
+	}
 	var caddyConfigured atomic.Bool
 	// restart ends the Hub so Docker starts it again: a whole-Hub restore
 	// runs as the Hub starts.
@@ -221,7 +226,6 @@ func run(log *slog.Logger) error {
 		Shop:                shop,
 		Lifecycle:           apps,
 		Notices:             notify,
-		UserDeletionGrace:   cfg.UserDeletionGrace,
 		Alerts:              problems,
 		Backup:              backups,
 		AppUpdates:          appupdates.New(db, shop, apps, backups, data, log),

@@ -287,7 +287,7 @@ func (h *Hub) PublishTunnelPort(t testing.TB) {
 func tunnelPortOverride(t testing.TB) string {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "tunnel-port.yaml")
-	yaml := "services:\n  caddy:\n    ports:\n      - \"127.0.0.1::8081\"\n      - \"127.0.0.1::8082\"\n"
+	yaml := "services:\n  hub:\n    environment:\n      - HUBTEST_DELETION_WINDOW\n      - OLLINONE_USER_DELETION_GRACE\n  caddy:\n    ports:\n      - \"127.0.0.1::8081\"\n      - \"127.0.0.1::8082\"\n"
 	if err := os.WriteFile(f, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func buildImage(tag string) error {
 		}
 	}
 	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
-	if err := run(root, env, "go", "build", "-trimpath", "-o", ".build/hub", "./cmd/hub"); err != nil {
+	if err := run(root, env, "go", "build", "-tags=hubtest", "-trimpath", "-o", ".build/hub", "./cmd/hub"); err != nil {
 		return err
 	}
 	return run(root, nil, "docker", "build", "--quiet", "--target", "hub-prebuilt",

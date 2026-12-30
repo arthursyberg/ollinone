@@ -307,7 +307,7 @@ func TestPurgeDropsOnlyThatAppsPendingNotices(t *testing.T) {
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
 	hub := harness.Start(t, harness.WithOfficialSource(source),
-		harness.WithEnv("OLLINONE_USER_DELETION_GRACE", "2s"),
+		harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
 	admin := signedInAdmin(t, hub)
 	for _, id := range []string{notesID, otherID} {
