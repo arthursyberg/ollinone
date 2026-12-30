@@ -194,6 +194,26 @@ Each entry in `settings` is a field the Admin fills in at install. `type` is one
 
 A setting left empty takes its `default`. One with no default is refused when `required: true`, and otherwise not set at all.
 
+## Try sign-in without Core
+
+Run `go run ./cmd/ollinone-dev simulate` and open the printed App URL.
+Choose **Sign in as a User** for Alice (subject 101) or Bob (102).
+Choose **Configure as Admin** for the operator (103). Repeat either action
+to switch identities. The sample discovers the issuer, uses S256 PKCE,
+verifies the signed ID token and checks the subject and role with userinfo.
+
+To try your own App, run `go run ./cmd/ollinone-dev simulate -app-port 4321`.
+Copy the five printed environment variables into your local App process
+and start it on `127.0.0.1:4321`. Use `/auth/callback` with `openid profile`
+or `/admin/auth/callback` with `openid profile ollinone:configure`.
+This simulator covers sign-in only. It omits offline access and refresh.
+
+Use a trusted development machine and disposable data. Both origins use HTTP
+on loopback and anyone on the machine can select mock identities. Never
+publish these ports, reuse development credentials or relax production HTTPS
+checks. Ctrl+C stops the simulator. Restarting creates a fresh issuer,
+signing key and client secret, so restart your App with the new values.
+
 ## Signing Users in
 
 Apps never keep their own logins: every App signs Users in through the Hub's OpenID Connect Provider, and a User signed in at the Hub signs in to the App without typing anything. At install the Hub registers a client for the App, allowed to send Users back only to `https://<the App's address><path>` for each path in `oidc.redirectPaths`, and hands the App the variables above. The client goes when the App does.
