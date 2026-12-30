@@ -501,8 +501,7 @@ export const api = {
     call<{ app: AppStatus }>("POST", `/apps/${encodeURIComponent(id)}/${action}`),
   appLogs: (id: string, tail = 200) =>
     call<{ lines: LogLine[] }>("GET", `/apps/${encodeURIComponent(id)}/logs?tail=${tail}`),
-  uninstall: (id: string, purge = false, confirm = "") =>
-    call<void>("DELETE", `/apps/${encodeURIComponent(id)}`, { purge, confirm }),
+  uninstall: (id: string) => call<void>("DELETE", `/apps/${encodeURIComponent(id)}`),
   backups: () => call<Backups>("GET", "/backups"),
   takeBackup: () => call<{ backup: Backup }>("POST", "/backups"),
   restoreApp: (backupId: string, appId: string) =>

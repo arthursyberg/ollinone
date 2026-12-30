@@ -180,7 +180,7 @@ function KeptDataSection() {
       <SectionHeading
         id="kept-data"
         title="Kept App Data"
-        lede="An Uninstalled App keeps its App Data, so installing it again from the Shop picks up where it left off. Purge it to destroy it for good."
+        lede="An Uninstalled App keeps its App Data, so installing it again from the Shop picks up where it left off. Purge removes kept data. Historical backups expire according to your retention policy."
       />
       <div ref={said} className="empty:hidden">
         {purged && <Alert>{purged}</Alert>}
@@ -244,9 +244,9 @@ function PurgeDialog({ kept, onClose, onPurged }: { kept: KeptData; onClose: () 
       title={`Purge the App Data of ${kept.name}?`}
       description={
         <>
-          This destroys the App Data {kept.name} kept{kept.bytes === null ? "" : ` (${byteSize(kept.bytes)})`} for good: its
-          databases, files and secrets, and who may open it. <strong className="text-foreground">It cannot be brought back</strong>,
-          and installing {kept.name} again starts it empty.
+          Purge deletes the databases, files and secrets kept for {kept.name}{kept.bytes === null ? "" : ` (${byteSize(kept.bytes)})`}.
+          It also removes its Restrictions and queued Notices. <strong className="text-foreground">The next install starts empty.</strong>{" "}
+          Historical backups expire separately under your backup retention policy.
         </>
       }
     >
@@ -615,37 +615,27 @@ function LogsCard({ appId, onLoaded }: { appId: string; onLoaded: () => void }) 
   );
 }
 
-/**
- * UninstallCard Uninstalls the App, keeping its App Data unless the Admin
- * also chooses to Purge it and types the App's name.
- */
 function UninstallCard({ st }: { st: AppStatus }) {
   const navigate = useNavigate();
   const [open, setOpen] = React.useState(false);
-  const [purge, setPurge] = React.useState(false);
-  const [typed, setTyped] = React.useState("");
   const leave = (outcome: Outcome) => navigate("/settings/apps", { state: { outcome } });
   const uninstall = useAction(async () => {
     try {
-      await api.uninstall(st.id, purge, purge ? typed : "");
+      await api.uninstall(st.id);
     } catch (err) {
       // The App is Uninstalled all the same: show where it now stands.
-      if (err instanceof ApiError && (err.code === "purge_failed" || err.code === "uninstall_incomplete")) {
+      if (err instanceof ApiError && err.code === "uninstall_incomplete") {
         leave({ text: `${st.name} was Uninstalled, but: ${err.message}`, error: true });
         return;
       }
       throw err;
     }
     leave({
-      text: purge
-        ? `${st.name} was Uninstalled and its App Data Purged.`
-        : `${st.name} was Uninstalled. Its App Data is kept below until you install it again or Purge it.`,
+      text: `${st.name} was Uninstalled. Its App Data is kept below until you install it again or Purge it.`,
     });
   });
   const close = () => {
     setOpen(false);
-    setPurge(false);
-    setTyped("");
     uninstall.setError("");
   };
   const size = byteSize(st.dataBytes);
@@ -670,7 +660,7 @@ function UninstallCard({ st }: { st: AppStatus }) {
         description={
           <>
             {st.name} stops and leaves everyone's home screen, and its settings go. Its App Data (
-            {size}) is kept unless you Purge it.
+            {size}) is kept along with its secrets, Restrictions and pending Notices.
           </>
         }
       >
@@ -681,30 +671,14 @@ function UninstallCard({ st }: { st: AppStatus }) {
             void uninstall.run();
           }}
         >
-          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border-2 border-border p-3">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-5 shrink-0 accent-attention"
-              checked={purge}
-              disabled={uninstall.pending}
-              onChange={(e) => setPurge(e.target.checked)}
-            />
-            <span>
-              <span className="block font-semibold">Also Purge its App Data</span>
-              <span className="block text-sm text-muted-foreground">
-                Destroys {size} of databases, files and secrets, and who may open it, for good. It cannot be brought back.
-              </span>
-            </span>
-          </label>
-          {purge && <ConfirmName name={st.name} value={typed} onChange={setTyped} disabled={uninstall.pending} />}
-          {uninstall.pending && <Working>{purge ? "Uninstalling and Purging" : "Uninstalling"} {st.name}…</Working>}
+          {uninstall.pending && <Working>Uninstalling {st.name}…</Working>}
           {uninstall.error && <Alert variant="destructive">{uninstall.error}</Alert>}
           <DialogActions>
             <Button type="button" variant="secondary" onClick={close} disabled={uninstall.pending}>
               Cancel
             </Button>
-            <Button type="submit" variant="destructive" disabled={uninstall.pending || (purge && typed !== st.name)}>
-              {purge ? "Uninstall and Purge" : "Uninstall, keep App Data"}
+            <Button type="submit" variant="destructive" disabled={uninstall.pending}>
+              Uninstall, keep App Data
             </Button>
           </DialogActions>
         </form>

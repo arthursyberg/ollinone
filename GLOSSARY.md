@@ -103,7 +103,7 @@ Everything an **App** has stored: its databases and its files. Owned by the **Hu
 _Avoid_: Volumes, app storage
 
 **Uninstall**:
-Removing an **App** from a **Hub**. By default its **App Data** is kept, and installing the same **App** again picks it back up; the **Admin** may instead choose to **Purge** at the same time.
+Removing an **App** from a **Hub**. The **Hub** keeps its **App Data**, secrets, **Restriction** and pending **Notices** for reinstall.
 _Avoid_: Remove, delete
 
 **Recovery Kit**:
@@ -123,5 +123,5 @@ Bringing a whole **Hub** back from a **Backup Destination** onto a freshly insta
 _Avoid_: Disaster recovery, full restore, migration
 
 **Purge**:
-Permanently destroying an **App**'s **App Data**, either while it is **Uninstalled** or later, for an **App** that was **Uninstalled** with its data kept.
+An **Admin**'s separate action after **Uninstall** that destroys kept **App Data**, including secrets, removes its **Restriction** and drops its queued **Notices**. Historical backups expire under the retention policy.
 _Avoid_: Wipe, delete data

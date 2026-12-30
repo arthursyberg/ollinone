@@ -152,11 +152,13 @@ Every container receives these environment variables. In them, `<NAME>` is a nam
 | `OLLINONE_SECRET_<NAME>` | The secret named `<name>` in `needs.secrets`: 64 random hexadecimal digits |
 | Each setting's `key` | What the Admin filled in, or the setting's default |
 
-The Hub generates every password and secret, and keeps them encrypted in its database with a key it holds outside it. They are App Data: installing the App again, after an Uninstall that kept its App Data, gives it the same ones.
+The Hub generates every password and secret, and keeps them encrypted in its database with a key it holds outside it. They are App Data: installing the App again, after an Uninstall, gives it the same ones.
 
 ### Uninstall and reinstall
 
-Uninstalling an App removes its containers, route, settings and sign-in client, and keeps its App Data: databases, file storage and secrets. While it is Uninstalled its database users cannot sign in. Installing the same App again (same `id`) hands it the same databases, files and secrets, so an App must start cleanly on data it, or an older version of it, wrote before: run schema migrations at start, and do not assume an empty database means a first start. Settings are asked for again. An Admin can Purge kept App Data at Uninstall or later, which destroys it for good; the next install then starts empty.
+Uninstalling an App removes its containers, route, settings and sign-in client, and keeps its App Data: databases, file storage and secrets. While it is Uninstalled its database users cannot sign in. Installing the same App again (same `id`) hands it the same databases, files and secrets, so an App must start cleanly on data it, or an older version of it, wrote before: run schema migrations at start, and do not assume an empty database means a first start. Settings are asked for again. Restrictions stay in effect on reinstall. The App must acknowledge pending User Deletion Notices before it reopens.
+
+After Uninstall, an Admin can separately confirm Purge by typing the App’s name in Kept App Data. Purge destroys the kept data and secrets, removes the Restriction and drops that App’s queued Notices. The next install starts empty. Historical backups expire separately under the backup retention policy.
 
 ### Databases
 
