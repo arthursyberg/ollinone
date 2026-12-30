@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -717,7 +718,9 @@ func waitForURLPrefix(t *testing.T, b *harness.Browser, prefix string) {
 	}
 	var href string
 	b.Eval(`location.href`, &href)
-	t.Fatalf("URL did not reach prefix %q within 30s (got %q)", prefix, href)
+	var status string
+	b.Eval("document.querySelector('h1')?.innerText || document.querySelector('[role=status]')?.innerText || document.title", &status)
+	t.Fatalf("URL did not reach prefix %q within 30s (got %q, screen %q)", prefix, strings.SplitN(href, "?", 2)[0], status)
 }
 
 func checkInstallPage(t *testing.T, b *harness.Browser, review ...string) {
@@ -733,5 +736,39 @@ func checkInstallPage(t *testing.T, b *harness.Browser, review ...string) {
 	b.Eval("Array.from(document.querySelectorAll('form input')).some(el => el.getClientRects().length > 0)", &prompted)
 	if prompted {
 		t.Fatal("standard install prompted for settings")
+	}
+}
+
+// Losing the initial reads while switching networks must not strand a
+// signed-in User on the Hub's handoff page. The approval and all responses
+// still come from the real Hub.
+func TestAppSignInRecoversAfterInterruptedReads(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithCommunitySource(source))
+	if r := install(signedInAdmin(t, hub), notesID); r.StatusCode != http.StatusCreated {
+		t.Fatalf("install Notes: %s %s", r.Status, r.Body)
+	}
+	b := hub.Browser(t)
+	b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
+	stubFetch(t, b, `
+		const path = new URL(url, location.origin).pathname;
+		if (location.pathname === "/app-sign-in" && (init?.method ?? "GET") === "GET" &&
+		    (path === "/api/v1/session" || path.startsWith("/api/v1/app-sign-in/"))) {
+			const lost = window.lostReads ??= new Set();
+			if (!lost.has(path)) {
+				lost.add(path);
+				throw new TypeError("Failed to fetch");
+			}
+		}
+		return origFetch(input, init);
+	`)
+	notes := "https://notes." + hub.Domain
+	b.NavigateURL(notes + "/login")
+	waitForURLPrefix(t, b, notes+"/me")
+	var body string
+	b.Eval("document.body.innerText", &body)
+	if !strings.Contains(body, "personal") {
+		t.Fatalf("Notes did not sign in the personal User: %q", body)
 	}
 }
