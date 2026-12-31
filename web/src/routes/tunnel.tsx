@@ -25,7 +25,7 @@ const watchEvery = 2000;
 /** Watched is a change under way: link is its one-time link, known only to the page that asked for it. */
 type Watched = { change: TunnelChange; link?: string };
 
-/** TunnelPage shows how every device reaches the Hub, and changes the Tunnel's token or domain. */
+/** TunnelPage shows optional remote access and changes the Tunnel's token or domain. */
 export function TunnelPage() {
   const [data, reload] = useLoad(async () => {
     const [tunnel, last] = await Promise.all([

@@ -138,7 +138,8 @@ on the device before installing. Never trust the download on HTTP alone.
 Import only that verified root into the device's trusted authorities for
 websites. Anyone with its private key could impersonate other sites.
 Open `https://hub.home.arpa/setup`. Stop on any certificate warning.
-Use the same root for every App. Repeat enrollment on each device.
+Use the same root for every App. For each additional local device, open
+`http://<Core IP>/trust` and repeat enrollment.
 Keep the caddy-data volume safe and remove retired roots from all devices.
 
 ## Optional Tunnel

@@ -16,7 +16,7 @@ import (
 )
 
 // sessionCookie holds the session token. It is Secure (browsers reach the
-// Hub only through the Tunnel, over HTTPS), HttpOnly, and SameSite=Strict.
+// Hub over local HTTPS or the Tunnel), HttpOnly, and SameSite=Strict.
 const sessionCookie = "ollinone_session"
 
 type userJSON struct {
