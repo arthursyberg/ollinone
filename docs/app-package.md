@@ -301,7 +301,7 @@ The Hub sends the notice through Caddy, the Core's web server, to the App's **ho
 
 Answer `2xx` once the User is erased; anything else, or no answer [in time](#limits), and the Hub tries again later, waiting longer each time, until the App confirms. Admins see which Apps have confirmed each deletion. Answer `2xx` to a notice `type` you do not know, so the Hub stops sending it.
 
-The same notice can arrive more than once: after a lost answer, and whenever the App's App Data is restored from a backup, which may predate the deletion. Erasing a User who is already gone must succeed. An App that is Uninstalled when a User is erased gets the notice when it is installed again, before the Hub marks it running; if it does not confirm, the install fails.
+The same notice can arrive more than once: after a lost answer, and whenever the App's App Data is restored from a backup, which may predate the deletion. Erasing a User who is already gone must succeed. An App that is Uninstalled when a User is erased gets the notice when it is installed again, over the internal route. On reinstall or restore, the Hub keeps the App off the User’s home screen and closes its Tunnel route until every pending Notice is acknowledged. Delivery retries continue across Hub restarts.
 
 The fixture App's [`notices.go`](../test/fixtures/apps/notes/notices.go) shows `POST /ollinone/notices` in full; its other routes are for tests only.
 

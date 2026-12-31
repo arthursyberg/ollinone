@@ -126,6 +126,9 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	}
 	var errs []error
 	if while != nil {
+		if err := l.prepareReplay(ctx, appID); err != nil {
+			return true, errors.Join(err, l.setStopped(ctx, appID, a.stopped))
+		}
 		// Whatever while did, the App comes back on what is there now.
 		if err := while(ctx); err != nil {
 			errs = append(errs, err)
@@ -134,11 +137,11 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if err := l.swap(ctx, a, m, host, settings, manifest); err != nil {
 		errs = append(errs, err)
 	}
-	errs = append(errs, l.setStopped(ctx, appID, a.stopped))
 	if while != nil {
 		// A restore may bring back data of Users deleted since.
 		errs = append(errs, l.replay(ctx, appID))
 	}
+	errs = append(errs, l.setStopped(ctx, appID, a.stopped))
 	return true, errors.Join(errs...)
 }
 

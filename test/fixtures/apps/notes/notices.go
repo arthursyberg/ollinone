@@ -57,7 +57,8 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			http.Error(w, "this notice is for another App", http.StatusBadRequest)
 			return
 		}
-		if refusing.Load() {
+		tag, err := db.Exec(r.Context(), `DELETE FROM refuse_next_notice`)
+		if err != nil || tag.RowsAffected() > 0 || refusing.Load() {
 			http.Error(w, "refusing notices on purpose", http.StatusServiceUnavailable)
 			return
 		}
@@ -111,6 +112,14 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			return
 		}
 		writeJSON(w, map[string]any{"notices": append([]received{}, out...)})
+	})
+	// Survives a restart and can be captured in a backup.
+	mux.HandleFunc("POST /notices/refuse-next", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := db.Exec(r.Context(), `INSERT INTO refuse_next_notice VALUES (true) ON CONFLICT DO NOTHING`); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /notices/refuse", func(w http.ResponseWriter, _ *http.Request) {
 		refusing.Store(true)

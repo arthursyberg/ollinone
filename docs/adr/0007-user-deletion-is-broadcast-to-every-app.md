@@ -8,6 +8,10 @@ Sessions end immediately. The undo window lasts exactly 24 hours. On upgrade, pe
 
 The file is excluded from snapshot capture and key replacement during restore. Destination sync uses `Backup.DeletionLog(ctx)` last, including authenticated empty history for a household with no erasures. Recovery uses `backup.OpenDeletionLog(raw, key)`. AES-GCM uses a random nonce and a dedicated HKDF-SHA256 subkey of the normalized backup key. Key rotation must authenticate with the previous key and reseal under the new one while holding the same publication lock. Disconnected copies still need their original key until updated.
 
+## Reopening an App
+
+A reinstall starts with only the internal route for health checks and signed Notices. Before restoring data, including during a rollback, the Hub resets prior acknowledgements while the App is stopped and withdraws the Tunnel route. The Home screen and Tunnel remain closed to Users until every pending Notice is confirmed. An App can therefore be installed and running for delivery while still unavailable to Users. A Hub restart retains this distinction. A live App receiving a new deletion continues serving other Users as before.
+
 ## Considered Options
 
 - **Rewrite every backup to remove the User.** Rejected: slow and risky with encrypted, deduplicated backups.

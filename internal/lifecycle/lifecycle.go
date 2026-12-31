@@ -75,9 +75,8 @@ type Notices interface {
 	// Deliver sends the App every notice it has not acknowledged, and
 	// fails if any is still unacknowledged.
 	Deliver(ctx context.Context, appID string) error
-	// Replay queues every deleted User's notice for the App again, and
-	// delivers them now if it is installed.
-	Replay(ctx context.Context, appID string) error
+	// QueueReplay closes public access and queues fresh Notices before restore.
+	QueueReplay(ctx context.Context, appID string) error
 }
 
 // Clients registers Apps with the Hub's OpenID Connect Provider. A client
@@ -98,10 +97,11 @@ type Clients interface {
 
 // App is an installed App.
 type App struct {
-	ID      string
-	Name    string
-	Version string
-	Source  sources.Name
+	Replaying bool
+	ID        string
+	Name      string
+	Version   string
+	Source    sources.Name
 	// URL is the App's address: https://<address>.<the Tunnel's domain>.
 	URL string
 }
@@ -144,6 +144,8 @@ type Lifecycle struct {
 	// mu serialises installs, recovery and re-addressing, so the routes
 	// pushed to Caddy always match the apps table.
 	mu sync.Mutex
+	// Retry publication if Docker or Caddy failed after the database commit.
+	routesDirty bool
 	// domain is the Tunnel's domain, or "" before setup has it.
 	domain atomic.Pointer[string]
 }
@@ -354,52 +356,29 @@ func (in *install) run(ctx context.Context) (App, error) {
 	if err := l.data.RaiseDataVersion(ctx, m.ID, m.DataVersion); err != nil {
 		return App{}, err
 	}
-	// User Deletions that happened while the App was Uninstalled reach
-	// it before anyone can use it. A User erased while those are sent is
-	// caught by the check below, and sent too.
-	for range 3 {
-		if l.cfg.Notices != nil {
-			if err = l.cfg.Notices.Deliver(ctx, m.ID); err != nil {
-				return App{}, err
-			}
-		}
-		err = pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error { return markInstalled(ctx, tx, m.ID) })
-		if !errors.Is(err, errNoticesPending) {
-			break
+	// Finish installation behind the closed route. A refusal leaves a
+	// working internal endpoint for the normal retry worker.
+	if l.cfg.Notices != nil {
+		if err := l.cfg.Notices.Deliver(ctx, m.ID); err != nil && !errors.Is(err, notices.ErrUnconfirmed) {
+			return App{}, err
 		}
 	}
+	err = pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE apps SET state = 'installed', replaying = true WHERE id = $1`, m.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM uninstalled_apps WHERE id = $1`, m.ID)
+		return err
+	})
 	if err != nil {
 		return App{}, err
 	}
+	// Once committed the App belongs to Watch. It will retry either
+	// outstanding Notices or route publication without undoing the install.
+	if err := l.openConfirmed(ctx); err != nil {
+		l.log.Warn("publishing the installed App; retrying", "app", m.ID, "err", err)
+	}
 	return App{ID: m.ID, Name: m.Name, Version: m.Version, Source: in.source, URL: l.appURL(host)}, nil
-}
-
-// errNoticesPending means a notice was queued for an App while it was
-// being installed, so it cannot be marked running yet.
-var errNoticesPending = errors.New("lifecycle: User Deletion notices are still waiting for the App")
-
-// markInstalled marks an App running once no notice waits for it. Holding
-// notice_deliveries in share mode keeps a User from being erased in
-// between: once this commits, the App counts as installed and gets any
-// later notice like every other App.
-func markInstalled(ctx context.Context, tx pgx.Tx, appID string) error {
-	if _, err := tx.Exec(ctx, `LOCK TABLE notice_deliveries IN SHARE MODE`); err != nil {
-		return err
-	}
-	var waiting bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM notice_deliveries
-		WHERE app_id = $1 AND confirmed_at IS NULL)`, appID).Scan(&waiting); err != nil {
-		return err
-	}
-	if waiting {
-		return errNoticesPending
-	}
-	if _, err := tx.Exec(ctx, `UPDATE apps SET state = 'installed' WHERE id = $1`, appID); err != nil {
-		return err
-	}
-	// Kept App Data it picked up is no longer an Uninstalled App's.
-	_, err := tx.Exec(ctx, `DELETE FROM uninstalled_apps WHERE id = $1`, appID)
-	return err
 }
 
 // saveSettings records the App's settings, sealing those of type secret.
@@ -430,7 +409,7 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := l.db.Query(ctx, `SELECT id, host, upstream FROM apps
+	rows, err := l.db.Query(ctx, `SELECT id, host, upstream, state = 'installed' AND NOT replaying FROM apps
 		WHERE state = 'installed' OR id = $1 ORDER BY id`, installing)
 	if err != nil {
 		return err
@@ -438,10 +417,13 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 	routes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (router.AppRoute, error) {
 		var a router.AppRoute
 		var upstream string
-		if err := r.Scan(&a.AppID, &a.Host, &upstream); err != nil {
+		var public bool
+		if err := r.Scan(&a.AppID, &a.Host, &upstream, &public); err != nil {
 			return a, err
 		}
-		a.TunnelHost = l.tunnelHost(a.Host)
+		if public {
+			a.TunnelHost = l.tunnelHost(a.Host)
+		}
 		container, port, err := net.SplitHostPort(upstream)
 		if err != nil {
 			return a, err
