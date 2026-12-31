@@ -261,9 +261,6 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 	}
 	if h.legacySetup {
 		home = h.Client(t)
-	} else {
-		// Both routes share this origin. Use local resolution for all setup writes.
-		home.base = h.URL
 	}
 	if r := home.Post("/api/v1/setup/claim", map[string]string{"token": u.Query().Get("token")}); r.StatusCode != http.StatusOK {
 		t.Fatalf("claiming setup: %s %s", r.Status, r.Body)
@@ -287,7 +284,6 @@ func (h *Hub) SetupClient(t testing.TB) *Client {
 		c = h.Client(t)
 	} else {
 		c = h.Local(t)
-		c.base = h.URL
 	}
 	c.SetCookies(h.claim)
 	return c
