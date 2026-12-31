@@ -66,18 +66,18 @@ func (r resticResult) err(what string) error {
 		msg = msg[i+1:]
 	}
 	if r.Stopped {
-		return fmt.Errorf("backup: restic %s did not finish in time: %s", what, msg)
+		return fmt.Errorf("backup: %s did not finish in time: %s", what, msg)
 	}
-	return fmt.Errorf("backup: restic %s failed (exit code %d): %s", what, r.Code, msg)
+	return fmt.Errorf("backup: %s failed (exit code %d): %s", what, r.Code, msg)
 }
 
-// runRestic runs restic with args in a fresh container and returns how it
+// run runs the backup command in a fresh container and returns how it
 // went; an error means the container could not be run at all. If ctx ends
 // first, restic is interrupted and the result says it was Stopped.
 // network is "none" or the Docker network to reach the repository on.
-func (d *docker) runRestic(ctx context.Context, env []string, mounts []volumeMount, network string, args ...string) (resticResult, error) {
+func (d *docker) run(ctx context.Context, image, command string, env []string, mounts []volumeMount, network string, args ...string) (resticResult, error) {
 	var res resticResult
-	if err := d.ensureImage(ctx, ResticImage); err != nil {
+	if err := d.ensureImage(ctx, image); err != nil {
 		return res, err
 	}
 	var ms []mount.Mount
@@ -88,8 +88,8 @@ func (d *docker) runRestic(ctx context.Context, env []string, mounts []volumeMou
 	}
 	c, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
-			Image:      ResticImage,
-			Entrypoint: []string{"/usr/bin/restic"},
+			Image:      image,
+			Entrypoint: []string{command},
 			Cmd:        args,
 			Env:        env,
 			Labels:     map[string]string{"ollinone.instance": d.instance, "ollinone.backup": "runner"},

@@ -235,7 +235,7 @@ func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
 	what, mounts, err := b.prepare(ctx, stage, "")
 	if err != nil {
 		for _, r := range repos {
-			b.record(ctx, r, false, err)
+			b.record(ctx, r, Snapshot{}, err)
 		}
 		return Snapshot{}, err
 	}
@@ -244,7 +244,7 @@ func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
 	for _, r := range repos {
 		s, err := b.backupTo(ctx, r, kind, "", what, mounts)
 		err = r.redact(err)
-		b.record(ctx, r, s.ID != "", err)
+		b.record(ctx, r, s, err)
 		if r.name == HubDisk {
 			snap = s
 		}
@@ -274,16 +274,13 @@ func (b *Backup) TakeBeforeUpdate(ctx context.Context, appID string) (Snapshot, 
 }
 
 // record keeps the outcome of a backup to r and raises or clears its
-// Alerts. taken says a snapshot was saved, even if a later step
-// (retention) then failed: that still counts as a backup, but the failure
-// is an Alert.
-func (b *Backup) record(ctx context.Context, r repository, taken bool, failure error) {
+// Alerts. A snapshot alone cannot advance the last complete backup.
+func (b *Backup) record(ctx context.Context, r repository, snap Snapshot, failure error) {
 	var err error
-	if taken {
-		_, err = b.db.Exec(ctx, `UPDATE backup_status SET last_success_at = now() WHERE repository = $1`, r.name)
-		err = errors.Join(err, b.alerts.Clear(ctx, alerts.BackupOverdue, r.name))
-	}
 	if failure == nil {
+		_, err = b.db.Exec(ctx, `UPDATE backup_status SET last_success_at = now(),
+			last_snapshot_id = $2, last_snapshot_at = $3 WHERE repository = $1`, r.name, snap.ID, snap.TakenAt)
+		err = errors.Join(err, b.alerts.Clear(ctx, alerts.BackupOverdue, r.name))
 		err = errors.Join(err, b.alerts.Clear(ctx, alerts.BackupFailed, r.name))
 	} else {
 		b.log.Error("backup failed", "repository", r.name, "err", failure)
@@ -360,11 +357,11 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string,
 	if err := res.err("backup"); err != nil {
 		return Snapshot{}, err
 	}
-	id := snapshotID(res.Stdout)
-	if id == "" {
-		return Snapshot{}, errors.New("backup: restic named no snapshot")
+	id, takenAt := snapshotPoint(res.Stdout)
+	if id == "" || takenAt.IsZero() {
+		return Snapshot{}, errors.New("backup: restic did not report the snapshot ID and time")
 	}
-	snap := Snapshot{ID: id, TakenAt: what.TakenAt, Kind: kind}
+	snap := Snapshot{ID: id, TakenAt: takenAt, Kind: kind}
 	for _, a := range what.Apps {
 		snap.Apps = append(snap.Apps, a.ID)
 	}
@@ -377,9 +374,14 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string,
 		err = res.err("forget")
 	}
 	if err != nil {
-		return snap, fmt.Errorf("backup: the backup was taken, but pruning old backups failed: %w", err)
+		err = fmt.Errorf("backup: the backup was taken, but pruning old backups failed: %w", err)
 	}
-	return snap, nil
+	// Check again after retention, even if pruning failed. Erasures may
+	// have committed while restic was reading files.
+	if syncErr := b.publishDeletionLog(ctx, r); syncErr != nil {
+		err = errors.Join(err, fmt.Errorf("backup incomplete: deletion log sync failed: %w", syncErr))
+	}
+	return snap, err
 }
 
 // ForgetBeforeUpdate removes the App's PreUpdate backups but keep, the
@@ -466,7 +468,7 @@ func (b *Backup) resticOn(ctx context.Context, r repository, mounts []volumeMoun
 		"RESTIC_REPOSITORY=" + r.location,
 		"RESTIC_PASSWORD_FILE=" + keysMount + "/" + keyFile,
 	}, r.env...)
-	return b.docker.runRestic(ctx, env, all, r.network, append([]string{"--no-cache"}, args...)...)
+	return b.docker.run(ctx, ResticImage, "/usr/bin/restic", env, all, r.network, append([]string{"--no-cache"}, args...)...)
 }
 
 // stage writes the dumps of every database and the description of the
@@ -556,18 +558,20 @@ func (b *Backup) pgEnv() []string {
 	return []string{"PGPASSWORD=" + b.db.Config().ConnConfig.Password}
 }
 
-// snapshotID finds the new snapshot's id in restic backup's JSON output.
-func snapshotID(out []byte) string {
+// snapshotPoint reads the actual snapshot time for this repository.
+// The common backup.json timestamp describes when staging started.
+func snapshotPoint(out []byte) (string, time.Time) {
 	for _, line := range bytes.Split(out, []byte("\n")) {
 		var m struct {
-			MessageType string `json:"message_type"`
-			SnapshotID  string `json:"snapshot_id"`
+			MessageType string    `json:"message_type"`
+			SnapshotID  string    `json:"snapshot_id"`
+			Started     time.Time `json:"backup_start"`
 		}
 		if json.Unmarshal(line, &m) == nil && m.MessageType == "summary" {
-			return m.SnapshotID
+			return m.SnapshotID, m.Started.UTC()
 		}
 	}
-	return ""
+	return "", time.Time{}
 }
 
 // List returns the backups in the repository, newest first.
@@ -636,8 +640,10 @@ type dataInfo struct {
 // Status is how backing up to a destination, and test-restoring from it,
 // has gone.
 type Status struct {
-	LastSuccessAt *time.Time
-	LastFailureAt *time.Time
+	LastSuccessAt  *time.Time
+	LastSnapshotID string
+	LastSnapshotAt *time.Time
+	LastFailureAt  *time.Time
 	// LastError is why the last failure failed.
 	LastError string
 	// LastTestAt is when the destination was last checked and
@@ -655,9 +661,10 @@ func (b *Backup) Status(ctx context.Context) (Status, error) { return b.statusOf
 func (b *Backup) statusOf(ctx context.Context, name string) (Status, error) {
 	var s Status
 	var lastErr, testApp, testErr *string
-	err := b.db.QueryRow(ctx, `SELECT last_success_at, last_failure_at, last_error, last_test_at, last_test_app, last_test_error
+	err := b.db.QueryRow(ctx, `SELECT last_success_at, coalesce(last_snapshot_id, ''), last_snapshot_at,
+		last_failure_at, last_error, last_test_at, last_test_app, last_test_error
 		FROM backup_status WHERE repository = $1`,
-		name).Scan(&s.LastSuccessAt, &s.LastFailureAt, &lastErr, &s.LastTestAt, &testApp, &testErr)
+		name).Scan(&s.LastSuccessAt, &s.LastSnapshotID, &s.LastSnapshotAt, &s.LastFailureAt, &lastErr, &s.LastTestAt, &testApp, &testErr)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return s, err
 	}
