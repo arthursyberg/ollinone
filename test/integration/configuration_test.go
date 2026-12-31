@@ -98,7 +98,7 @@ func TestAppForwarding(t *testing.T) {
 	}
 	var last string
 	for range 2 {
-		r := admin.DoURLWithHeaders(http.MethodGet, notesURL+"/request-info", nil, forged)
+		r := hub.Client(t).DoURLWithHeaders(http.MethodGet, notesURL+"/request-info", nil, forged)
 		wantStatus(t, "App proxy", r, http.StatusOK)
 		var got http.Header
 		r.JSON(t, &got)

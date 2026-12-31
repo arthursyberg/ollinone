@@ -52,7 +52,7 @@ func (o *outage) repairOpen(now time.Time) bool {
 // over.
 func (s *Service) RepairOpen(ctx context.Context) (bool, error) {
 	v, ok, err := s.load(ctx)
-	if err != nil || !ok || !v.verified {
+	if err != nil || !ok || v.token == "" || !v.verified {
 		return false, err
 	}
 	// Look only while nobody changes the Tunnel: holding mu, a token being

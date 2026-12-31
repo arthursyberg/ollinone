@@ -13,7 +13,6 @@ import {
   CloudflareCosts,
   ConnectorLogs,
   connectorLogs,
-  ContinueAtHub,
   DomainField,
   openLink,
   RouteList,
@@ -48,14 +47,7 @@ type Answer =
   | { state: "failed"; title: string; message: string; retry?: () => void }
   | { state: "loaded"; status: SetupStatus };
 
-/**
- * SetupPage is /setup, first-run setup. At the Core's own address it sets
- * up the Tunnel: token, domain and routes. The one-time link then carries
- * the browser here at the Hub's address, through the Tunnel, where the
- * Admin creates the first Admin or starts a Hub Restore, saves the Recovery
- * Kit and may set a Repair Key. The Hub remembers the step, so a reload
- * goes on where setup was.
- */
+/** Setup always stays on local HTTPS after device enrollment. */
 export function SetupPage() {
   const { session, signedIn } = useSession();
   const [params, setParams] = useSearchParams();
@@ -106,7 +98,14 @@ export function SetupPage() {
     void (token ? arrive(token) : load());
   }, [token, arrive, load]);
 
-  if (finished) return <FinishedStep />;
+  if (finished) {
+    if (answer.state === "loaded" && answer.status.hubUrl && !answer.status.local) {
+      return <FlowScreen icon={CheckCircle2} title="Setup complete" kicker="Tunnel only" lede="Sign in at your public Hub address. You can now remove the local root from this device.">
+        <Button asChild size="lg"><a href={answer.status.hubUrl}>Open your Hub</a></Button>
+      </FlowScreen>;
+    }
+    return <FinishedStep />;
+  }
   if (started)
     return (
       <RecoveryKitStep
@@ -135,6 +134,7 @@ export function SetupPage() {
 
   const { status } = answer;
   const next = (status: SetupStatus) => setAnswer({ state: "loaded", status });
+  if (location.pathname === "/trust" && status.door === "core" && status.localUrl) return <TrustGuide status={status} />;
   const screen = setupScreen(status, session.state === "signed-in");
   switch (screen) {
     case "not-home":
@@ -151,18 +151,9 @@ export function SetupPage() {
     case "routes":
       return <TunnelSteps furthest={screen} status={status} next={next} />;
     case "reachable":
-      return <ReachableStep status={status} />;
-    case "unclaimed":
-      return (
-        <FlowScreen
-          icon={LinkIcon}
-          kicker="First-run setup"
-          title="This Hub is not set up yet"
-          lede="Open setup at the Core's own address, the one its screen shows, on the home network the Hub is on. Its link brings you back here."
-        >
-          <RestoreFailed status={status} />
-        </FlowScreen>
-      );
+      return <ReachableStep />;
+    case "trust":
+      return <TrustGuide status={status} />;
     case "admin":
       return <AdminStep status={status} onStarted={setStarted} next={next} />;
     case "restoring":
@@ -180,20 +171,37 @@ async function setupLink(): Promise<string> {
   return (await api.setupLink()).url;
 }
 
-/** ReachableStep is where setup ends at the Core's own address: the rest is at the Hub's. */
-function ReachableStep({ status }: { status: SetupStatus }) {
+function TrustGuide({ status }: { status: SetupStatus }) {
+  const host = new URL(status.localUrl!).hostname;
+  return (
+    <FlowScreen icon={ShieldCheck} title="Trust this Core" kicker="Home Network"
+      lede="Use local HTTPS for the Hub and its Apps. Setup and restore are available from your Home Network.">
+      <ol className="list-decimal space-y-3 pl-5 text-[15px] [overflow-wrap:anywhere]">
+        <li>Point <strong>{host}</strong> and <strong>*.{status.appDomain}</strong> at {window.location.hostname} in your router’s local DNS. Or add the Hub and each App name, such as notes.{status.appDomain}, to this device’s hosts file using the Core IP.</li>
+        <li><a className="underline" href="/trust/ollinone-hub-root.crt" download>Download the public root</a>. Before trusting it, compare its SHA-256 fingerprint with the root on the Core using a trusted console. Stop if they differ or you can’t verify it.
+          <details className="mt-2"><summary>Check the fingerprint</summary>
+            On the Core in the project folder
+            <code className="block my-2">docker compose -f deploy/compose.yaml exec -T caddy cat /data/caddy/pki/authorities/local/root.crt | openssl x509 -noout -fingerprint -sha256</code>
+            On this device
+            <code className="block my-2">openssl x509 -in ollinone-hub-root.crt -noout -fingerprint -sha256</code>
+          </details>
+        </li>
+        <li>Import the verified root under trusted authorities for websites in device or browser settings. On iOS, install the profile and enable full trust in Certificate Trust Settings. Anyone holding the CA key could impersonate other sites. Remove it when retiring the Core.</li>
+        <li>Visit {status.localUrl} and each installed App over HTTPS. One root covers all of them. Repeat on every device. Never bypass a certificate warning.</li>
+      </ol>
+      <Button asChild size="lg"><a href={status.localUrl + (status.open ? "/setup" : "/")}>Continue over HTTPS</a></Button>
+    </FlowScreen>
+  );
+}
+
+function ReachableStep() {
   const open = useAction(async () => void (await openLink(setupLink)));
   return (
     <FlowScreen
       icon={CheckCircle2}
       {...stepOf("Routes")}
-      title="Your Hub is reachable"
-      lede={
-        <>
-          The routes work. Setup goes on at <strong className="text-foreground [overflow-wrap:anywhere]">{status.hubUrl}</strong>, in
-          the tab that opened there. If you closed it, open it again.
-        </>
-      }
+      title="Continue setup"
+      lede="Open a new one-time link here on the Home Network to continue."
     >
       <div className="mt-auto flex flex-col gap-2">
         {open.error && <Alert variant="destructive">{open.error}</Alert>}
@@ -225,7 +233,7 @@ function TunnelSteps({
   };
   switch (back ?? furthest) {
     case "token":
-      return <TokenStep replacing={furthest !== "token"} onSaved={saved} onKeep={() => setBack(null)} />;
+      return <TokenStep status={status} replacing={furthest !== "token"} onSaved={saved} onKeep={() => setBack(null)} />;
     case "domain":
       return <DomainStep status={status} onSaved={saved} onBack={() => setBack("token")} />;
     case "routes":
@@ -234,20 +242,24 @@ function TunnelSteps({
 }
 
 function TokenStep({
+  status,
   replacing,
   onSaved,
   onKeep,
 }: {
+  status: SetupStatus;
   /** Whether a token is connected already, which this one would replace. */
   replacing: boolean;
   onSaved: (status: SetupStatus) => void;
   onKeep: () => void;
 }) {
+  const local = useAction(async () => onSaved(await api.setupLocal()));
+  const [both, setBoth] = React.useState(status.local ?? false);
   const [logs, setLogs] = React.useState<string[]>([]);
   const connect = useAction(async (token: string) => {
     setLogs([]);
     try {
-      onSaved(await api.setupTunnel(token));
+      onSaved(await api.setupTunnel(token, both));
     } catch (err) {
       setLogs(connectorLogs(err));
       throw err;
@@ -257,8 +269,8 @@ function TokenStep({
     <FlowScreen
       icon={Waypoints}
       {...stepOf("Connect")}
-      title="Connect your Tunnel"
-      lede="Every device reaches your Hub at your own domain, at home and away, through a Cloudflare Tunnel in your own Cloudflare account. Paste the tunnel's install command to start."
+      title="Choose how to connect"
+      lede="Local access works without internet or a public domain. Use a password and an authenticator app during setup."
     >
       <form
         className="flex flex-1 flex-col gap-4"
@@ -267,6 +279,13 @@ function TokenStep({
           void connect.run(String(new FormData(e.currentTarget).get("token")));
         }}
       >
+        {!replacing && <>
+          <Button type="button" size="lg" disabled={connect.pending || local.pending} onClick={() => void local.run()}>Use Home Network only</Button>
+          {local.error && <Alert variant="destructive">{local.error}</Alert>}
+        </>}
+        <h2 className="font-display text-xl font-bold">Connect your Tunnel</h2>
+        <p>For remote access, use a Cloudflare account and your own domain. No DNS API key is needed.</p>
+        <label className="flex gap-2"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} />Also keep Home Network access</label>
         <TunnelTokenField required readOnly={connect.pending} />
         <TokenGuide />
         <CloudflareCosts />
@@ -342,6 +361,7 @@ function RoutesStep({
   next: (status: SetupStatus) => void;
   onBack: () => void;
 }) {
+  const proceed = useAction(async () => { window.location.assign(await setupLink()); });
   useWatch(async () => {
     const now = await api.setupStatus();
     if (now.step !== "verify" || now.connected !== status.connected) next(now);
@@ -351,14 +371,16 @@ function RoutesStep({
       icon={Route}
       {...stepOf("Routes")}
       title="Send your names to the Hub"
-      lede="Add these two routes to your tunnel in the Cloudflare dashboard, then continue: your browser opens the Hub at its own address, which proves they work."
+      lede="Add these two routes to your tunnel in the Cloudflare dashboard, then check the public Hub from outside your network. Finish setup here."
       onBack={onBack}
     >
       <div className="flex flex-1 flex-col gap-4">
         <RouteList routes={status.routes ?? []} />
         <NotConnected status={status} />
         <div className="mt-auto pt-2">
-          <ContinueAtHub hubUrl={status.hubUrl ?? ""} link={setupLink} />
+          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For local access point both names at the Core IP in your router’s local DNS."}</p>
+          {proceed.error && <Alert variant="destructive">{proceed.error}</Alert>}
+          <Button className="w-full" size="lg" disabled={proceed.pending} onClick={() => void proceed.run()}>Continue setup</Button>
         </div>
       </div>
     </FlowScreen>
@@ -471,8 +493,7 @@ function RestoreStep({
       title="Restore from a backup"
       lede={
         <>
-          Bring back a Hub whose machine died: its Users, settings, Apps and their data. It keeps the Tunnel you just set up,
-          so every App moves to {status.domain ?? "this domain"}, even if the backup had another.
+          Bring back a Hub whose machine died: its Users, settings, Apps and their data. Apps will use the access settings you just chose.
         </>
       }
       onBack={restore.pending ? undefined : onBack}
@@ -622,8 +643,7 @@ function FinishedStep() {
       title="Your Hub is ready"
       lede={
         <>
-          From now on, open it at <strong className="text-foreground [overflow-wrap:anywhere]">{location.origin}</strong>, at home
-          and away. Turn on two-factor sign-in next: Admins need it to install Apps and manage the Hub.
+          On your Home Network, open <strong className="text-foreground [overflow-wrap:anywhere]">{location.origin}</strong>. Turn on two-factor sign-in next. Admins need it to install Apps and manage the Hub.
         </>
       }
     >

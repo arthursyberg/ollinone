@@ -288,6 +288,11 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 		Transport:     h.Transport(),
 		FlushInterval: -1,
 	}
+	localRP := &httputil.ReverseProxy{
+		Director:      edgeRP.Director,
+		Transport:     h.Local(t).http.Transport,
+		FlushInterval: -1,
+	}
 	homeRP := &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
 			req.URL.Scheme = "http"
@@ -334,6 +339,9 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 			}
 			tlsConn := tls.Server(conn, tlsCfg)
 			inner := &http.Server{Handler: edgeRP}
+			if strings.HasPrefix(r.Host, h.HomeHost+":") {
+				inner.Handler = localRP
+			}
 			_ = inner.Serve(&singleConnListener{conn: tlsConn})
 		}),
 	}

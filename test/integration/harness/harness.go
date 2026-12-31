@@ -71,17 +71,18 @@ type Hub struct {
 	// HomeHost is the Hub's own name on the home network (OLLINONE_HUB_HOSTS).
 	HomeHost string
 
-	project      string
-	image        string
-	tunnelToken  string
-	env          []string
-	files        []string
-	httpAddr     string
-	tunnelAddr   string
-	internalAddr string
+	project             string
+	image               string
+	tunnelToken         string
+	env                 []string
+	files               []string
+	httpAddr, httpsAddr string
+	tunnelAddr          string
+	internalAddr        string
 	// tunnelSetUp says Start completed the Tunnel steps of setup; claim
-	// is the cookie the edge client that verified the Tunnel got.
+	// is the local browser’s setup cookie.
 	tunnelSetUp bool
+	legacySetup bool
 	claim       []*http.Cookie
 }
 
@@ -169,6 +170,7 @@ func Start(t testing.TB, opts ...Option) *Hub {
 
 	h := &Hub{
 		Domain:      cfg.domain,
+		legacySetup: cfg.image != "",
 		Host:        "hub." + cfg.domain,
 		URL:         "https://hub." + cfg.domain,
 		HomeHost:    cfg.host,
@@ -184,6 +186,7 @@ func Start(t testing.TB, opts ...Option) *Hub {
 		"OLLINONE_HUB_IMAGE="+image,
 		"OLLINONE_DOCKER_GID="+dockerGID(t),
 		"OLLINONE_HUB_HOSTS="+cfg.host,
+		"OLLINONE_HTTPS_PUBLISH=127.0.0.1::443",
 		"OLLINONE_HTTP_PUBLISH=127.0.0.1::80",
 		// A test Hub never reaches OllinOne's real Sources; a test
 		// names its own with WithOfficialSource and WithCommunitySource.
@@ -220,17 +223,26 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	return h
 }
 
-// setUpTunnel takes a fresh Hub through the Tunnel steps of first-run
-// setup: the token and domain at the Core's address from home, then the
-// browser carried over to the Hub's address through the Tunnel.
+// setUpTunnel opts into both routes. Historical upgrade fixtures run their
+// own older image and still need the original setup sequence.
 func (h *Hub) setUpTunnel(t testing.TB) {
 	t.Helper()
-	home := h.Home(t).WithTimeout(time.Minute)
+	var home *Client
+	host := h.HomeHost
+	body := map[string]any{"token": h.tunnelToken}
+	if h.legacySetup {
+		home = h.Home(t)
+		host = h.Host
+	} else {
+		home = h.Local(t)
+		body["local"] = true
+	}
+	home = home.WithTimeout(time.Minute)
 	for _, step := range []struct {
 		path string
-		body map[string]string
+		body any
 	}{
-		{"/api/v1/setup/tunnel", map[string]string{"token": h.tunnelToken}},
+		{"/api/v1/setup/tunnel", body},
 		{"/api/v1/setup/domain", map[string]string{"domain": h.Domain}},
 	} {
 		if r := home.Post(step.path, step.body); r.StatusCode != http.StatusOK {
@@ -244,26 +256,35 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 	var link struct{ URL string }
 	r.JSON(t, &link)
 	u, err := url.Parse(link.URL)
-	if err != nil || u.Host != h.Host {
-		t.Fatalf("the setup link %q does not lead to %s", link.URL, h.Host)
+	if err != nil || u.Host != host {
+		t.Fatalf("the setup link %q does not lead to %s", link.URL, host)
 	}
-	edge := h.Client(t)
-	if r := edge.Post("/api/v1/setup/claim", map[string]string{"token": u.Query().Get("token")}); r.StatusCode != http.StatusOK {
-		t.Fatalf("arriving through the Tunnel: %s %s", r.Status, r.Body)
+	if h.legacySetup {
+		home = h.Client(t)
 	}
-	h.claim = edge.Cookies()
+	if r := home.Post("/api/v1/setup/claim", map[string]string{"token": u.Query().Get("token")}); r.StatusCode != http.StatusOK {
+		t.Fatalf("claiming setup: %s %s", r.Status, r.Body)
+	}
+	h.claim = home.Cookies()
 	h.tunnelSetUp = true
 }
 
-// SetupClient returns an edge client holding the cookie of the browser
-// that verified the Tunnel during setup: the only one that may create the
-// first Admin or start a Hub Restore.
+// SetupClient holds the local claim for creating the first Admin or restoring.
 func (h *Hub) SetupClient(t testing.TB) *Client {
 	t.Helper()
 	if !h.tunnelSetUp {
-		t.Fatal("this Hub's Tunnel was not set up by Start")
+		local := h.Local(t)
+		if r := local.Post("/api/v1/setup/local", nil); r.StatusCode != 200 {
+			t.Fatalf("local setup: %s %s", r.Status, r.Body)
+		}
+		return local
 	}
-	c := h.Client(t)
+	var c *Client
+	if h.legacySetup {
+		c = h.Client(t)
+	} else {
+		c = h.Local(t)
+	}
 	c.SetCookies(h.claim)
 	return c
 }
@@ -446,7 +467,7 @@ func (h *Hub) discoverPorts() error {
 	for _, p := range []struct {
 		container string
 		addr      *string
-	}{{"80", &h.httpAddr}, {"8081", &h.tunnelAddr}, {"8082", &h.internalAddr}} {
+	}{{"80", &h.httpAddr}, {"443", &h.httpsAddr}, {"8081", &h.tunnelAddr}, {"8082", &h.internalAddr}} {
 		out, err := h.compose("port", "caddy", p.container)
 		addr := strings.TrimSpace(out)
 		if err != nil || addr == "" || strings.HasSuffix(addr, ":0") {

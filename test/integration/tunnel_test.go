@@ -56,11 +56,12 @@ func TestEveryAppIsReachedThroughTheTunnel(t *testing.T) {
 	// An App installed after setup is at its address under the domain,
 	// and signs Users in through the Hub's issuer there.
 	wantAppUnderTheDomain(t, hub, admin)
+	wantStatus(t, "same Hub locally", hub.Local(t).DoURL("GET", hub.URL+"/api/v1/health", nil), 200)
 	if who := continueToApp(t, bo, openApp(t, bo)); who.Username != "bo" || who.UserinfoUsername != "bo" {
 		t.Fatalf("the App sees %+v through the Tunnel, want bo", who)
 	}
 	// Names the Hub does not serve answer nothing through the Tunnel.
-	if r := admin.DoURL(http.MethodGet, "https://other."+harness.Domain+"/", nil); r.StatusCode != http.StatusNotFound {
+	if r := hub.Client(t).DoURL(http.MethodGet, "https://other."+harness.Domain+"/", nil); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("an unknown name through the Tunnel: %s", r.Status)
 	}
 

@@ -126,9 +126,7 @@ func restart() {
 
 func done(out io.Writer, a installer.Answers, res installer.Result) {
 	fmt.Fprintf(out, "\nOllinOne is installed.\n\n")
-	// First-run setup opens at the Core's own address over plain HTTP,
-	// from the home network; from then on the Hub is reached only through
-	// its Tunnel (ADR 0012).
+	// Device trust starts at the Core's address before local HTTPS setup.
 	fmt.Fprintf(out, "After the restart, open this page on a phone or laptop on the same network\n")
 	fmt.Fprintf(out, "(or scan the code) to set the Hub up:\n\n")
 	fmt.Fprintf(out, "    %s\n\n", res.URL)

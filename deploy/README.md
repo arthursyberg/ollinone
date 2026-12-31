@@ -6,15 +6,13 @@ One command starts the Hub, its PostgreSQL and Caddy (from the repo root):
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
-Then open `http://<this machine's address>` from the home network: first-run
-setup asks for the tunnel token and domain, then carries you to
-`https://hub.<domain>` to create the first Admin (see **The Tunnel** below).
+Open `http://<Core IP>/setup` from home. The first page guides device trust.
+Choose Home Network only, Tunnel only or both on the local HTTPS page.
+All three options offer Hub Restore before creating accounts.
 
 ## How the pieces fit
 
-- **Caddy** is the only container with a published port: 80, the Core's own
-  address, for first-run setup. It serves plain HTTP only and ends HTTPS
-  nowhere: Cloudflare's edge ends it for every browser (ADR 0012). It
+- **Caddy** publishes HTTP for bootstrap and local HTTPS for browser access. It
   starts from `caddy/boot.json`, which only opens its admin API on a Unix
   socket in the `caddy-admin` volume that only the Hub and Caddy mount.
   (Caddy joins every App's network, and its admin API has no
@@ -23,8 +21,7 @@ setup asks for the tunnel token and domain, then carries you to
   on every Hub start and whenever an App is installed.
 - **Apps** are started by the Hub through the Docker socket, which is mounted
   into the Hub. Each App gets its own network, joined by its containers,
-  Caddy and PostgreSQL, and is served at `https://<app>.<domain>` through the
-  Tunnel. Inside the Core, the Hub reaches every App (health checks, Notices),
+  Caddy and PostgreSQL, and is served at `https://<app>.<domain>` on the selected routes. Inside the Core, the Hub reaches every App (health checks, Notices),
   and Apps' servers reach the Hub's issuer, over plain HTTP at Caddy's
   `http://caddy:8082`, which is never published: an App reaches it at
   `http://<the Hub's own name>:8082`, and each App at its home address
@@ -83,10 +80,11 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HUB_HOSTS` | `hub.home.arpa` | Comma-separated names or IP addresses of the Hub inside the Core. Its first name is the one Apps' servers reach the Hub's issuer by. |
 | `OLLINONE_HOME_NETWORKS` | *(see below)* | Comma-separated CIDRs counted as the home network. |
 | `OLLINONE_DB_PASSWORD` | `hub` | Password of the Hub's PostgreSQL user. The Hub signs in over a Unix socket only it shares with PostgreSQL; `postgres/pg_hba.conf` refuses this user over the network, which every App can reach. |
+| `OLLINONE_HTTPS_PUBLISH` | `443:443` | Caddy local HTTPS. Browser origins require port 443. |
 | `OLLINONE_HTTP_PUBLISH` | `80:80` | Docker port publishing for Caddy's Core address. |
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
-| `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; browsers reach Apps at `<app>.<the Tunnel's domain>`. |
+| `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; also used locally unless a Tunnel domain is selected. |
 | `OLLINONE_OFFICIAL_SOURCE_KEY` / `OLLINONE_COMMUNITY_SOURCE_KEY` | unset | Trusted Minisign Ed25519 public key for each Source, base64 line only. Obtain independently from the maintainer. An unset key prevents that Source from listing Apps. [Sign and migrate packages](../docs/app-package.md#publishing-a-signed-package) before upgrading. |
 | `OLLINONE_OFFICIAL_SOURCE` / `OLLINONE_COMMUNITY_SOURCE` | OllinOne's fixed addresses (see `internal/sources`) | Git URLs of the Sources the Shop lists; `off` leaves one out. A path on the Hub's disk must be a bare repository. |
 | `OLLINONE_SOURCES_REFRESH_INTERVAL` | `1h` | How often the Hub fetches both Sources again, so new Apps and versions appear on their own. An App installed from the Community Source switches to the Official Source once promoted there, keeping its App Data. |
@@ -97,7 +95,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_DOCKER_SOCKET` | `/var/run/docker.sock` | The Docker socket on the machine. |
 | `OLLINONE_CLOUDFLARED_IMAGE` | a pinned `cloudflare/cloudflared` | The cloudflared image the Hub runs for the Tunnel. |
 | `OLLINONE_TUNNEL_CHECK_TIMEOUT` | `30s` | How long a new Cloudflare Tunnel may take to connect before the Hub gives up and saves nothing. |
-| `OLLINONE_SETUP_TOKEN_LIFETIME` | `10m` | How long the one-time link that carries the Admin's browser from the Core's address to `https://hub.<domain>` works during first-run setup, and how long a change of token or domain, from settings or Tunnel Repair, waits for a browser to reach the Hub before everything goes back. |
+| `OLLINONE_SETUP_TOKEN_LIFETIME` | `10m` | How long the one-time link that carries the Admin's browser to the local HTTPS setup page works during first-run setup, and how long a change of token or domain, from settings or Tunnel Repair, waits for a browser to reach the Hub before everything goes back. |
 | `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Tunnel Repair at the Core's own address, on the home network. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup before it raises an Alert. |
@@ -122,17 +120,37 @@ The Hub and Caddy have health checks. The Hub is healthy once it has
 configured Caddy and reaches its database (`GET /api/v1/health` answers 200);
 a Core rolls back an update whose containers do not get healthy.
 
-## The Tunnel
+## Local setup and device trust
 
-Every device reaches the Hub through its Tunnel (ADR 0012): a tunnel the
-Admin creates in their own Cloudflare account, at their own domain. First-run
-setup starts at the Core's own address over plain HTTP (Caddy's port 80),
-from the home network only: the Admin pastes the tunnel token, types the
-domain, adds the two routes the Hub shows, and follows a one-time link to
-`https://hub.<domain>`, which proves the routes work. There they create the
-first Admin; from then on the Core's address only sends browsers to
-`https://hub.<domain>`. Caddy tells the Hub which door each request came
-in by (`X-Ollinone-Door`: `core`, `tunnel` or `internal`).
+Point `hub.home.arpa` and `*.hub.home.arpa` at the Core IP on your
+router. For a single device without wildcard DNS, map the Hub and each
+App name (for example `notes.hub.home.arpa`) to the Core IP in its hosts
+file. No DNS API credential is needed.
+
+From a trusted console at the Core, verify the SHA-256 fingerprint independently.
+
+```sh
+docker compose -f deploy/compose.yaml exec -T caddy cat /data/caddy/pki/authorities/local/root.crt | openssl x509 -noout -fingerprint -sha256
+```
+
+Compare with `openssl x509 -in ollinone-hub-root.crt -noout -fingerprint -sha256`
+on the device before installing. Never trust the download on HTTP alone.
+Import only that verified root into the device's trusted authorities for
+websites. Anyone with its private key could impersonate other sites.
+Open `https://hub.home.arpa/setup`. Stop on any certificate warning.
+Use the same root for every App. For each additional local device, open
+`http://<Core IP>/trust` and repeat enrollment.
+Keep the caddy-data volume safe and remove retired roots from all devices.
+
+## Optional Tunnel
+
+Choose Tunnel for remote use. Cloudflare can see requests on that route.
+Enter the token and domain on local HTTPS. Add the displayed Cloudflare
+routes and open the public Hub from outside to check them before finishing
+locally. For both routes, point `hub.<domain>` and `*.<domain>` locally
+at the Core and keep the public records on Cloudflare. For Tunnel-only
+access sign in again at the public address after setup. Existing Tunnel
+installations keep their settings and stay Tunnel-only on upgrade.
 
 The Hub runs cloudflared itself, as a container named `<project>-cloudflared`
 on the platform's `hub` network (`OLLINONE_PLATFORM_NETWORK`, set by
