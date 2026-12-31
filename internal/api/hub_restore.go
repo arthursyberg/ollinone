@@ -26,10 +26,11 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		backup.DestinationSettings
-		Password        string `json:"password"`
-		SecretAccessKey string `json:"secretAccessKey"`
-		BackupKey       string `json:"backupKey"`
-		Backup          string `json:"backup"`
+		Review          map[string]string `json:"review"`
+		Password        string            `json:"password"`
+		SecretAccessKey string            `json:"secretAccessKey"`
+		BackupKey       string            `json:"backupKey"`
+		Backup          string            `json:"backup"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -52,7 +53,8 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == backup.KindS3 {
 		secret = in.SecretAccessKey
 	}
-	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, keep)
+	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, keep, in.Review)
+	var review *backup.RestoreReview
 	var bad *backup.InvalidDestinationError
 	var unreachable *backup.DestinationTestError
 	switch {
@@ -62,6 +64,11 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 			f.Flush()
 		}
 		s.Restart()
+	case errors.As(err, &review):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  map[string]string{"code": "restore_review", "message": review.Error()},
+			"backup": review.Snapshot.ID, "backupTakenAt": review.Snapshot.TakenAt, "historyAt": review.HistoryAt, "users": review.Users,
+		})
 	case errors.Is(err, backup.ErrWrongKey):
 		writeError(w, http.StatusUnprocessableEntity, "wrong_backup_key",
 			"that backup key does not open the backups there: type it as your Recovery Kit shows it")

@@ -287,3 +287,48 @@ func TestAHubRestoredOntoANewDomainBringsItsAppsBackThere(t *testing.T) {
 		t.Fatalf("the App still answers at the backup's domain: %s %s", r.Status, r.Body)
 	}
 }
+
+func TestOfflineHistoryRequiresReview(t *testing.T) {
+	t.Parallel()
+	folders := t.TempDir()
+	drive := filepath.Join(folders, "drive")
+	if err := os.Mkdir(drive, 0777); err != nil {
+		t.Fatal(err)
+	}
+	opts := []harness.Option{harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders)}
+	old := harness.Start(t, opts...)
+	t.Cleanup(func() { onHost(t, old.Project(), folders, "rm -rf /dest/*") })
+	ana := setUpAdminWithSecondFactor(t, old, "ana")
+	wantStatus(t, "adding drive", setDestination(ana.client, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
+	takeBackup(t, ana.client)
+	onHost(t, old.Project(), drive, "cp /dest/ollinone-backups/deletions.enc /dest/previous")
+	invite(t, old, ana.client, "bo", "bo's long password")
+	takeBackup(t, ana.client)
+	onHost(t, old.Project(), drive, "mv /dest/previous /dest/ollinone-backups/deletions.enc")
+	fresh := harness.Start(t, opts...)
+	c := fresh.SetupClient(t).WithTimeout(3 * time.Minute)
+	body := map[string]any{"backupKey": ana.backupKey, "kind": "folder", "path": drive}
+	restore := func() *harness.Response { return c.Post("/api/v1/setup/restore", body) }
+	r := restore()
+	wantStatus(t, "review stale history", r, http.StatusConflict)
+	var review struct {
+		Backup                   string
+		BackupTakenAt, HistoryAt time.Time
+		Users                    []string
+	}
+	r.JSON(t, &review)
+	if review.HistoryAt.IsZero() || !review.HistoryAt.Before(review.BackupTakenAt) || !slices.Equal(review.Users, []string{"bo", "personal"}) {
+		t.Fatalf("wrong review: %+v", review)
+	}
+	body["backup"] = review.Backup
+	decisions := map[string]string{"personal": "keep"}
+	body["review"] = decisions
+	wantStatus(t, "partial review", restore(), http.StatusConflict)
+	decisions["bo"] = "erase"
+	wantStatus(t, "complete review", restore(), http.StatusAccepted)
+	if st := waitRestored(t, fresh); st.Restore.State != "restored" {
+		t.Fatalf("restore: %+v", st.Restore)
+	}
+	wantError(t, "excluded login", signIn(fresh.Client(t), map[string]string{"username": "bo", "password": "bo's long password"}), 401, "bad_credentials")
+	signedInClient(t, fresh, "personal", personalPassword)
+}
