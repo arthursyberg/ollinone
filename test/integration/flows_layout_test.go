@@ -209,7 +209,6 @@ func toJSON(ss []string) string {
 }
 
 func TestSignInFlowFits(t *testing.T) {
-	t.Parallel()
 
 	hub := harness.Start(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "alexander-maximilian-von-longname")
@@ -284,7 +283,6 @@ func TestSignInFlowFits(t *testing.T) {
 }
 
 func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
-	t.Parallel()
 
 	const longUsername = "alexander-maximilian-von-longname"
 	const userName = "constantine-bartholomew-member"
@@ -522,7 +520,6 @@ func waitForAlert(t *testing.T, b *harness.Browser) {
 }
 
 func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
-	t.Parallel()
 
 	const longDomain = "very-long-household-domain-name-for-layout.ollinone-test.example"
 	const longRepairKey = repairKey + "-very-long-comment-on-laptop.local"
@@ -782,7 +779,6 @@ func waitForFlowTextOrRetry(t *testing.T, b *harness.Browser, substr, submitSel 
 }
 
 func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
-	t.Parallel()
 
 	const longDomain = "very-long-household-domain-name-for-repair.ollinone-test.example"
 

@@ -110,7 +110,6 @@ func TestLegacyMultipleAdmins(t *testing.T) {
 func TestLegacyMigrationBrowser(t *testing.T) {
 	for _, theme := range []string{"light", "dark"} {
 		t.Run(theme, func(t *testing.T) {
-			t.Parallel()
 			hub := harness.Start(t)
 			ana := setUpAdminWithSecondFactor(t, hub, "ana")
 			legacyHousehold(t, hub, "'ana'")

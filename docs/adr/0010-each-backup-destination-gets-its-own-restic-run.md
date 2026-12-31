@@ -9,3 +9,9 @@ A nightly backup goes to the Hub's disk, an external drive or network share, and
 - A drive or share is mounted by Docker only for the length of each restic run (a volume made and removed around it), so it can be unplugged between backups. An SMB password is passed in that volume's options, so Docker holds it while the volume exists.
 - The backup runner joins Docker's default bridge network only for a bucket; for every other destination it has no network.
 - restic retries a destination that refuses it (wrong key, missing bucket) for many minutes, so testing a destination before saving it gives up after 90 seconds and shows restic's last complaint.
+
+## Deletion history and completion
+
+After each full snapshot and its retention pass, the Hub reads the latest committed Deletion Tombstone Log. It publishes the authenticated ciphertext as `deletions.enc` at the repository root, outside restic snapshots. This includes authenticated empty history. Pre-update snapshots remain rollback points only.
+
+For a volume the runner renames a temporary file in the same directory. For S3 a digest-pinned rclone runner uploads the object under the destination prefix. Both receive only the encrypted export as input. A failed sync raises that destination's backup Alert and leaves the previous successful recovery point unchanged. The destination list reports the last complete snapshot's own restic ID and start time separately from the completion time. Earlier backups can lack this metadata.

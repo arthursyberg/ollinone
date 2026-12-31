@@ -244,7 +244,7 @@ func waitForRole(t *testing.T, b *harness.Browser, role, name string) {
 	var href, bodyText string
 	ensureRoleHelper(t, b)
 	b.Eval(`window.__ollinRole.listVisible()`, &visible)
-	b.Eval(`location.href`, &href)
+	b.Eval(`location.origin + location.pathname`, &href)
 	b.Eval(`(document.body && document.body.innerText || '').slice(0, 400)`, &bodyText)
 	t.Fatalf("role %q name %q did not appear within 30s (url=%s)\nvisible controls: %v\nbody: %q", role, name, href, visible, bodyText)
 }
@@ -398,10 +398,8 @@ func assertActiveFocusVisible(t *testing.T, b *harness.Browser) string {
 }
 
 func TestMainTasksTouch320(t *testing.T) {
-	t.Parallel()
 
 	t.Run("first_run_setup", func(t *testing.T) {
-		t.Parallel()
 		hub := harness.Start(t, harness.WithoutTunnel())
 		b := hub.Browser(t)
 		b.Run(emulation.SetTouchEmulationEnabled(true))
@@ -446,7 +444,6 @@ func TestMainTasksTouch320(t *testing.T) {
 	})
 
 	t.Run("signed_in_journeys", func(t *testing.T) {
-		t.Parallel()
 		hub := harness.Start(t, harness.WithEnv("OLLINONE_DISK_ALERT_PERCENT", "0.01"))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 		waitForAlerts(t, fa.client, func(a alertsBody) bool { return len(a.Alerts) > 0 })
@@ -508,7 +505,6 @@ func TestMainTasksTouch320(t *testing.T) {
 	})
 
 	t.Run("install_and_open_app", func(t *testing.T) {
-		t.Parallel()
 		source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 		hub := harness.Start(t, harness.WithCommunitySource(source))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
@@ -552,10 +548,8 @@ func TestMainTasksTouch320(t *testing.T) {
 }
 
 func TestMainTasksKeyboard1280(t *testing.T) {
-	t.Parallel()
 
 	t.Run("signed_in_journeys", func(t *testing.T) {
-		t.Parallel()
 		hub := harness.Start(t, harness.WithEnv("OLLINONE_DISK_ALERT_PERCENT", "0.01"))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 		waitForAlerts(t, fa.client, func(a alertsBody) bool { return len(a.Alerts) > 0 })
@@ -626,7 +620,6 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 	})
 
 	t.Run("install_and_open_app", func(t *testing.T) {
-		t.Parallel()
 		source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 		hub := harness.Start(t, harness.WithOfficialSource(source))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
@@ -731,7 +724,6 @@ func checkInstallPage(t *testing.T, b *harness.Browser, review ...string) {
 // signed-in User on the Hub's handoff page. The approval and all responses
 // still come from the real Hub.
 func TestAppSignInRecoversAfterInterruptedReads(t *testing.T) {
-	t.Parallel()
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithCommunitySource(source))
 	if r := install(signedInAdmin(t, hub), notesID); r.StatusCode != http.StatusCreated {
@@ -740,12 +732,16 @@ func TestAppSignInRecoversAfterInterruptedReads(t *testing.T) {
 	b := hub.Browser(t)
 	b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
 	stubFetch(t, b, `
-		const path = new URL(url, location.origin).pathname;
-		if (location.pathname === "/app-sign-in" && (init?.method ?? "GET") === "GET" &&
-		    (path === "/api/v1/session" || path.startsWith("/api/v1/app-sign-in/"))) {
+		const target = new URL(url, location.origin);
+		const request = new URLSearchParams(location.search).get("request");
+		const method = init?.method ?? input?.method ?? "GET";
+		if (location.pathname === "/app-sign-in" && request && method === "GET" &&
+		    target.origin === location.origin &&
+		    (target.pathname === "/api/v1/session" ||
+		     target.pathname === "/api/v1/app-sign-in/" + encodeURIComponent(request))) {
 			const lost = window.lostReads ??= new Set();
-			if (!lost.has(path)) {
-				lost.add(path);
+			if (!lost.has(target.pathname)) {
+				lost.add(target.pathname);
 				throw new TypeError("Failed to fetch");
 			}
 		}

@@ -113,14 +113,16 @@ type destinationJSON struct {
 	backup.DestinationSettings
 	Description string `json:"description"`
 	// HasSecret says a password or secret key is kept; it is never shown.
-	HasSecret     bool       `json:"hasSecret"`
-	AddedAt       *time.Time `json:"addedAt"`
-	LastSuccessAt *time.Time `json:"lastSuccessAt"`
-	LastFailureAt *time.Time `json:"lastFailureAt"`
-	LastError     string     `json:"lastError"`
-	LastTestAt    *time.Time `json:"lastTestAt"`
-	LastTestApp   string     `json:"lastTestApp"`
-	LastTestError string     `json:"lastTestError"`
+	HasSecret      bool       `json:"hasSecret"`
+	AddedAt        *time.Time `json:"addedAt"`
+	LastSuccessAt  *time.Time `json:"lastSuccessAt"`
+	LastSnapshotID string     `json:"lastSnapshotId"`
+	LastSnapshotAt *time.Time `json:"lastSnapshotAt"`
+	LastFailureAt  *time.Time `json:"lastFailureAt"`
+	LastError      string     `json:"lastError"`
+	LastTestAt     *time.Time `json:"lastTestAt"`
+	LastTestApp    string     `json:"lastTestApp"`
+	LastTestError  string     `json:"lastTestError"`
 }
 
 // listDestinations answers where backups go (the Hub's disk first) and how
@@ -136,6 +138,7 @@ func (s *server) listDestinations(w http.ResponseWriter, r *http.Request) {
 	for _, d := range ds {
 		out = append(out, destinationJSON{Name: d.Name, DestinationSettings: d.Settings, Description: d.Settings.Describe(),
 			HasSecret: d.HasSecret, AddedAt: d.AddedAt,
+			LastSnapshotID: d.Status.LastSnapshotID, LastSnapshotAt: d.Status.LastSnapshotAt,
 			LastSuccessAt: d.Status.LastSuccessAt, LastFailureAt: d.Status.LastFailureAt, LastError: d.Status.LastError,
 			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError})
 	}
