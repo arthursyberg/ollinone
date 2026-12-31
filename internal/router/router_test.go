@@ -43,6 +43,23 @@ func config(t *testing.T, tunnelHub string, apps []AppRoute) map[string]any {
 
 var notes = AppRoute{AppID: "org.example.notes", Host: "notes.hub.home.arpa", TunnelHost: "notes.example.com", Upstream: "notes-web.notes:8080"}
 
+func TestInternalOnlyAppReceivesNoticesWithoutBrowserAccess(t *testing.T) {
+	app := notes
+	app.InternalOnly = true
+	for _, domain := range []string{"", "hub.example.com"} {
+		servers := config(t, domain, []AppRoute{app})
+		for _, door := range []string{"local", "tunnel", "internal"} {
+			hosts := hostsOf(t, servers[door].(map[string]any))
+			if slices.Contains(hosts, app.Host) != (door == "internal") || slices.Contains(hosts, app.TunnelHost) {
+				t.Fatalf("domain %q: unexpected %s hosts during deletion replay: %v", domain, door, hosts)
+			}
+		}
+	}
+	if !slices.Contains(hostsOf(t, config(t, "", []AppRoute{notes})["local"].(map[string]any)), notes.Host) {
+		t.Fatal("local route missing after replay")
+	}
+}
+
 func TestBeforeTheDomainIsSetTheTunnelServesNothing(t *testing.T) {
 	servers := config(t, "", []AppRoute{notes})
 	tunnel, ok := servers["tunnel"].(map[string]any)

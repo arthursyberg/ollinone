@@ -84,6 +84,9 @@ const (
 type AppRoute struct {
 	// AppID is the App's id, used to name the route.
 	AppID string
+	// InternalOnly reserves access for the Hub while an App installs or
+	// processes deletion Notices after a restore.
+	InternalOnly bool
 	// Host is the App's own address, such as notes.hub.home.arpa.
 	Host string
 	// TunnelHost is the App's address under the Admin's own domain, such
@@ -225,6 +228,10 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		// The exact App id: Caddy refuses the whole config if two routes
 		// share an @id.
 		id := "app-" + a.AppID
+		routes = append(routes, appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}"))
+		if a.InternalOnly {
+			continue
+		}
 		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
 			tunnelRoutes = append(tunnelRoutes, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))
 		}
@@ -237,7 +244,6 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 			route["match"] = []obj{{"host": []string{host}, "remote_ip": obj{"ranges": r.cfg.HomeRanges}, "not": []obj{{"header": obj{"Cf-Connecting-Ip": []string{"*"}}}}}}
 			local = append(local, route)
 		}
-		routes = append(routes, appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}"))
 	}
 
 	noAutoHTTPS := obj{"disable": true}

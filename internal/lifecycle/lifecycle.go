@@ -421,6 +421,7 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 		if err := r.Scan(&a.AppID, &a.Host, &upstream, &public); err != nil {
 			return a, err
 		}
+		a.InternalOnly = !public
 		if public {
 			a.TunnelHost = l.tunnelHost(a.Host)
 		}
