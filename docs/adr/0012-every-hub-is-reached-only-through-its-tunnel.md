@@ -1,5 +1,7 @@
 # Every Hub is reached only through its Tunnel
 
+Superseded for setup and browser access by [ADR 0018](0018-home-network-setup.md).
+
 Supersedes ADR 0009, and amends ADR 0001, ADR 0004 and ADR 0011.
 
 Every Hub is reached through a Cloudflare Tunnel in the Admin's own Cloudflare account, at home and away alike, at `hub.<domain>` and `<address>.<domain>`. First-run setup asks for the tunnel token before anything else, over plain HTTP at the Core's IP address and only from the home network; once setup finishes that door closes, and opens again only for Tunnel Repair: while the Tunnel has been down for a few minutes, and still only from the home network. The Hub has no certificate authority of its own: Cloudflare's edge ends HTTPS for every browser, and inside the Core, Apps and the Hub talk plain HTTP over Docker networks that never leave the machine, through a Caddy listener no Core publishes, where the Hub serves only its issuer: Apps' servers discover it there, at the Hub's own name, and the document they get keeps the one issuer while naming the endpoints a server calls at that internal address. The OpenID Connect issuer is always `https://hub.<domain>/oidc`, and moves only when an Admin moves the Hub to another domain, in settings or Tunnel Repair: every App then restarts with its new addresses, and earlier sessions and tokens stop being accepted.

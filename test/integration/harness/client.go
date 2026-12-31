@@ -2,6 +2,8 @@ package harness
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -189,4 +191,15 @@ func (c *Client) Cookies() []*http.Cookie {
 func (c *Client) SetCookies(cookies []*http.Cookie) {
 	u, _ := url.Parse(c.base)
 	c.http.Jar.SetCookies(u, cookies)
+}
+
+// Local trusts only this Core's public root in an isolated client.
+func (h *Hub) Local(t testing.TB) *Client {
+	t.Helper()
+	r := h.Home(t).Get("/trust/ollinone-hub-root.crt")
+	pool := x509.NewCertPool()
+	if r.StatusCode != 200 || !pool.AppendCertsFromPEM(r.Body) {
+		t.Fatalf("Home Network CA: %s %s", r.Status, r.Body)
+	}
+	return h.newClient(t, "https://"+h.HomeHost, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: &tls.Config{RootCAs: pool}})
 }

@@ -41,10 +41,10 @@ export function TunnelPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Tunnel"
-        lede="Every device reaches the Hub and every App through a Cloudflare Tunnel in your own Cloudflare account, at home and away alike."
+        lede="A Cloudflare Tunnel provides remote access to the Hub and Apps."
       />
       <LoadedView value={data} retry={reload}>
-        {(d) => <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
+        {(d) => !d.tunnel.domain ? <p>Home Network only. No Tunnel is configured.</p> : <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
       </LoadedView>
     </div>
   );

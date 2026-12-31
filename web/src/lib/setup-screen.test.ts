@@ -14,26 +14,20 @@ const atCore: SetupStatus = {
   claimed: false,
   connected: false,
 };
-const atHub: SetupStatus = { ...atCore, step: "admin", door: "tunnel", homeNetwork: false, claimed: true, connected: true };
+const atHub: SetupStatus = { ...atCore, step: "admin", door: "local", homeNetwork: true, claimed: true, connected: true };
 const done: SetupStatus = { ...atHub, step: "done", open: false };
 
-test("the Core's address takes the Admin through the Tunnel steps", () => {
-  assert.equal(setupScreen(atCore, false), "token");
-  assert.equal(setupScreen({ ...atCore, step: "domain" }, false), "domain");
-  assert.equal(setupScreen({ ...atCore, step: "verify" }, false), "routes");
-});
-
-test("away from the home network the Core's address offers no step", () => {
+test("only local HTTPS offers setup and restore", () => {
+  assert.equal(setupScreen(atCore, false), "trust");
+  assert.equal(setupScreen({ ...atCore, step: "admin", claimed: true }, false), "trust");
   assert.equal(setupScreen({ ...atCore, homeNetwork: false }, false), "not-home");
-});
-
-test("once a browser arrived through the Tunnel, the Core's address sends the Admin on to the Hub's", () => {
-  assert.equal(setupScreen({ ...atCore, step: "admin" }, false), "reachable");
-});
-
-test("at the Hub's address only the browser that followed the setup link goes on", () => {
+  assert.equal(setupScreen({ ...atHub, door: "tunnel" }, false), "not-home");
+  assert.equal(setupScreen({ ...atHub, homeNetwork: false }, false), "not-home");
+  assert.equal(setupScreen({ ...atHub, step: "tunnel" }, false), "token");
+  assert.equal(setupScreen({ ...atHub, step: "domain" }, false), "domain");
+  assert.equal(setupScreen({ ...atHub, step: "verify" }, false), "routes");
   assert.equal(setupScreen(atHub, false), "admin");
-  assert.equal(setupScreen({ ...atHub, claimed: false }, false), "unclaimed");
+  assert.equal(setupScreen({ ...atHub, claimed: false, local: true }, false), "token");
 });
 
 test("a Hub Restore shows whatever step setup is at, until it ends", () => {

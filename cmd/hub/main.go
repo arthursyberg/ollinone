@@ -89,9 +89,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var tun *tunnel.Service
 	rt := router.New(router.Config{
+		LocalAccess: func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
 		CaddyAdmin:  cfg.CaddyAdmin,
 		HubHosts:    cfg.HubHosts,
+		HomeRanges:  home.Ranges(),
 		HubUpstream: cfg.HubUpstream,
 	})
 	var srcs []sources.Source
@@ -141,7 +144,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer connector.Close()
-	tun := tunnel.New(tunnel.Config{
+	tun = tunnel.New(tunnel.Config{
 		DB: db, Box: box, Connector: connector, CheckTimeout: cfg.TunnelCheckTimeout,
 		SetupTokenLifetime: cfg.SetupTokenLifetime, RepairAfter: cfg.TunnelRepairAfter, Log: log,
 		Trial: func(ctx context.Context, domain string) error {
@@ -220,6 +223,9 @@ func run(log *slog.Logger) error {
 	updateStatus := updates.Reader{Path: cfg.UpdateStatusFile}
 	handler := api.New(api.Deps{
 		Web:                 web.Dist(),
+		LocalURL:            hubURL(cfg.HubName, ""),
+		AppDomain:           cfg.AppDomain,
+		RootCertificate:     rt.RootCertificate,
 		Identity:            users,
 		OIDC:                oidc,
 		Restrictions:        restricted,

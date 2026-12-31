@@ -29,8 +29,10 @@ The one SSH key that may log in to a **Core** as its superuser, from the **Home 
 _Avoid_: SSH key, authorized key, root key, admin key
 
 **Tunnel**:
-How every device reaches a **Hub** and every **App**, at home and away alike: at the **Admin**'s own domain, through a Cloudflare Tunnel in the **Admin**'s own Cloudflare account. Set up as the first step of first-run setup and never turned off; an **Admin** can later change its token or move the **Hub** to another domain. Without the internet the **Hub** cannot be reached. Cloudflare can see the traffic that passes through it.
-_Avoid_: Remote access, port forwarding, external access, cloud access
+An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose local access, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
+
+**Local access**:
+HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
 
 **Tunnel Repair**:
 Giving a **Hub** a new tunnel token while its **Tunnel** is down and nobody can reach it, from a page at the **Core**'s own address that appears only then, only on the home network, and only for the recovery code from the **Recovery Kit**.
@@ -122,7 +124,7 @@ The weekly proof that a **Backup Destination**'s backups can be read back: the *
 _Avoid_: Restore test, backup verification, drill
 
 **Hub Restore**:
-Bringing a whole **Hub** back from a **Backup Destination** onto a freshly installed **Core**, after the machine it ran on died: once first-run setup has set up the **Tunnel**, an **Admin** chooses it instead of creating the first **Admin**, with the backup key from the **Recovery Kit**. **Users**, settings, installed **Apps** with their **App Data**, kept **App Data** of **Uninstalled** **Apps** and secrets all come back, and every **App** erases deleted **Users** again. The restored **Hub** keeps the **Tunnel** set up on the fresh **Core**, not the backup's, so it may be on another domain: every **App** then comes back at that domain's addresses.
+Bringing a whole **Hub** back from a **Backup Destination** onto a freshly installed **Core**, after the machine it ran on died: once first-run setup has chosen access, an **Admin** chooses it instead of creating the first **Admin**, with the backup key from the **Recovery Kit**. **Users**, settings, installed **Apps** with their **App Data**, kept **App Data** of **Uninstalled** **Apps** and secrets all come back, and every **App** erases deleted **Users** again. The restored **Hub** keeps the access settings chosen on the fresh **Core**, not the backup's, so it may be on another domain: every **App** then comes back at that domain's addresses.
 _Avoid_: Disaster recovery, full restore, migration
 
 **Purge**:

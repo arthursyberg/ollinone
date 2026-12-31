@@ -17,13 +17,15 @@ import (
 
 // Config is what the Router needs to know to build Caddy's config.
 type Config struct {
+	LocalAccess func(context.Context) (bool, error)
 	// CaddyAdmin is the path of the Unix socket Caddy's admin API listens
 	// on. A socket rather than a port, because Caddy joins every App's
 	// network and the admin API has no authentication: an App must never
 	// reach it.
 	CaddyAdmin string
 	// HubHosts are the addresses the Hub is served at (names or IPs).
-	HubHosts []string
+	HubHosts   []string
+	HomeRanges []string
 	// HubUpstream is where Caddy reaches the Hub (see Upstream).
 	HubUpstream string
 }
@@ -64,13 +66,15 @@ func InternalURL(hubName string) string {
 //
 //   - DoorCore: the Core's own address over plain HTTP, where first-run
 //     setup starts;
-//   - DoorTunnel: the Tunnel, the way every browser reaches the Hub;
+//   - DoorTunnel: the optional Tunnel;
+//   - DoorLocal: Home Network HTTPS;
 //   - DoorInternal: Caddy's server inside the Core (InternalPort), which
 //     only the Core itself and Apps' servers reach.
 const DoorHeader = "X-Ollinone-Door"
 
 // The doors a request can reach the Hub by (see DoorHeader).
 const (
+	DoorLocal    = "local"
 	DoorCore     = "core"
 	DoorTunnel   = "tunnel"
 	DoorInternal = "internal"
@@ -157,7 +161,15 @@ func (r *Router) SetTrialHub(ctx context.Context, host string) error {
 // loadRetrying loads the config of the last Sync, retrying until Caddy's
 // admin API accepts it or ctx ends. r.mu is held.
 func (r *Router) loadRetrying(ctx context.Context) error {
-	body, err := json.Marshal(r.caddyConfig(r.tunnelHub, r.apps))
+	both := false
+	if r.tunnelHub != "" && r.cfg.LocalAccess != nil {
+		var err error
+		both, err = r.cfg.LocalAccess(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	body, err := json.Marshal(r.caddyConfig(r.tunnelHub, r.apps, both))
 	if err != nil {
 		return err
 	}
@@ -195,7 +207,7 @@ func (r *Router) load(ctx context.Context, body []byte) error {
 
 type obj = map[string]any
 
-func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute) obj {
+func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 	routes := []obj{hubRoute("hub", obj{"host": r.cfg.HubHosts}, r.cfg.HubUpstream, DoorInternal)}
 	tunnelRoutes := []obj{markTunnel()}
 	if tunnelHub != "" {
@@ -204,6 +216,11 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute) obj {
 	if r.trialHub != "" && r.trialHub != tunnelHub {
 		tunnelRoutes = append(tunnelRoutes, hubRoute("tunnel-trial-hub", obj{"host": []string{r.trialHub}}, r.cfg.HubUpstream, DoorTunnel))
 	}
+	hosts := r.cfg.HubHosts
+	if both {
+		hosts = append(append([]string{}, hosts...), tunnelHub)
+	}
+	local := []obj{hubRoute("local-hub", obj{"host": hosts}, r.cfg.HubUpstream, DoorLocal)}
 	for _, a := range apps {
 		// The exact App id: Caddy refuses the whole config if two routes
 		// share an @id.
@@ -211,12 +228,25 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute) obj {
 		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
 			tunnelRoutes = append(tunnelRoutes, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))
 		}
+		host := a.Host
+		if tunnelHub != "" {
+			host = a.TunnelHost
+		}
+		if tunnelHub == "" || (both && host != "" && host != tunnelHub) {
+			route := appRoute("local-"+id, host, a.Upstream, "https", "{http.request.remote.host}")
+			route["match"] = []obj{{"host": []string{host}, "remote_ip": obj{"ranges": r.cfg.HomeRanges}, "not": []obj{{"header": obj{"Cf-Connecting-Ip": []string{"*"}}}}}}
+			local = append(local, route)
+		}
 		routes = append(routes, appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}"))
 	}
-	// Caddy ends HTTPS nowhere: Cloudflare's edge ends it for every
-	// browser, and inside the Core everything is plain HTTP.
+
 	noAutoHTTPS := obj{"disable": true}
 	servers := obj{
+		"local": obj{
+			"listen":          []string{":443"},
+			"automatic_https": obj{"disable_redirects": true},
+			"routes":          append(local, notFound("local")),
+		},
 		"internal": obj{
 			"listen":          []string{fmt.Sprintf(":%d", InternalPort)},
 			"routes":          append(routes, notFound("internal")),
@@ -237,7 +267,9 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute) obj {
 	}
 	return obj{
 		"admin": obj{"listen": AdminListen(r.cfg.CaddyAdmin)},
-		"apps":  obj{"http": obj{"servers": servers}},
+		"apps": obj{"http": obj{"servers": servers},
+			"pki": obj{"certificate_authorities": obj{"local": obj{"install_trust": false}}},
+			"tls": obj{"automation": obj{"policies": []obj{{"issuers": []obj{{"module": "internal"}}}}}}},
 	}
 }
 
@@ -275,7 +307,7 @@ func appRoute(id, host, upstream, scheme, address string) obj {
 // HTTPS, as for Apps.
 func hubRoute(id string, match obj, upstream, door string) obj {
 	set := obj{DoorHeader: []string{door}}
-	if door == DoorTunnel {
+	if door == DoorTunnel || door == DoorLocal {
 		set["X-Forwarded-Proto"] = []string{"https"}
 	}
 	return proxyRoute(id, match, upstream, set)
@@ -311,4 +343,24 @@ func proxyRoute(id string, match obj, upstream string, setHeaders obj) obj {
 		route["match"] = []obj{match}
 	}
 	return route
+}
+
+// RootCertificate reads only the public PEM root over the private admin socket.
+func (r *Router) RootCertificate(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://caddy-admin/pki/ca/local", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var ca struct {
+		Root string `json:"root_certificate"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ca); err != nil || ca.Root == "" {
+		return "", fmt.Errorf("reading local root: %s (%v)", resp.Status, err)
+	}
+	return ca.Root, nil
 }

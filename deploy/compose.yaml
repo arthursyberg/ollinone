@@ -52,7 +52,7 @@ services:
       OLLINONE_VALKEY_PASSWORD_FILE: /run/valkey-admin/hub-password
       OLLINONE_SECRETS_KEY_FILE: /var/lib/ollinone/hub/secrets.key
       # The Tunnel: the Hub runs cloudflared itself, on this platform's hub
-      # network, from the first step of first-run setup on.
+      # network when the Admin chooses a Tunnel.
       OLLINONE_CLOUDFLARED_IMAGE: ${OLLINONE_CLOUDFLARED_IMAGE:-}
       OLLINONE_PLATFORM_NETWORK: ${COMPOSE_PROJECT_NAME}_hub
       OLLINONE_TUNNEL_CHECK_TIMEOUT: ${OLLINONE_TUNNEL_CHECK_TIMEOUT:-30s}
@@ -154,14 +154,15 @@ services:
     image: ${OLLINONE_CADDY_IMAGE:-caddy:2.11.9-alpine}
     restart: unless-stopped
     # The boot config only opens the admin API on its socket.
-    # Everything else (its plain-HTTP servers and routes) is pushed by the
-    # Hub. Caddy ends HTTPS nowhere: Cloudflare's edge does (ADR 0012).
+    # Everything else (its HTTP and HTTPS servers and routes) is pushed by the
+    # Hub. Caddy ends Home Network TLS.
     # --resume reloads the last config the Hub pushed after a Caddy restart.
     command: ["caddy", "run", "--config", "/etc/ollinone/caddy-boot.json", "--resume"]
-    # Only the Core's own address is published, for first-run setup. The
+    # Publish bootstrap HTTP and Home Network HTTPS. The
     # Tunnel's listener (8081) and the one inside the Core (8082) are not.
     ports:
       - "${OLLINONE_HTTP_PUBLISH:-80:80}"
+      - "${OLLINONE_HTTPS_PUBLISH:-443:443}"
     volumes:
       - ./caddy/boot.json:/etc/ollinone/caddy-boot.json:ro
       - caddy-admin:/run/caddy-admin

@@ -528,14 +528,19 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	const longRepairKey = repairKey + "-very-long-comment-on-laptop.local"
 
 	hub := harness.Start(t, harness.WithoutTunnel())
-	home := hub.Home(t)
+	home := hub.Local(t)
 
 	// 1. Core's own address (/setup): Connect, Your domain, Routes, Reachable.
 	b := hub.Browser(t)
 	b.Resize(1280, 800)
 	b.NavigateHome("/setup")
 	waitForFlowReady(t, b)
+	waitForFlowText(t, b, "Trust this Core")
+	checkAllViewports(t, b, "trust")
+	b.Resize(1280, 800)
+	b.Run(chromedp.Click(`a[href^="https://hub.home.arpa/setup"]`, chromedp.ByQuery))
 	waitForFlowText(t, b, "Connect your Tunnel")
+	b.Run(chromedp.Click(`input[type="checkbox"]`, chromedp.ByQuery))
 	checkAllViewports(t, b, "step1_connect")
 
 	// Open TokenGuide <details> and check it fits.
@@ -586,7 +591,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 		bUnclaimed.Resize(1280, 800)
 		bUnclaimed.Navigate("/setup")
 		waitForFlowReady(t, bUnclaimed)
-		waitForFlowText(t, bUnclaimed, "This Hub is not set up yet")
+		waitForFlowText(t, bUnclaimed, "Set your Hub up from home")
 		checkAllViewports(t, bUnclaimed, "unclaimed")
 	})
 	t.Run("not_home", func(t *testing.T) {
@@ -606,7 +611,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 		checkAllViewports(t, bNotHome, "not_home")
 	})
 
-	// Claim setup through the Tunnel using setup link.
+	// Claim setup on local HTTPS.
 	r := home.Post("/api/v1/setup/verify", nil)
 	wantStatus(t, "setup verify", r, http.StatusOK)
 	var link struct{ URL string }
@@ -622,9 +627,9 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 
 	// Check ReachableStep on the first browser at Core's own address.
 	b.Resize(1280, 800)
-	b.NavigateHome("/setup")
+	b.NavigateURL("https://" + hub.HomeHost + "/setup")
 	waitForFlowReady(t, b)
-	waitForFlowText(t, b, "Your Hub is reachable")
+	waitForFlowText(t, b, "Continue setup")
 	checkAllViewports(t, b, "core_reachable")
 
 	// 4. Hub Restore (/setup -> Restore from a backup).
@@ -668,7 +673,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	stubFetch(t, bRestoreWait, `
 		if (url.endsWith("/api/v1/setup") && (!init || !init.method || init.method === "GET")) {
 			return new Response(JSON.stringify({
-				open: true, step: "admin", claimed: true, connected: true,
+				open: true, step: "admin", claimed: true, connected: true, door: "local", homeNetwork: true,
 				canRestore: true, restore: { state: "restoring", backupTakenAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
 			}), { status: 200, headers: { "Content-Type": "application/json" } });
 		}
