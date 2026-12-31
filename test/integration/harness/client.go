@@ -201,5 +201,20 @@ func (h *Hub) Local(t testing.TB) *Client {
 	if r.StatusCode != 200 || !pool.AppendCertsFromPEM(r.Body) {
 		t.Fatalf("Home Network CA: %s %s", r.Status, r.Body)
 	}
-	return h.newClient(t, "https://"+h.HomeHost, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: &tls.Config{RootCAs: pool}})
+	// Caddy issues certificates asynchronously after accepting its config.
+	// Wait for a verified TLS handshake without retrying any setup writes.
+	config := &tls.Config{RootCAs: pool}
+	client := h.newClient(t, "https://"+h.HomeHost, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: config})
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		resp, err := client.http.Get(client.base + "/api/v1/setup")
+		if err == nil {
+			resp.Body.Close()
+			return client
+		}
+		if time.Now().After(deadline) || !strings.Contains(err.Error(), "tls: internal error") {
+			t.Fatalf("local TLS readiness: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
