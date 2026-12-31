@@ -30,7 +30,7 @@ func asList(v any) []any {
 func config(t *testing.T, tunnelHub string, apps []AppRoute) map[string]any {
 	t.Helper()
 	r := New(Config{CaddyAdmin: "/run/caddy.sock", HubHosts: []string{"hub.home.arpa"}, HubUpstream: Upstream("hub", "ollinone_hub", "8080")})
-	raw, err := json.Marshal(r.caddyConfig(tunnelHub, apps))
+	raw, err := json.Marshal(r.caddyConfig(tunnelHub, apps, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,23 @@ func config(t *testing.T, tunnelHub string, apps []AppRoute) map[string]any {
 }
 
 var notes = AppRoute{AppID: "org.example.notes", Host: "notes.hub.home.arpa", TunnelHost: "notes.example.com", Upstream: "notes-web.notes:8080"}
+
+func TestInternalOnlyAppReceivesNoticesWithoutBrowserAccess(t *testing.T) {
+	app := notes
+	app.InternalOnly = true
+	for _, domain := range []string{"", "hub.example.com"} {
+		servers := config(t, domain, []AppRoute{app})
+		for _, door := range []string{"local", "tunnel", "internal"} {
+			hosts := hostsOf(t, servers[door].(map[string]any))
+			if slices.Contains(hosts, app.Host) != (door == "internal") || slices.Contains(hosts, app.TunnelHost) {
+				t.Fatalf("domain %q: unexpected %s hosts during deletion replay: %v", domain, door, hosts)
+			}
+		}
+	}
+	if !slices.Contains(hostsOf(t, config(t, "", []AppRoute{notes})["local"].(map[string]any)), notes.Host) {
+		t.Fatal("local route missing after replay")
+	}
+}
 
 func TestBeforeTheDomainIsSetTheTunnelServesNothing(t *testing.T) {
 	servers := config(t, "", []AppRoute{notes})
@@ -109,7 +126,7 @@ func TestWhileADomainChangeIsVerifiedTheHubIsServedAtBothNames(t *testing.T) {
 	if err := r.SetTrialHub(t.Context(), "hub.example.org"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(r.caddyConfig("hub.example.com", []AppRoute{notes}))
+	raw, err := json.Marshal(r.caddyConfig("hub.example.com", []AppRoute{notes}, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,18 +153,8 @@ func TestAnAppCannotTakeTheHubsTunnelAddress(t *testing.T) {
 
 // Inside the Core, Apps' servers and the Hub itself reach the Hub and
 // every App at their home addresses over plain HTTP, on a port no Core
-// publishes. Caddy ends HTTPS nowhere and holds no certificate authority.
+// publishes.
 func TestInsideTheCoreEverythingIsPlainHTTP(t *testing.T) {
-	r := New(Config{CaddyAdmin: "/run/caddy.sock", HubHosts: []string{"hub.home.arpa", "192.168.1.188"}, HubUpstream: Upstream("hub", "ollinone_hub", "8080")})
-	raw, err := json.Marshal(r.caddyConfig("hub.example.com", []AppRoute{notes}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, gone := range []string{`"pki"`, `"tls"`, `"tls_connection_policies"`, `":443"`, `"certificate"`} {
-		if strings.Contains(string(raw), gone) {
-			t.Fatalf("Caddy's config still holds %s: %s", gone, raw)
-		}
-	}
 	servers := config(t, "hub.example.com", []AppRoute{notes})
 	internal := servers["internal"].(map[string]any)
 	if got := internal["listen"].([]any)[0]; got != ":8082" {
@@ -157,6 +164,9 @@ func TestInsideTheCoreEverythingIsPlainHTTP(t *testing.T) {
 		t.Fatalf("internal server hosts = %v", hosts)
 	}
 	for name, s := range servers {
+		if name == "local" {
+			continue
+		}
 		if ah, _ := s.(map[string]any)["automatic_https"].(map[string]any); ah["disable"] != true {
 			t.Fatalf("the %s server may turn on automatic HTTPS: %v", name, s)
 		}
@@ -190,7 +200,7 @@ func TestAppsWhoseIDsDifferOnlyInPunctuationGetTheirOwnRouteIDs(t *testing.T) {
 	raw, err := json.Marshal(r.caddyConfig("hub.example.com", []AppRoute{
 		{AppID: "org.a-b", Host: "one.hub.home.arpa", TunnelHost: "one.example.com", Upstream: "one:80"},
 		{AppID: "org.a.b", Host: "two.hub.home.arpa", TunnelHost: "two.example.com", Upstream: "two:80"},
-	}))
+	}, false))
 	if err != nil {
 		t.Fatal(err)
 	}

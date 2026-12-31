@@ -41,7 +41,7 @@ func errorCode(t *testing.T, r *harness.Response) string {
 func TestFirstRunSetupCreatesTheFirstAdminAndRecoveryKit(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	// The browser that arrived through the Tunnel with the setup link.
+	// The local HTTPS browser that claimed setup.
 	c := hub.SetupClient(t)
 
 	var status setupStatus

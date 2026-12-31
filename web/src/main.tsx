@@ -45,6 +45,7 @@ function App() {
       <Route path="/sign-in" element={<SignInPage />} />
       <Route path="/app-sign-in" element={<AppSignInPage />} />
       <Route path="/setup" element={<SetupPage />} />
+      <Route path="/trust" element={<SetupPage />} />
       <Route
         path="/recovery-kit"
         element={

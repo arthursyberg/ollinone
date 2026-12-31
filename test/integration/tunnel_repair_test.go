@@ -99,6 +99,7 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	t.Parallel()
 	hub := startForRepair(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	admin.client = signedInAgain(t, hub, admin.client)
 	home := hub.Home(t).WithTimeout(time.Minute)
 	token := harness.TunnelToken("n3w-s3cret")
 
@@ -266,6 +267,7 @@ func TestTunnelRepairIsOnlyForTheHomeNetwork(t *testing.T) {
 	t.Parallel()
 	hub := startForRepair(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	admin.client = signedInAgain(t, hub, admin.client)
 	takeTunnelDown(t, hub)
 	waitRepairOpen(t, hub.Home(t))
 	waitAlert(t, admin.client, hub.URL, true)

@@ -311,7 +311,7 @@ func (s *server) writeApps(w http.ResponseWriter, r *http.Request, hidden map[st
 	}
 	out := make([]appJSON, 0, len(apps))
 	for _, a := range apps {
-		if !hidden[a.ID] {
+		if !hidden[a.ID] && (!a.Replaying || currentUser(r).Role == identity.RoleAdmin) {
 			out = append(out, s.toAppJSON(a))
 		}
 	}

@@ -90,9 +90,12 @@ export interface SetupStatus {
   step: SetupStep;
   open: boolean;
   /** The door the page was reached by: the Core's own address, or the Tunnel. */
-  door: "core" | "tunnel" | "";
+  door: "core" | "local" | "tunnel" | "";
+  local?: boolean;
+  localUrl?: string;
+  appDomain?: string;
   homeNetwork: boolean;
-  /** Whether this browser arrived through the Tunnel with the setup link. */
+  /** Whether this local HTTPS browser holds the setup claim. */
   claimed: boolean;
   /** Whether the tunnel is connected to Cloudflare now. */
   connected: boolean;
@@ -428,12 +431,13 @@ async function signInRead<T>(path: string): Promise<T> {
 }
 
 export const api = {
-  setupStatus: () => call<SetupStatus>("GET", "/setup"),
+  setupStatus: () => call<SetupStatus>("GET", location.pathname === "/trust" ? "/setup?trust" : "/setup"),
   startSetup: (username: string, password: string, personalUsername: string, personalPassword: string) =>
     call<SetupStarted>("POST", "/setup", { username, password, personalUsername, personalPassword }),
   completeSetup: (setupToken: string, recoveryCode: string) =>
     call<{ user: User }>("POST", "/setup/complete", { setupToken, recoveryCode }),
-  setupTunnel: (token: string) => call<SetupStatus>("POST", "/setup/tunnel", { token }),
+  setupLocal: () => call<SetupStatus>("POST", "/setup/local"),
+  setupTunnel: (token: string, local: boolean) => call<SetupStatus>("POST", "/setup/tunnel", { token, local }),
   setupDomain: (domain: string) => call<SetupStatus>("POST", "/setup/domain", { domain }),
   setupLink: () => call<{ url: string }>("POST", "/setup/verify"),
   claimSetup: (token: string) => call<SetupStatus>("POST", "/setup/claim", { token }),

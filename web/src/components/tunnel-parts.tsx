@@ -103,9 +103,7 @@ function GuideLink({ href, children }: { href: string; children: React.ReactNode
 export function CloudflareCosts() {
   return (
     <p className="rounded-2xl bg-secondary px-4 py-3 text-[15px] leading-snug">
-      <strong>Cloudflare can see your traffic, and the Hub needs the internet.</strong> Every visit to the Hub, at home
-      too, goes through Cloudflare, which can see pages, files and sign-ins. Without the internet, or while Cloudflare is
-      down, no device can reach the Hub.
+      <strong>Cloudflare can see Tunnel traffic.</strong> This includes pages, files and sign-ins. The Tunnel requires internet access.
     </p>
   );
 }

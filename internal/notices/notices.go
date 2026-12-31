@@ -164,25 +164,20 @@ func QueueDeletion(ctx context.Context, tx pgx.Tx, userID int64) error {
 	return err
 }
 
-// Replay queues every erased User's deletion notice for appID again, as
-// if it had never been acknowledged, and delivers them now if the App is
-// installed. Run it after restoring the App's App Data from a backup,
-// which may hold data of Users deleted since. A failed delivery is
-// retried like any other.
-func (n *Notices) Replay(ctx context.Context, appID string) error {
-	_, err := n.db.Exec(ctx, `INSERT INTO notice_deliveries (user_id, app_id)
-		SELECT user_id, $1 FROM user_deletions WHERE erased_at IS NOT NULL
-		ON CONFLICT (user_id, app_id) DO UPDATE SET queued_at = now(), attempts = 0,
-			next_attempt_at = now(), last_error = NULL, confirmed_at = NULL`, appID)
-	if err != nil {
+// QueueReplay runs while the App is stopped or absent. Wait out any
+// in-flight acknowledgement for the old data before resetting the queue.
+func (n *Notices) QueueReplay(ctx context.Context, appID string) error {
+	defer n.lockApp(appID)()
+	return pgx.BeginFunc(ctx, n.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE apps SET replaying = true WHERE id = $1`, appID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO notice_deliveries (user_id, app_id)
+			SELECT user_id, $1 FROM user_deletions WHERE erased_at IS NOT NULL
+			ON CONFLICT (user_id, app_id) DO UPDATE SET queued_at = now(), attempts = 0,
+				next_attempt_at = now(), last_error = NULL, confirmed_at = NULL`, appID)
 		return err
-	}
-	var installed bool
-	if err := n.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE id = $1 AND state = 'installed')`,
-		appID).Scan(&installed); err != nil || !installed {
-		return err
-	}
-	return n.Deliver(ctx, appID)
+	})
 }
 
 // ErrUnconfirmed means an App did not acknowledge every notice it was
@@ -236,7 +231,7 @@ func (n *Notices) Run(ctx context.Context, interval time.Duration, erase func(co
 // due, each App in turn of its own, so one App that does not answer holds
 // up no other.
 func (n *Notices) deliverDue(ctx context.Context) error {
-	due, err := n.pending(ctx, `a.state = 'installed' AND d.next_attempt_at <= now()`)
+	due, err := n.pending(ctx, `a.state = 'installed' AND NOT a.stopped AND d.next_attempt_at <= now()`)
 	if err != nil {
 		return err
 	}

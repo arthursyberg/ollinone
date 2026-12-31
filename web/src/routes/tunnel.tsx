@@ -25,7 +25,7 @@ const watchEvery = 2000;
 /** Watched is a change under way: link is its one-time link, known only to the page that asked for it. */
 type Watched = { change: TunnelChange; link?: string };
 
-/** TunnelPage shows how every device reaches the Hub, and changes the Tunnel's token or domain. */
+/** TunnelPage shows optional remote access and changes the Tunnel's token or domain. */
 export function TunnelPage() {
   const [data, reload] = useLoad(async () => {
     const [tunnel, last] = await Promise.all([
@@ -41,10 +41,10 @@ export function TunnelPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Tunnel"
-        lede="Every device reaches the Hub and every App through a Cloudflare Tunnel in your own Cloudflare account, at home and away alike."
+        lede="A Cloudflare Tunnel provides remote access to the Hub and Apps."
       />
       <LoadedView value={data} retry={reload}>
-        {(d) => <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
+        {(d) => !d.tunnel.domain ? <p>Home Network only. No Tunnel is configured.</p> : <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
       </LoadedView>
     </div>
   );

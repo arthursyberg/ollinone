@@ -407,21 +407,9 @@ func TestMainTasksTouch320(t *testing.T) {
 
 		b.NavigateHome("/setup")
 
-		// Step 1: Tunnel token
-		tapAndTypeRole(t, b, "textbox", "Install command or tunnel token", harness.TunnelToken("ok"))
-		tapRole(t, b, "button", "Connect")
-
-		// Step 2: Domain
-		tapAndTypeRole(t, b, "textbox", "Domain", hub.Domain)
-		tapRole(t, b, "button", "Continue")
-
-		// Step 3: Routes -> Continue at your Hub (opens a new tab at https://hub.<domain>/setup?claim=...)
-		waitForRole(t, b, "button", "Continue at your Hub")
-		tapRole(t, b, "button", "Continue at your Hub")
-
-		hubTab := b.SwitchToTab("hub." + hub.Domain)
-		hubTab.Run(emulation.SetTouchEmulationEnabled(true))
-		hubTab.Resize(320, 568)
+		tapRole(t, b, "link", "Continue over HTTPS")
+		tapRole(t, b, "button", "Use Home Network only")
+		hubTab := b
 
 		// Step 4: Create the first Admin
 		tapAndTypeRole(t, hubTab, "textbox", "Admin username", "ana")

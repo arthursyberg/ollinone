@@ -2,8 +2,8 @@
 
 These tests start a real Hub with real Docker, PostgreSQL and Caddy and drive
 it only the way the outside world can: through the Hub API (`/api/v1/...`),
-the OIDC endpoints, and App routes, through the Tunnel as Cloudflare's edge
-would send them, or at the Core's own address for first-run setup. They never reach
+the OIDC endpoints and App routes over local HTTPS or through the Tunnel
+as Cloudflare's edge would send them. They never reach
 into a Hub module or assert on how Docker or Caddy were called.
 
 ## Running
@@ -52,9 +52,9 @@ What the harness gives you (`test/integration/harness`):
 - `harness.Start(t, opts...)` starts `deploy/compose.yaml` as its own Compose
   project with a random name and random `127.0.0.1` ports (Caddy's Tunnel
   listener included, which a Core never publishes), waits until the Hub
-  answers, and completes the Tunnel steps of first-run setup with the
+  answers, and selects both Home Network access and a Tunnel using the
   cloudflared stand-in at `harness.Domain`: the Hub then waits for its first
-  Admin at `https://hub.<harness.Domain>` (`hub.URL`). It removes containers,
+  Admin on local HTTPS. It removes containers,
   networks and volumes when the test ends. If the test failed, the stack's
   logs are printed first. Options: `harness.WithEnv("OLLINONE_...", value)`
   sets a Hub setting (any variable `deploy/compose.yaml` passes through),
@@ -70,21 +70,23 @@ What the harness gives you (`test/integration/harness`):
   redirects. `Get`, `Post`, `Do`, `DoWithHeaders` and `DoURL` return a fully
   read `*harness.Response`; `r.JSON(t, &v)` decodes it. `Cookies`/`SetCookies`
   move a session between clients.
-- `hub.SetupClient(t)` is an edge client holding the setup claim of the
+- `hub.SetupClient(t)` is a local HTTPS client holding the setup claim of the
   browser that followed the setup link: only it may create the first Admin
-  or start a Hub Restore.
+  or start a Hub Restore. After `WithoutTunnel()`, it selects local-only setup.
 - `hub.ClientAt(t, base)` is an edge client at another address, such as
   `https://hub.<another domain>` while an Admin moves the Hub there;
   `hub.MovedTo(domain)` records the move once it is verified, so `hub.URL`,
   new edge clients and the wait after a restart follow it.
 - `hub.Home(t)` is a client at the Core's own address over plain HTTP, from
-  the home network. The Hub has no certificate authority and nothing in the
-  stack speaks HTTPS: Cloudflare's edge, which the edge client plays, ends it.
+  the home network. Use it to enroll or start Tunnel Repair.
+- `hub.Local(t)` downloads this Core’s public root into an isolated certificate pool
+  and verifies Caddy’s HTTPS certificate for the Hub and every App. This avoids
+  any changes to host DNS or system trust.
 - `hub.Inside(t)` plays an App's server inside the Core: plain HTTP to
   Caddy's listener there (`http://<hub.HomeHost>:8082`, which a Core never
   publishes), where the Hub serves only its OpenID Connect issuer.
 - `hub.Browser(t)` launches a headless Chromium browser wired through a
-  local edge proxy to Caddy's Tunnel listener, so pages load at real
+  local proxy to Caddy's Home Network and Tunnel listeners, so pages load at real
   `https://` addresses with session cookies as a user's browser sees them.
   Chromium is a test-only dependency (never in the Hub's image), found via
   `OLLINONE_CHROMIUM`, `google-chrome`/`chromium` on `PATH`, or Playwright's

@@ -56,7 +56,7 @@ func sshStepOpen(t *testing.T, c *harness.Client) bool {
 func TestSetupOffersAnSSHKeyStepThatCanBeSkipped(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	stranger := hub.Client(t)
+	stranger := hub.Local(t)
 
 	if sshStepOpen(t, stranger) {
 		t.Fatal("the SSH step is offered before there is a first Admin")
@@ -68,7 +68,8 @@ func TestSetupOffersAnSSHKeyStepThatCanBeSkipped(t *testing.T) {
 	if !sshStepOpen(t, admin) {
 		t.Fatal("the SSH step is not offered once the first Admin exists")
 	}
-	personal := signedInClient(t, hub, "personal", personalPassword)
+	personal := hub.Local(t)
+	wantStatus(t, "local personal sign in", signIn(personal, map[string]string{"username": "personal", "password": personalPassword}), 200)
 	wantError(t, "personal User cannot take the SSH step", personal.Post("/api/v1/setup/ssh-key", map[string]string{"key": repairKey}),
 		http.StatusForbidden, "admin_only")
 	// Someone else on the network cannot take the step.
@@ -231,7 +232,7 @@ func TestRecoveryDoesNotReopenSetupSSHStep(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
-	recovered := hub.Client(t)
+	recovered := hub.Local(t)
 	wantStatus(t, "recover before taking the SSH step", signIn(recovered, map[string]string{
 		"username": "ana", "password": admin.password, "recoveryCode": admin.recoveryCode,
 	}), http.StatusOK)

@@ -16,7 +16,7 @@ import (
 )
 
 // sessionCookie holds the session token. It is Secure (browsers reach the
-// Hub only through the Tunnel, over HTTPS), HttpOnly, and SameSite=Strict.
+// Hub over local HTTPS or the Tunnel), HttpOnly, and SameSite=Strict.
 const sessionCookie = "ollinone_session"
 
 type userJSON struct {
@@ -127,19 +127,24 @@ func (s *server) getSetup(w http.ResponseWriter, r *http.Request) {
 		"open":        step != stepDone,
 		"door":        door,
 		"homeNetwork": s.Home.FromHome(r, s.Proxies),
-		"claimed":     claimed && door == router.DoorTunnel,
+		"claimed":     claimed && door == router.DoorLocal,
 		"connected":   st.Connected,
+		"local":       st.Local,
 	}
 	// Outside the home network the Core's address tells nothing of the
 	// Tunnel being set up.
 	private := door == router.DoorCore && !s.Home.FromHome(r, s.Proxies)
+	if !private && (door == router.DoorCore || door == router.DoorLocal) {
+		out["localUrl"] = s.LocalURL
+		out["appDomain"] = s.AppDomain
+	}
 	if st.Domain != "" && !private {
 		out["domain"] = st.Domain
 		out["hubUrl"] = tunnel.HubURL(st.Domain)
 		out["routes"] = tunnelRoutes(st.Domain)
 	}
 	// The optional last step: the first Admin may paste an SSH key.
-	if s.SSHKey != nil {
+	if s.SSHKey != nil && door == router.DoorLocal {
 		step, err := s.SSHKey.SetupStepOpen(r.Context())
 		if err != nil {
 			s.internalError(w, r, err)

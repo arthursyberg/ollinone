@@ -185,3 +185,12 @@ func (p *resolvingProxies) resolve() {
 	p.ips = ips
 	p.resolved = time.Now()
 }
+
+// Ranges gives Caddy the same remote IP policy for local App traffic.
+func (p *Policy) Ranges() []string {
+	var out []string
+	for _, prefix := range p.prefixes {
+		out = append(out, prefix.String())
+	}
+	return out
+}

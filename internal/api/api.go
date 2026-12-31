@@ -57,8 +57,10 @@ type Deps struct {
 	AppUpdates *appupdates.Updates
 	// Home defines the home network; Proxies says whose X-Forwarded-For
 	// to believe when telling where a request comes from.
-	Home    *homenet.Policy
-	Proxies homenet.Proxies
+	LocalURL, AppDomain string
+	RootCertificate     func(context.Context) (string, error)
+	Home                *homenet.Policy
+	Proxies             homenet.Proxies
 	// DiskRecoveryKeyFile is where the Core installer leaves the data
 	// disk's recovery key. When the file exists, first-run setup adds the
 	// key to the Recovery Kit.
@@ -68,8 +70,7 @@ type Deps struct {
 	// UpdateRequests asks the Core to update now; nil where it cannot be
 	// asked.
 	UpdateRequests *updates.Requester
-	// Tunnel is how every device reaches the Hub; first-run setup sets it
-	// up first.
+	// Tunnel stores the access choice and manages optional cloudflared.
 	Tunnel *tunnel.Service
 	// SSHKey is the Repair Key that may log in to the Core over SSH; nil
 	// leaves it out of the API.

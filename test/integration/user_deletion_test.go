@@ -258,15 +258,20 @@ func TestRestoringAnAppErasesDeletedUsersAgain(t *testing.T) {
 	hub := harness.Start(t, harness.WithOfficialSource(source),
 		harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),
-		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s"))
+		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "8s"))
 	admin := signedInAdmin(t, hub)
 	installNotes(t, admin, notesID)
 	bo := invite(t, hub, admin, "bo", "bo's long password")
 	boID := continueToApp(t, bo, openApp(t, bo)).Subject
 	addNote(t, admin, notesURL, "bo's diary", boID, false)
 	addNote(t, admin, notesURL, "ana's diary", "", false)
+	cy := invite(t, hub, admin, "cy", "cy's long password")
+	continueToApp(t, cy, openApp(t, cy))
+	addNote(t, admin, notesURL, "bo shared this", boID, true)
+	wantStatus(t, "withhold acknowledgement in backup", admin.DoURL(http.MethodPost, notesURL+"/notices/refuse-next", nil), http.StatusNoContent)
 	before := takeBackup(t, admin)
 
+	// The first live delivery and the first replay each encounter the stored refusal.
 	deleteUser(t, admin, "bo")
 	eventually(t, time.Minute, "every App confirming", func() string {
 		if !deletionOf(t, admin, boID).Complete {
@@ -274,7 +279,7 @@ func TestRestoringAnAppErasesDeletedUsersAgain(t *testing.T) {
 		}
 		return ""
 	})
-	want := []ownedNote{{Text: "ana's diary"}}
+	want := []ownedNote{{Text: "ana's diary"}, {"bo shared this", "deleted user", true}}
 	if got := ownedNotes(t, admin, notesURL); !slices.Equal(got, want) {
 		t.Fatalf("after bo's deletion the App holds %+v", got)
 	}
@@ -282,7 +287,23 @@ func TestRestoringAnAppErasesDeletedUsersAgain(t *testing.T) {
 	// The backup still holds bo's diary; restoring it never brings bo
 	// back.
 	wantStatus(t, "restoring", restoreApp(admin, before.ID, notesID), http.StatusNoContent)
-	if got := ownedNotes(t, admin, notesURL); !slices.Equal(got, want) {
+	if deletionOf(t, admin, boID).Complete {
+		t.Fatal("no pending Notice after refusal")
+	}
+	wantStatus(t, "old session during replay", cy.DoURL(http.MethodGet, notesURL+"/notes/owners", nil), http.StatusNotFound)
+	if apps := launcher(t, cy); len(apps) != 0 {
+		t.Fatalf("launcher exposed pending App: %v", apps)
+	}
+	eventually(t, time.Minute, "automatic retry before reopening", func() string {
+		if !deletionOf(t, admin, boID).Complete {
+			return "not confirmed"
+		}
+		if cy.DoURL(http.MethodGet, notesURL+"/notes/owners", nil).StatusCode != http.StatusOK {
+			return "still closed"
+		}
+		return ""
+	})
+	if got := ownedNotes(t, cy, notesURL); !slices.Equal(got, want) {
 		t.Fatalf("after restoring, the App holds %+v, want %+v", got, want)
 	}
 	if d := deletionOf(t, admin, boID); !d.Complete {
@@ -323,5 +344,42 @@ func TestDeletionHistorySurvivesRestartWithoutBackups(t *testing.T) {
 	damaged[0] ^= 1
 	if _, err := backup.OpenDeletionLog(damaged, admin.backupKey); err == nil {
 		t.Fatal("accepted corrupted history")
+	}
+}
+
+func TestReinstallWaitsForDeletionAcknowledgement(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source), harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"), harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"), harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "8s"))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
+	bo := invite(t, hub, admin, "bo", "bo's long password")
+	boID := continueToApp(t, bo, openApp(t, bo)).Subject
+	cy := signedInClient(t, hub, "personal", personalPassword)
+	addNote(t, admin, notesURL, "private", boID, false)
+	addNote(t, admin, notesURL, "shared", boID, true)
+	wantStatus(t, "refuse next Notice", admin.DoURL(http.MethodPost, notesURL+"/notices/refuse-next", nil), http.StatusNoContent)
+	wantStatus(t, "Uninstall", uninstall(admin, notesID, nil), http.StatusNoContent)
+	deleteUser(t, admin, "bo")
+	eventually(t, time.Minute, "Notice queued", func() string {
+		if deletionOf(t, admin, boID).ErasedAt == nil {
+			return "still undoable"
+		}
+		return ""
+	})
+	installNotes(t, admin, notesID)
+	wantStatus(t, "no access after refusal", cy.DoURL(http.MethodGet, notesURL+"/notes/owners", nil), http.StatusNotFound)
+	if apps := launcher(t, cy); len(apps) != 0 {
+		t.Fatalf("launcher exposed pending App: %v", apps)
+	}
+	hub.Restart(t, "hub")
+	eventually(t, time.Minute, "reinstall retry", func() string {
+		if !deletionOf(t, admin, boID).Complete || len(launcher(t, cy)) != 1 {
+			return "waiting for acknowledgement"
+		}
+		return ""
+	})
+	if got := ownedNotes(t, cy, notesURL); !slices.Equal(got, []ownedNote{{"shared", "deleted user", true}}) {
+		t.Fatalf("after reinstall: %+v", got)
 	}
 }

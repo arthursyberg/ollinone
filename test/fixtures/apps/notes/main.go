@@ -69,6 +69,7 @@ func main() {
 		// shared note stays when its owner is deleted.
 		`ALTER TABLE notes ADD COLUMN IF NOT EXISTS owner text`,
 		`ALTER TABLE notes ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false`,
+		`CREATE TABLE IF NOT EXISTS refuse_next_notice (once boolean PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS notices_received (seq serial PRIMARY KEY, id text NOT NULL,
 			subject text NOT NULL, received_at timestamptz NOT NULL DEFAULT now())`,
 	} {
