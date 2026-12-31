@@ -42,7 +42,10 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	case errors.Is(err, pgx.ErrNoRows):
 		// Uninstalled: nothing runs on its kept App Data. Deleted Users'
 		// notices wait for it to be installed again.
-		return errors.Join(restore(ctx), l.replay(ctx, appID))
+		if err := l.queueReplay(ctx, appID); err != nil {
+			return err
+		}
+		return restore(ctx)
 	case err != nil:
 		return err
 	case state == "installing":
@@ -67,6 +70,9 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	if err := l.docker.stopApp(ctx, appID); err != nil {
 		return errors.Join(err, l.setStopped(ctx, appID, a.stopped))
 	}
+	if err := l.prepareReplay(ctx, appID); err != nil {
+		return errors.Join(err, l.setStopped(ctx, appID, a.stopped))
+	}
 	restoreErr := restore(ctx)
 
 	// Whatever restore did, bring the App back on what is there now.
@@ -88,11 +94,59 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, l.setStopped(ctx, appID, a.stopped))
-	if err := l.replay(ctx, appID); err != nil {
-		errs = append(errs, err)
-	}
+	errs = append(errs, l.replay(ctx, appID), l.setStopped(ctx, appID, a.stopped))
 	return errors.Join(errs...)
+}
+
+func (l *Lifecycle) queueReplay(ctx context.Context, appID string) error {
+	if l.cfg.Notices == nil {
+		return nil
+	}
+	return l.cfg.Notices.QueueReplay(ctx, appID)
+}
+
+// Publish only the internal route before touching App Data. A crash
+// leaves the durable queue and the closed Tunnel route in agreement.
+func (l *Lifecycle) prepareReplay(ctx context.Context, appID string) error {
+	if err := l.queueReplay(ctx, appID); err != nil {
+		return err
+	}
+	return l.syncRoutes(ctx, "")
+}
+
+// Called under l.mu after immediate delivery and by Watch after retries.
+func (l *Lifecycle) openConfirmed(ctx context.Context) error {
+	var waiting bool
+	if err := l.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE replaying)`).Scan(&waiting); err != nil {
+		return err
+	}
+	if waiting {
+		// A concurrent erasure must either join this check or be a
+		// normal deletion of an already reopened App.
+		err := pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `LOCK TABLE notice_deliveries IN SHARE MODE`); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE apps SET replaying = false WHERE replaying
+				AND NOT EXISTS (SELECT 1 FROM notice_deliveries
+					WHERE app_id = apps.id AND confirmed_at IS NULL)`)
+			if tag.RowsAffected() > 0 {
+				l.routesDirty = true
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if !l.routesDirty {
+		return nil
+	}
+	if err := l.syncRoutes(ctx, ""); err != nil {
+		return err
+	}
+	l.routesDirty = false
+	return nil
 }
 
 // replay has the App erase every deleted User again, since the backup may
@@ -103,12 +157,12 @@ func (l *Lifecycle) replay(ctx context.Context, appID string) error {
 	if l.cfg.Notices == nil {
 		return nil
 	}
-	err := l.cfg.Notices.Replay(ctx, appID)
+	err := l.cfg.Notices.Deliver(ctx, appID)
 	if errors.Is(err, notices.ErrUnconfirmed) {
 		l.log.Warn("the App has not yet confirmed User Deletions after a restore; retrying", "app", appID, "err", err)
 		return nil
 	}
-	return err
+	return errors.Join(err, l.openConfirmed(ctx))
 }
 
 // waitHealthyAgain waits until an installed App answers its health check
@@ -237,7 +291,10 @@ func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ apppackage.Data
 	err := l.db.QueryRow(ctx, `SELECT state FROM apps WHERE id = $1`, appID).Scan(&state)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return errors.Join(restore(ctx), l.replay(ctx, appID))
+		if err := l.queueReplay(ctx, appID); err != nil {
+			return err
+		}
+		return restore(ctx)
 	case err != nil:
 		return err
 	case state != "installed":
@@ -263,6 +320,9 @@ func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ apppackage.Data
 		return err
 	}
 	if err := l.PullImages(ctx, m); err != nil {
+		return err
+	}
+	if err := l.prepareReplay(ctx, appID); err != nil {
 		return err
 	}
 	if err := restore(ctx); err != nil {
