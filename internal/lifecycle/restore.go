@@ -57,6 +57,9 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	if err != nil {
 		return err
 	}
+	if a.held {
+		return ErrHeld
+	}
 	if m, err := l.Manifest(ctx, appID); err != nil {
 		return err
 	} else if m != nil && dataVersion > m.DataVersion {
@@ -329,5 +332,9 @@ func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ apppackage.Data
 		return err
 	}
 	host := m.Web.Address + "." + l.cfg.AppDomain
-	return errors.Join(l.swap(ctx, a, m, host, settings, manifest), l.replay(ctx, appID))
+	if err := l.swap(ctx, a, m, host, settings, manifest); err != nil {
+		return errors.Join(err, l.replay(ctx, appID))
+	}
+	// The backup may have been taken while the App was held.
+	return errors.Join(l.release(ctx, appID), l.replay(ctx, appID))
 }

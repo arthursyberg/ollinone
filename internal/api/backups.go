@@ -98,6 +98,8 @@ func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, new(*provisioner.DataTooNewError)):
 		writeError(w, http.StatusConflict, "data_too_new",
 			"this backup holds data from a newer version of the App than the one installed, which cannot read it: "+err.Error())
+	case errors.Is(err, lifecycle.ErrHeld):
+		writeError(w, http.StatusConflict, "updating", "an update of this App did not finish; roll it back first")
 	case errors.Is(err, lifecycle.ErrInstalling):
 		writeError(w, http.StatusConflict, "installing", "the App is being installed; restore it once that finishes")
 	default:

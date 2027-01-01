@@ -85,6 +85,10 @@ _Avoid_: Docs app, manual, example app
 What an **App Author** publishes so a **Hub** can install an **App**: a manifest declaring what the **App** needs from the **Core**, its container image digests and assets, and a signed inventory of those files.
 _Avoid_: Bundle, manifest, recipe
 
+**Hold**:
+The time an **App** is shut to everyone while the **Hub** updates it or rolls it back. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; if an update neither finishes nor rolls back, it lasts until an **Admin** rolls the **App** back.
+_Avoid_: Maintenance mode, lock, downtime
+
 **Shop**:
 The **Hub** screen where an **Admin** browses and installs **Apps** from the **Official Source** and the **Community Source**.
 _Avoid_: Store, marketplace, catalog

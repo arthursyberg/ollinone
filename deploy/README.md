@@ -103,6 +103,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup to a destination before it raises an Alert. |
 | `OLLINONE_BACKUP_TEST_EVERY` | `168h` | How often each Backup Destination is checked and test-restored from, after the nightly backup. |
 | `OLLINONE_BACKUP_HOST_FOLDERS` | `/media,/mnt` | Comma-separated folders of the machine in which an Admin may pick a folder (where a drive or share is already mounted) as a Backup Destination. |
+| `OLLINONE_UPDATE_RESERVE_MB` | `512` | Disk space, in MB, that updating an App must leave free besides the App's recovery point. With less, the update is refused and the App runs on. |
 | `TZ` | *(UTC)* | The Hub's time zone, such as `America/Chicago`, for the nightly backup's time. |
 | `OLLINONE_CORE_DIR` | *(empty volume)* | Folder the Core installer leaves files in for the Hub, mounted read-only. If it holds `disk-recovery-key`, the Recovery Kit includes that key, unless `OLLINONE_DISK_ENCRYPTION` is `host`. A Core sets it to `/var/lib/ollinone/core`. |
 | `OLLINONE_DISK_ENCRYPTION` | `core` | Who manages encryption of the data disk: `core` puts its recovery key in the Recovery Kit, `host` (the machine's own administrator) never does. |

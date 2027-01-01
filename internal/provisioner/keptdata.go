@@ -185,7 +185,7 @@ func (p *Provisioner) Release(ctx context.Context, appID string) error {
 	for _, role := range roles {
 		_, err := p.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s NOLOGIN`, ident(role)))
 		if err == nil {
-			_, err = p.db.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, role)
+			err = p.endSessions(ctx, role)
 		}
 		if err != nil && !isUndefinedObject(err) {
 			errs = append(errs, fmt.Errorf("provisioner: closing role %s: %w", role, err))
@@ -220,41 +220,46 @@ func (p *Provisioner) Release(ctx context.Context, appID string) error {
 // PostgreSQL databases, the memory its Redis databases use and its file
 // storage. Secrets are too small to count.
 func (p *Provisioner) DataBytes(ctx context.Context, appID string) (int64, error) {
-	var n int64
-	err := p.db.QueryRow(ctx, `SELECT coalesce(sum(pg_database_size(database)), 0)::bigint
-		FROM app_databases WHERE app_id = $1 AND NOT pending`, appID).Scan(&n)
+	databases, files, err := p.DataSizes(ctx, appID)
+	return databases + files, err
+}
+
+// DataSizes returns what DataBytes does, databases and file storage apart.
+func (p *Provisioner) DataSizes(ctx context.Context, appID string) (databases, files int64, err error) {
+	err = p.db.QueryRow(ctx, `SELECT coalesce(sum(pg_database_size(database)), 0)::bigint
+		FROM app_databases WHERE app_id = $1 AND NOT pending`, appID).Scan(&databases)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if p.cfg.Valkey != nil {
 		dbs, err := p.redisDBs(ctx, appID, keptRows)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		for _, x := range dbs {
 			b, err := p.redisBytes(ctx, x.index)
 			if err != nil {
-				return 0, fmt.Errorf("provisioner: sizing Redis database %d: %w", x.index, err)
+				return 0, 0, fmt.Errorf("provisioner: sizing Redis database %d: %w", x.index, err)
 			}
-			n += b
+			databases += b
 		}
 	}
 	if p.cfg.Volumes != nil {
 		volumes, err := p.volumes(ctx, appID, keptRows)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if len(volumes) > 0 {
 			sizes, err := p.cfg.Volumes.VolumeSizes(ctx)
 			if err != nil {
-				return 0, fmt.Errorf("provisioner: sizing file storage: %w", err)
+				return 0, 0, fmt.Errorf("provisioner: sizing file storage: %w", err)
 			}
 			for _, v := range volumes {
-				n += sizes[v]
+				files += sizes[v]
 			}
 		}
 	}
-	return n, nil
+	return databases, files, nil
 }
 
 // redisSample is how many keys of a Redis database redisBytes weighs; a
@@ -321,4 +326,21 @@ func isUndefinedObject(err error) bool {
 // to close.
 func isNoSuchClient(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "No such client")
+}
+
+// endSessions closes the role's connections and waits until their backends
+// are gone: PostgreSQL runs a statement on after its client has vanished,
+// and would still commit what it writes.
+func (p *Provisioner) endSessions(ctx context.Context, role string) error {
+	if _, err := p.db.Exec(ctx, `SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE usename = $1`, role); err != nil {
+		return err
+	}
+	var left int
+	if err := p.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = $1`, role).Scan(&left); err != nil {
+		return err
+	}
+	if left > 0 {
+		return fmt.Errorf("%d of its connections did not close", left)
+	}
+	return nil
 }

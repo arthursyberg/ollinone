@@ -348,7 +348,7 @@ export interface AppRestriction {
 }
 
 export interface AppStatus extends InstalledApp {
-  state: "running" | "stopped" | "restarting" | "down";
+  state: "running" | "stopped" | "restarting" | "down" | "updating";
   health: "healthy" | "unhealthy" | "unknown";
   healthDetail?: string;
   restarts: number;
@@ -366,6 +366,8 @@ export interface AppUpdate {
   version: string;
   changes: string;
   source: string;
+  /** What to expect when backing the App up keeps it shut for long. */
+  warning?: string;
 }
 
 // AppRollback is what rolling an App's last update back returns it to.
