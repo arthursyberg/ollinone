@@ -19,7 +19,9 @@ import (
 //
 // A hold is a row in app_holds, so it survives a Hub that stops halfway.
 // While preparing, nothing has changed and Watch simply starts the App
-// again. Once changing, the App stays held until a Replace succeeds.
+// again. Once changing, the App stays held until a Replace succeeds: the
+// update's own rollback, one an Admin asks for, or the one that follows
+// Unfinished when the Hub is back.
 
 // ErrHeld means the App is held for an update or a rollback.
 var ErrHeld = errors.New("lifecycle: the App is being updated or rolled back")
@@ -94,9 +96,41 @@ func (l *Lifecycle) changing(ctx context.Context, appID string, manifest *string
 	return err
 }
 
-// release opens the gate. Requests reach the App again.
-func (l *Lifecycle) release(ctx context.Context, appID string) error {
-	if _, err := l.db.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, appID); err != nil {
+// Unfinished returns the installed Apps whose change did not finish, and
+// stops them: a Hub that stopped halfway left them running behind the
+// holding page. Only while no Replace is under way is every such App one
+// that nothing will finish by itself.
+func (l *Lifecycle) Unfinished(ctx context.Context) ([]App, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	apps, err := l.queryInstalled(ctx, `AND id IN (SELECT app_id FROM app_holds WHERE phase = 'changing')`)
+	if err != nil {
+		return nil, err
+	}
+	var out []App
+	for _, a := range apps {
+		// It stays shut all the same, and Replace stops it again.
+		if err := l.stopWriters(ctx, a.ID); err != nil {
+			l.log.Error("stopping an App whose update did not finish", "app", a.ID, "err", err)
+		}
+		out = append(out, a.App)
+	}
+	return out, nil
+}
+
+// release opens the gate, in one transaction with done (if not nil).
+// Requests reach the App again.
+func (l *Lifecycle) release(ctx context.Context, appID string, done func(context.Context, pgx.Tx) error) error {
+	err := pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error {
+		if done != nil {
+			if err := done(ctx, tx); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, appID)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	// The App itself is fine if only this fails, and Watch tries again.
@@ -120,7 +154,7 @@ func (l *Lifecycle) resume(ctx context.Context, a installedApp) error {
 			err = l.waitHealthyAgain(ctx, a)
 		}
 	}
-	return errors.Join(err, l.release(ctx, a.ID))
+	return errors.Join(err, l.release(ctx, a.ID, nil))
 }
 
 // resumeInterrupted brings back the Apps a stopped Hub was still preparing

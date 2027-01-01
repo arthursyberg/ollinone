@@ -215,9 +215,14 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer backups.Close()
+	if err := backups.StopLeftovers(ctx); err != nil {
+		// Docker trouble must not keep the Hub itself from starting.
+		log.Error("stopping backups and restores the Hub left running when it stopped", "err", err)
+	}
 	if err := backups.SyncDeletionLog(ctx); err != nil {
 		return err
 	}
+	appUpdates := appupdates.New(db, shop, apps, backups, data, problems, log)
 	var caddyConfigured atomic.Bool
 	// restart ends the Hub so Docker starts it again: a whole-Hub restore
 	// runs as the Hub starts.
@@ -242,7 +247,7 @@ func run(log *slog.Logger) error {
 		Notices:             notify,
 		Alerts:              problems,
 		Backup:              backups,
-		AppUpdates:          appupdates.New(db, shop, apps, backups, data, log),
+		AppUpdates:          appUpdates,
 		Home:                home,
 		Proxies:             homenet.ResolvingProxies(cfg.TrustedProxies, time.Minute),
 		CoreManagesDisk:     cfg.CoreManagesDisk,
@@ -287,6 +292,9 @@ func run(log *slog.Logger) error {
 	if err := tun.Resume(ctx); err != nil {
 		log.Error("resuming the Tunnel", "err", err)
 	}
+	// Bring back the Apps whose update the Hub stopped during. They stay
+	// shut until then, and nothing else waits for them.
+	go appUpdates.Recover(ctx)
 	// Watch Apps' health and the data disk's free space, raising Alerts.
 	go apps.Watch(ctx, cfg.CheckInterval, problems)
 	// Watch the Tunnel: an Alert, and Tunnel Repair, once it stays down.

@@ -1,6 +1,6 @@
 # App updates roll back by restoring a pre-update backup
 
-An App update can change its App Data's shape (database migrations, new files), so going back to the earlier version without its data is unsafe. The Hub backs one App's App Data up just before updating it, and rolling the update back restores that backup and starts the earlier version on it, as one step. An update that fails its health check is rolled back the same way at once, so a failed update never leaves an App on half-migrated data.
+An App update can change its App Data's shape (database migrations, new files), so going back to the earlier version without its data is unsafe. The Hub backs one App's App Data up just before updating it, and rolling the update back restores that backup and starts the earlier version on it, as one step. An update that fails its health check is rolled back the same way at once, so a failed update never leaves an App on half-migrated data. So is one the Hub stopped during, once the Hub is back ([ADR 0025](0025-an-app-is-held-while-it-is-updated.md)).
 
 The pre-update backup is a restic snapshot of that App alone, tagged apart from the nightly and on-demand backups so their 7/4/12 retention never prunes it; the Hub keeps only the newest one per App, since only the last update can be rolled back. The installed version's manifest is kept with the App's record, so the earlier version can be started again even after its Source has moved on.
 
