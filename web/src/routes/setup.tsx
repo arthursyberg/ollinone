@@ -19,6 +19,7 @@ import {
   TokenGuide,
   TunnelTokenField,
 } from "@/components/tunnel-parts";
+import { TrustCore } from "@/components/trust-core";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -176,25 +177,14 @@ function TrustGuide({ status }: { status: SetupStatus }) {
   const moved = !status.open && status.hubUrl && status.domain;
   const hubUrl = moved ? status.hubUrl! : status.localUrl!;
   const apps = moved ? status.domain : status.appDomain;
-  const host = new URL(hubUrl).hostname;
   return (
-    <FlowScreen icon={ShieldCheck} title="Trust this Core" kicker="Home Network"
-      lede="Use local HTTPS for the Hub and its Apps. Setup and restore are available from your Home Network.">
-      <ol className="list-decimal space-y-3 pl-5 text-[15px] [overflow-wrap:anywhere]">
-        <li>Point <strong>{host}</strong> and <strong>*.{apps}</strong> at {window.location.hostname} in your router’s local DNS. Or add the Hub and each App name, such as notes.{apps}, to this device’s hosts file using the Core IP.</li>
-        <li><a className="underline" href="/trust/ollinone-hub-root.crt" download>Download the public root</a>. Before trusting it, compare its SHA-256 fingerprint with the root on the Core using a trusted console. Stop if they differ or you can’t verify it.
-          <details className="mt-2"><summary>Check the fingerprint</summary>
-            On the Core in the project folder
-            <code className="block my-2">docker compose -f deploy/compose.yaml exec -T caddy cat /data/caddy/pki/authorities/local/root.crt | openssl x509 -noout -fingerprint -sha256</code>
-            On this device
-            <code className="block my-2">openssl x509 -in ollinone-hub-root.crt -noout -fingerprint -sha256</code>
-          </details>
-        </li>
-        <li>Import the verified root under trusted authorities for websites in device or browser settings. On iOS, install the profile and enable full trust in Certificate Trust Settings. Anyone holding the CA key could impersonate other sites. Remove it when retiring the Core.</li>
-        <li>Visit {hubUrl} and each installed App over HTTPS. One root covers all of them. Repeat on every device. Never bypass a certificate warning.</li>
-      </ol>
-      <Button asChild size="lg"><a href={hubUrl + (status.open ? "/setup" : "/")}>Continue over HTTPS</a></Button>
-    </FlowScreen>
+    <TrustCore
+      hubUrl={hubUrl}
+      apps={apps}
+      path={status.open ? "/setup" : "/"}
+      kicker="Home Network"
+      lede="Use local HTTPS for the Hub and its Apps. Setup and restore are available from your Home Network."
+    />
   );
 }
 

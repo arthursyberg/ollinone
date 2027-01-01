@@ -79,7 +79,7 @@ What the harness gives you (`test/integration/harness`):
   `hub.MovedTo(domain)` records the move once it is verified, so `hub.URL`,
   new edge clients and the wait after a restart follow it.
 - `hub.Home(t)` is a client at the Core's own address over plain HTTP, from
-  the home network. Use it to enroll or start Ingress Repair.
+  the home network. Use it to enroll, or to see whether Ingress Repair is open.
 - `hub.Local(t)` downloads this Core’s public root into an isolated certificate pool
   and verifies Caddy’s HTTPS certificate for the Hub and every App. This avoids
   any changes to host DNS or system trust. `hub.LocalAt(t, hub.URL)` does so at

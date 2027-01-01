@@ -5,11 +5,12 @@ import (
 	"net/http"
 
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
 )
 
-// Ingress Repair: what the Core's own address offers the home network once
-// every remote Ingress is down, for the Recovery Kit's recovery code. Each
+// Ingress Repair: what local HTTPS offers the home network once every
+// remote Ingress is down, whether or not Local access is on, for the Recovery Kit's recovery code. Each
 // Ingress has its own repair, and all of them go through repairDoor and
 // recoveryCodeRight, so none can be reached from away or without the code:
 //
@@ -24,10 +25,34 @@ func (s *server) routesIngressRepair(mux *http.ServeMux) {
 
 const ingressRepairPrefix = Prefix + "/ingress-repair/"
 
-// repairDoor serves next only at the Core's own address, only to the home
-// network, and only while Ingress Repair is open.
+// repairDoor serves next only over local HTTPS, only to the home network,
+// and only while Ingress Repair is open. The recovery code also resets the
+// Admin, so it must never cross the home network unencrypted.
 func (s *server) repairDoor(next http.HandlerFunc) http.HandlerFunc {
-	return s.atCoreFromHomeOnly(s.repairOpenOnly(next))
+	open := s.repairOpenOnly(next)
+	return s.fromHomeOnly(func(w http.ResponseWriter, r *http.Request) {
+		if s.door(r) != router.DoorLocal {
+			writeError(w, http.StatusForbidden, "local_https_required", "open Ingress Repair over HTTPS on the Home Network")
+			return
+		}
+		open(w, r)
+	})
+}
+
+// fromHomeOnly refuses requests that do not come from the home network, at
+// local HTTPS or the Core's own address.
+func (s *server) fromHomeOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if door := s.door(r); door != router.DoorCore && door != router.DoorLocal {
+			writeError(w, http.StatusForbidden, "not_at_core_address", "Ingress Repair is only on the home network, never through the Tunnel")
+			return
+		}
+		if !s.Home.FromHome(r, s.Proxies) {
+			writeError(w, http.StatusForbidden, "not_home_network", "Ingress Repair is only reachable from the home network")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // recoveryCodeRight reports whether code is the Recovery Kit's, and answers

@@ -43,7 +43,7 @@ A way devices reach a **Hub** and its **Apps**: **Local access** or the **Tunnel
 _Avoid_: Entry point, connection, route
 
 **Ingress Repair**:
-Getting back into a **Hub** once every remote **Ingress** is down, from a page at the **Core**'s own address that appears only then, only on the **Home Network**, and only for the recovery code from the **Recovery Kit**. It offers **Tunnel Repair**, or turns on **Local access**.
+Getting back into a **Hub** once every remote **Ingress** is down, from a page over local HTTPS that appears only then, only on the **Home Network**, and only for the recovery code from the **Recovery Kit**. It offers **Tunnel Repair**, or turns on **Local access**.
 _Avoid_: Recovery mode, fallback access
 
 **Tunnel Repair**:

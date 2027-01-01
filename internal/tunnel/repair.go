@@ -40,11 +40,11 @@ func (o *outage) repairOpen(now time.Time) bool {
 //
 // The Hub watches whether cloudflared is connected. Once the Tunnel has
 // been down for Config.RepairAfter, nobody can reach the Hub from away: it
-// raises a TunnelDown Alert, and the
-// Core's own address offers Tunnel Repair on the home network until the
-// Tunnel connects again. A repair is a change of the Tunnel as settings
-// make (see change.go), begun with a new token from there. RepairLocal is the
-// other way back in: it turns on Local access and leaves the Tunnel alone.
+// raises a TunnelDown Alert, and offers Tunnel Repair over local HTTPS on
+// the home network until the Tunnel connects again. A repair is a change of
+// the Tunnel as settings make (see change.go), begun with a new token from
+// there. RepairLocal is the other way back in: it turns on Local access and
+// leaves the Tunnel alone.
 
 // RepairOpen reports whether Tunnel Repair is offered: the Tunnel is set
 // up and has been down for Config.RepairAfter. It asks cloudflared, so
@@ -101,8 +101,8 @@ func (s *Service) watch(ctx context.Context, al *alerts.Alerts) error {
 	}
 	return al.Raise(ctx, alerts.TunnelDown, tunnelSubject, fmt.Sprintf(
 		"The Tunnel has been disconnected from Cloudflare for over %s, so nobody can reach the Hub from away. "+
-			"If its token was revoked or the tunnel deleted, open Tunnel Repair at the Core's own address "+
-			"from your home network, with the recovery code from your Recovery Kit. "+
+			"If its token was revoked or the tunnel deleted, open the Core's own address "+
+			"from your home network for Tunnel Repair, with the recovery code from your Recovery Kit. "+
 			"It can also turn on Home Network access.", s.cfg.RepairAfter))
 }
 

@@ -6,6 +6,7 @@ import { api, ApiError, type LocalRepaired, type TunnelChange, type TunnelRepair
 import { FlowScreen, Loading } from "@/components/flow-screen";
 import { FormFooter } from "@/components/form-footer";
 import { ConnectorLogs, connectorLogs, ContinueAtHub, DomainField, RouteList, TokenGuide, TunnelTokenField } from "@/components/tunnel-parts";
+import { TrustCore } from "@/components/trust-core";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,8 +18,9 @@ import { useWatch } from "@/lib/use-watch";
 import { FinishTunnelChange } from "@/routes/tunnel-change";
 
 /**
- * TunnelRepairPage is Tunnel Repair. At the Core's own address it takes the
- * recovery code and a new tunnel token, then shows the routes to add and
+ * TunnelRepairPage is Tunnel Repair. At the Core's own address, over plain
+ * HTTP, it only leads to local HTTPS. There it takes the recovery code and a
+ * new tunnel token, then shows the routes to add and
  * the link that proves them; through the Tunnel, with the link's token, it
  * finishes the repair.
  */
@@ -43,8 +45,8 @@ export function TunnelRepairPage() {
 const watchEvery = 4000;
 
 /**
- * repairStatus is how Tunnel Repair stands. It is only at the Core's own
- * address: a browser told so came through the Tunnel, which then works.
+ * repairStatus is how Tunnel Repair stands. It is only on the Home Network,
+ * never through the Tunnel: a browser told so came through the Tunnel, which then works.
  */
 async function repairStatus(): Promise<TunnelRepairStatus> {
   try {
@@ -106,7 +108,7 @@ function StartRepair() {
       </FlowScreen>
     );
   if (!status) return <Loading />;
-  const { open, local, domain, hubUrl, change: waiting } = status;
+  const { open, local, door, localUrl, domain, hubUrl, change: waiting } = status;
 
   // Before the rest, so a Tunnel that comes back does not hide what to do at home.
   if (atHome) return <RepairLocal onBack={() => setAtHome(false)} />;
@@ -129,6 +131,17 @@ function StartRepair() {
           </Button>
         )}
       </FlowScreen>
+    );
+  }
+
+  if (door === "core" && localUrl) {
+    return (
+      <TrustCore
+        hubUrl={localUrl}
+        path="/tunnel-repair"
+        kicker="Repair at home"
+        lede="The Tunnel has been down for a while. To repair how your Hub is reached, you need the recovery code from your Recovery Kit. It can reset the Admin, so type it only over HTTPS. If this device already trusts this Core, continue now."
+      />
     );
   }
 
@@ -197,8 +210,7 @@ function StartRepair() {
         <FormFooter error={repair.error} pending={repair.pending} label="Connect the new tunnel" pendingLabel="Connecting…">
           {local && hubUrl ? (
             <p className="text-center text-sm text-muted-foreground">
-              Home Network access is on: at home, <a className="underline" href={hubUrl}>open your Hub</a> or{" "}
-              <a className="underline" href="/trust">set up a device</a>.
+              Home Network access is on: at home, <a className="underline" href={hubUrl}>open your Hub</a>.
             </p>
           ) : (
             <Button type="button" variant="secondary" size="lg" className="w-full" disabled={repair.pending} onClick={() => setAtHome(true)}>
@@ -249,12 +261,15 @@ function RepairLocal({ onBack }: { onBack: () => void }) {
                 <strong>{h}</strong>
               </React.Fragment>
             ))}{" "}
-            at {location.hostname}.
+            at the Core, as you did for {location.hostname}.
           </li>
-          <li>On each device, trust this Core&apos;s certificate. The next page shows how.</li>
+          <li>
+            On each other device, open <strong>http://</strong> with the Core&apos;s IP address, then <strong>/trust</strong>. It shows how to
+            trust this Core. This device already does.
+          </li>
         </ol>
         <Button asChild size="lg" className="mt-auto w-full">
-          <a href="/trust">Set up this device</a>
+          <a href={done.hubUrl}>Open your Hub</a>
         </Button>
       </FlowScreen>
     );

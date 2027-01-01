@@ -74,7 +74,7 @@ func (s *server) door(r *http.Request) string {
 }
 
 // coreDoor serves only first-run setup at the Core's own address, and
-// once setup is done only Ingress Repair (see serveTunnelRepair): browsers
+// once setup is done only the way to Ingress Repair (see serveTunnelRepair): browsers
 // are sent to the Hub's address through the Tunnel otherwise. The health
 // endpoint answers there always.
 func (s *server) coreDoor(next http.Handler) http.Handler {
@@ -121,6 +121,9 @@ func (s *server) coreDoor(next http.Handler) http.Handler {
 					return
 				}
 				if !local {
+					if s.serveTunnelRepair(next, w, r) {
+						return
+					}
 					http.NotFound(w, r)
 					return
 				}
@@ -186,23 +189,6 @@ func (s *server) internalDoor(next http.Handler) http.Handler {
 			writeError(w, http.StatusNotFound, "not_found", "inside the Core the Hub serves only its OpenID Connect issuer")
 		}
 	})
-}
-
-// homeDoorOnly refuses requests that do not come to the Core's own
-// address from the home network, naming what is served only there: the
-// Tunnel steps of first-run setup, and Ingress Repair.
-func (s *server) homeDoorOnly(what, whole string, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.door(r) != router.DoorCore {
-			writeError(w, http.StatusForbidden, "not_at_core_address", what+" is only at the Core's own address, on the home network")
-			return
-		}
-		if !s.Home.FromHome(r, s.Proxies) {
-			writeError(w, http.StatusForbidden, "not_home_network", whole+" is only reachable from the home network")
-			return
-		}
-		next(w, r)
-	}
 }
 
 // claimedOnly requires the local setup claim to create an Admin or restore.

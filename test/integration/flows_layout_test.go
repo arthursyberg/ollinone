@@ -845,8 +845,7 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 	bRepair := hub.Browser(t)
 	bRepair.Resize(1280, 800)
 	bRepair.NavigateHome("/tunnel-repair")
-	waitForFlowReady(t, bRepair)
-	waitForFlowText(t, bRepair, "Repair your Tunnel")
+	toRepairForm(t, bRepair)
 	checkAllViewports(t, bRepair, "repair_step1")
 
 	// Error state: wrong recovery code.

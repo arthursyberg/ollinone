@@ -43,7 +43,7 @@ func TestTheRecoveryCodeTurnsOnLocalAccessWhenEveryRemoteRouteIsDown(t *testing.
 	admin := setUpTunnelOnlyAdmin(t, hub)
 	installNotes(t, admin.client, notesID)
 	home := hub.Home(t).WithTimeout(time.Minute)
-	local := hub.Local(t)
+	local := hub.Local(t).WithTimeout(time.Minute)
 	right := map[string]string{"recoveryCode": admin.recoveryCode}
 	stillOff := func(when string) {
 		t.Helper()
@@ -54,7 +54,7 @@ func TestTheRecoveryCodeTurnsOnLocalAccessWhenEveryRemoteRouteIsDown(t *testing.
 	}
 
 	// The remote route works: no repair, even with the right code.
-	wantError(t, "a repair with the Tunnel up", repairLocal(home, admin.recoveryCode), http.StatusConflict, "tunnel_repair_closed")
+	wantError(t, "a repair with the Tunnel up", repairLocal(local, admin.recoveryCode), http.StatusConflict, "tunnel_repair_closed")
 	stillOff("with the Tunnel up")
 
 	// Every remote route is down, and there is no other.
@@ -62,28 +62,37 @@ func TestTheRecoveryCodeTurnsOnLocalAccessWhenEveryRemoteRouteIsDown(t *testing.
 	waitRepairOpen(t, home)
 	stillOff("before the repair")
 
-	// Only at the Core's own address, from home, whatever a request claims.
+	// The repair page is at local HTTPS, and nothing else of the Hub is. Over
+	// plain HTTP there is only the way to it.
+	if r := local.Get("/"); r.StatusCode != http.StatusFound || r.Header.Get("Location") != "/tunnel-repair" {
+		t.Fatalf("local HTTPS during a repair: %s, Location %q", r.Status, r.Header.Get("Location"))
+	}
+	wantStatus(t, "the repair page at local HTTPS", local.Get("/tunnel-repair"), http.StatusOK)
+
+	// Only from home, whatever a request claims.
 	claims := http.Header{"X-Ollinone-Door": {"core"}, "X-Forwarded-For": {"192.168.0.4"}}
 	wantError(t, "a repair through the Tunnel", admin.client.DoWithHeaders(http.MethodPost, repairLocalPath, right, claims), http.StatusForbidden, "not_at_core_address")
 	wantError(t, "a repair from Cloudflare at the Core's address", home.DoWithHeaders(http.MethodPost, repairLocalPath, right,
+		http.Header{"Cf-Connecting-Ip": {"192.168.0.4"}}), http.StatusForbidden, "not_home_network")
+	wantError(t, "a repair from Cloudflare at local HTTPS", local.DoWithHeaders(http.MethodPost, repairLocalPath, right,
 		http.Header{"Cf-Connecting-Ip": {"192.168.0.4"}}), http.StatusForbidden, "not_home_network")
 	wantStatus(t, "a repair from an App's server", hub.Inside(t).Post(repairLocalPath, right), http.StatusNotFound)
 	stillOff("after repairs from elsewhere")
 
 	// Only with the recovery code, never the password.
-	wantError(t, "a wrong recovery code", repairLocal(home, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF"), http.StatusUnauthorized, "bad_recovery_code")
-	wantError(t, "no recovery code", repairLocal(home, ""), http.StatusUnauthorized, "bad_recovery_code")
-	wantError(t, "the Admin's password", repairLocal(home, admin.password), http.StatusUnauthorized, "bad_recovery_code")
+	wantError(t, "a wrong recovery code", repairLocal(local, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF"), http.StatusUnauthorized, "bad_recovery_code")
+	wantError(t, "no recovery code", repairLocal(local, ""), http.StatusUnauthorized, "bad_recovery_code")
+	wantError(t, "the Admin's password", repairLocal(local, admin.password), http.StatusUnauthorized, "bad_recovery_code")
 	stillOff("after wrong codes")
 
 	// A Tunnel Repair may be waiting for its link meanwhile.
-	r := repair(home, admin.recoveryCode, harness.TunnelToken("n3w"), "")
+	r := repair(local, admin.recoveryCode, harness.TunnelToken("n3w"), "")
 	wantStatus(t, "Tunnel Repair", r, http.StatusOK)
 	var began struct{ Change tunnelChange }
 	r.JSON(t, &began)
 	takeTunnelDown(t, hub)
 
-	r = repairLocal(home, " "+strings.ToLower(admin.recoveryCode)+" ")
+	r = repairLocal(local, " "+strings.ToLower(admin.recoveryCode)+" ")
 	wantStatus(t, "the repair", r, http.StatusOK)
 	var done struct {
 		HubURL    string
@@ -113,18 +122,38 @@ func TestTheRecoveryCodeTurnsOnLocalAccessWhenEveryRemoteRouteIsDown(t *testing.
 	hub.Restart(t, "hub")
 	works("after a restart")
 
-	// Nor does local HTTPS take a repair.
-	wantError(t, "a repair at local HTTPS", hub.LocalAt(t, hub.URL).Post(repairLocalPath, right), http.StatusForbidden, "not_at_core_address")
-
 	// Wrong codes count for the whole Hub, whichever Ingress they are for.
 	takeTunnelDown(t, hub)
 	waitRepairOpen(t, home)
 	for range 2 {
-		wantError(t, "a wrong code for Local access", repairLocal(home, "wrong"), http.StatusUnauthorized, "bad_recovery_code")
-		wantError(t, "a wrong code for the Tunnel", repair(home, "wrong", harness.TunnelToken("n3w"), ""), http.StatusUnauthorized, "bad_recovery_code")
+		wantError(t, "a wrong code for Local access", repairLocal(local, "wrong"), http.StatusUnauthorized, "bad_recovery_code")
+		wantError(t, "a wrong code for the Tunnel", repair(local, "wrong", harness.TunnelToken("n3w"), ""), http.StatusUnauthorized, "bad_recovery_code")
 	}
-	wantError(t, "the fifth wrong code", repairLocal(home, "wrong"), http.StatusTooManyRequests, "too_many_attempts")
-	wantError(t, "the right code after too many", repairLocal(home, admin.recoveryCode), http.StatusTooManyRequests, "too_many_attempts")
+	wantError(t, "the fifth wrong code", repairLocal(local, "wrong"), http.StatusTooManyRequests, "too_many_attempts")
+	wantError(t, "the right code after too many", repairLocal(local, admin.recoveryCode), http.StatusTooManyRequests, "too_many_attempts")
+}
+
+// The recovery code also resets the Admin, so no repair takes it over plain
+// HTTP, whatever the request says of itself.
+func TestNoRepairTakesTheRecoveryCodeOverPlainHTTP(t *testing.T) {
+	t.Parallel()
+	hub := startForRepair(t, harness.WithoutLocalAccess())
+	admin := setUpTunnelOnlyAdmin(t, hub)
+	home := hub.Home(t)
+	takeTunnelDown(t, hub)
+	waitRepairOpen(t, home)
+	claims := http.Header{"X-Ollinone-Door": {"local"}, "X-Forwarded-Proto": {"https"}}
+	body := map[string]string{"recoveryCode": admin.recoveryCode, "token": harness.TunnelToken("n3w")}
+	for _, path := range []string{"/api/v1/tunnel-repair", repairLocalPath} {
+		wantError(t, "the right code over HTTP at "+path, home.Post(path, body), http.StatusForbidden, "local_https_required")
+		wantError(t, "the right code over HTTP claiming HTTPS at "+path, home.DoWithHeaders(http.MethodPost, path, body, claims),
+			http.StatusForbidden, "local_https_required")
+	}
+	if st := repairStatus(t, home); st.Local || st.Change != nil || !st.Open {
+		t.Fatalf("a code over HTTP changed something: %+v", st)
+	}
+	// The same code over local HTTPS works.
+	wantStatus(t, "the right code over local HTTPS", repairLocal(hub.Local(t).WithTimeout(time.Minute), admin.recoveryCode), http.StatusOK)
 }
 
 // A Tunnel Repair that began before Local access was turned on must not
@@ -133,14 +162,14 @@ func TestFinishingATunnelRepairKeepsLocalAccessOn(t *testing.T) {
 	t.Parallel()
 	hub := startForRepair(t, harness.WithoutLocalAccess())
 	admin := setUpTunnelOnlyAdmin(t, hub)
-	home := hub.Home(t).WithTimeout(time.Minute)
+	home, local := hub.Home(t), hub.Local(t).WithTimeout(time.Minute)
 	takeTunnelDown(t, hub)
 	waitRepairOpen(t, home)
-	r := repair(home, admin.recoveryCode, harness.TunnelToken("n3w"), "")
+	r := repair(local, admin.recoveryCode, harness.TunnelToken("n3w"), "")
 	wantStatus(t, "Tunnel Repair", r, http.StatusOK)
 	var began struct{ Change tunnelChange }
 	r.JSON(t, &began)
-	wantStatus(t, "turning on Local access", repairLocal(home, admin.recoveryCode), http.StatusOK)
+	wantStatus(t, "turning on Local access", repairLocal(local, admin.recoveryCode), http.StatusOK)
 
 	link, err := url.Parse(began.Change.URL)
 	if err != nil {
@@ -156,7 +185,22 @@ func TestFinishingATunnelRepairKeepsLocalAccessOn(t *testing.T) {
 	at.SetCookies(admin.client.Cookies())
 	wantStatus(t, "the Admin at home", at.Get("/api/v1/session"), http.StatusOK)
 	wantStatus(t, "the Admin through the Tunnel", admin.client.Get("/api/v1/session"), http.StatusOK)
-	wantError(t, "a repair once the Tunnel is back", repairLocal(home, admin.recoveryCode), http.StatusConflict, "tunnel_repair_closed")
+	wantError(t, "a repair once the Tunnel is back", repairLocal(local, admin.recoveryCode), http.StatusConflict, "tunnel_repair_closed")
+}
+
+// toRepairForm follows the Core's HTTP page, which only says how to trust the
+// Core, to the repair form at local HTTPS.
+func toRepairForm(t *testing.T, b *harness.Browser) {
+	t.Helper()
+	waitForFlowText(t, b, "Trust this Core")
+	var inputs int
+	b.Eval(`document.querySelectorAll("input, textarea").length`, &inputs)
+	if inputs != 0 {
+		t.Fatalf("the Core's HTTP page has %d fields to type into", inputs)
+	}
+	checkAllViewports(t, b, "repair_trust")
+	b.Run(chromedp.Click(`a[href="https://hub.home.arpa/tunnel-repair"]`, chromedp.ByQuery))
+	waitForFlowText(t, b, "Repair your Tunnel")
 }
 
 func TestTheRepairPageTurnsOnLocalAccess(t *testing.T) {
@@ -169,7 +213,7 @@ func TestTheRepairPageTurnsOnLocalAccess(t *testing.T) {
 	b := hub.Browser(t)
 	b.Resize(1280, 800)
 	b.NavigateHome("/tunnel-repair")
-	waitForFlowText(t, b, "Repair your Tunnel")
+	toRepairForm(t, b)
 	checkAllViewports(t, b, "choose")
 	b.Run(chromedp.Click(`//button[contains(., "Use Home Network access")]`, chromedp.BySearch))
 	waitForFlowText(t, b, "Reach your Hub at home")
@@ -182,11 +226,13 @@ func TestTheRepairPageTurnsOnLocalAccess(t *testing.T) {
 	waitForFlowText(t, b, "*."+harness.Domain)
 	checkAllViewports(t, b, "local_done")
 
-	// Its guide names the addresses the Hub and its Apps have at home.
-	b.Run(chromedp.Click(`a[href="/trust"]`, chromedp.ByQuery))
-	waitForFlowText(t, b, "Trust this Core")
-	waitForFlowText(t, b, hub.Host)
-	waitForFlowText(t, b, "*."+harness.Domain)
+	// The guide for other devices names the addresses the Hub and its Apps
+	// have at home. (This browser goes straight to HTTPS by now: HSTS.)
+	other := hub.Browser(t)
+	other.NavigateHome("/trust")
+	waitForFlowText(t, other, "Trust this Core")
+	waitForFlowText(t, other, hub.Host)
+	waitForFlowText(t, other, "*."+harness.Domain)
 
 	if out, err := exec.Command("docker", "unpause", hub.Project()+"-cloudflared").CombinedOutput(); err != nil {
 		t.Fatalf("bringing the Tunnel back: %v\n%s", err, out)
