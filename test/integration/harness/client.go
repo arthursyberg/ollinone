@@ -225,3 +225,12 @@ func (h *Hub) Local(t testing.TB) *Client {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// LocalAt is Local at another of the Hub's addresses, such as hub.URL while
+// Local access serves the Admin's domain at home.
+func (h *Hub) LocalAt(t testing.TB, base string) *Client {
+	t.Helper()
+	c := h.Local(t)
+	c.base = base
+	return c
+}
