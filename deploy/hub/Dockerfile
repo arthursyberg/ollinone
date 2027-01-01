@@ -39,12 +39,14 @@ FROM alpine:3.22 AS base
 # /var/lib/ollinone/hub holds the key that encrypts Apps' secrets and the
 # backup key, /var/lib/ollinone/backup the dumps waiting for a backup,
 # /run/ollinone/ssh the SSH key for repairs and /run/ollinone/update-request
-# an Admin's request to update; a fresh volume mounted there takes the
+# an Admin's request to update, /run/ollinone/app-holds the marks of held
+# Apps; a fresh volume mounted there takes the
 # folder's owner and mode.
 RUN adduser -D -H -u 10001 hub \
     && mkdir -p /var/lib/ollinone/hub && chown hub /var/lib/ollinone/hub && chmod 0700 /var/lib/ollinone/hub \
     && mkdir -p /var/lib/ollinone/backup && chown hub /var/lib/ollinone/backup && chmod 0700 /var/lib/ollinone/backup \
     && mkdir -p /run/ollinone/ssh && chown hub /run/ollinone/ssh && chmod 0755 /run/ollinone/ssh \
+    && mkdir -p /run/ollinone/app-holds && chown hub /run/ollinone/app-holds && chmod 0755 /run/ollinone/app-holds \
     && mkdir -p /run/ollinone/update-request && chown hub /run/ollinone/update-request && chmod 0755 /run/ollinone/update-request
 USER hub
 EXPOSE 8080
