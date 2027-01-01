@@ -138,18 +138,13 @@ func TestAnAppWhoseRollbackFailsStaysShut(t *testing.T) {
 	c := hub.Client(t)
 	writeNotesData(t, c, notesURL)
 	before, image := readNotesData(t, c, notesURL), notesImage(hub)
-	backupsDisk := func(script string) {
-		t.Helper()
-		dockerRun(t, "run", "--rm", "--label", "ollinone.instance="+hub.Project(),
-			"--volume", hub.Project()+"-backups:/repo", "alpine:3.22", "sh", "-ec", script)
-	}
 
 	// The backups are lost once the new version has migrated the App Data,
 	// so there is nothing to go back to.
 	publishBrokenMigration(t, admin, source, "1.1.0", "2")
 	wait := startUpdate(admin, notesID, "1.1.0")
 	eventually(t, time.Minute, "the App Data", notMigrated(hub))
-	backupsDisk("mv /repo/data /repo/lost; mkdir /repo/data")
+	backupsDisk(t, hub, loseBackups)
 	r := wait()
 	wantError(t, "the update", r, http.StatusBadGateway, "update_failed")
 	if !strings.Contains(string(r.Body), "rolling it back failed too") {
@@ -203,7 +198,7 @@ func TestAnAppWhoseRollbackFailsStaysShut(t *testing.T) {
 	hub.WaitReady(t)
 	wantShut("after a restart")
 
-	backupsDisk("rm -r /repo/data; mv /repo/lost /repo/data")
+	backupsDisk(t, hub, findBackups)
 	if r := rollBack(admin, notesID); r.StatusCode != http.StatusOK {
 		t.Fatalf("rolling back once the backups are there again: %s %s", r.Status, r.Body)
 	}
@@ -276,4 +271,143 @@ func TestAHubThatStopsAfterAMigrationReversesItWhenItIsBack(t *testing.T) {
 		return ""
 	})
 	wantNotesBack(t, hub, admin, "1.1.0", image, before)
+}
+
+// backupsDisk runs a shell script on the volume of the Hub's own backups, at
+// /repo.
+func backupsDisk(t *testing.T, hub *harness.Hub, script string) {
+	t.Helper()
+	dockerRun(t, "run", "--rm", "--label", "ollinone.instance="+hub.Project(),
+		"--volume", hub.Project()+"-backups:/repo", "alpine:3.22", "sh", "-ec", script)
+}
+
+const (
+	loseBackups = "mv /repo/data /repo/lost; mkdir /repo/data"
+	findBackups = "rm -r /repo/data; mv /repo/lost /repo/data"
+)
+
+// leaveHalfMigrated updates the notes App to a version that migrates its App
+// Data and fails, with the backups lost meanwhile, so that it stays shut.
+func leaveHalfMigrated(t *testing.T, hub *harness.Hub, admin *harness.Client, version string) {
+	t.Helper()
+	wait := startUpdate(admin, notesID, version)
+	eventually(t, time.Minute, "the App Data", notMigrated(hub))
+	backupsDisk(t, hub, loseBackups)
+	r := wait()
+	wantError(t, "the update", r, http.StatusBadGateway, "update_failed")
+	if !strings.Contains(string(r.Body), "rolling it back failed too") {
+		t.Fatalf("the rollback worked: %s", r.Body)
+	}
+}
+
+func TestHalfMigratedAppDataIsNeverOpenedByAReinstall(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks, harness.WithEnv("OLLINONE_APP_START_TIMEOUT", "15s"))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
+	c := hub.Client(t)
+	writeNotesData(t, c, notesURL)
+	before := readNotesData(t, c, notesURL)
+	install := func() *harness.Response {
+		return admin.WithTimeout(3*time.Minute).Post("/api/v1/apps", map[string]string{"appId": notesID})
+	}
+	unsafe := func(when string) {
+		t.Helper()
+		if kept := keptDataOf(t, admin); len(kept) != 1 || !kept[0].Unsafe {
+			t.Errorf("%s, kept App Data = %+v, want it marked unsafe", when, kept)
+		}
+		if apps := installedApps(t, admin); len(apps) != 0 {
+			t.Errorf("%s, installed Apps = %+v", when, apps)
+		}
+	}
+
+	publishBrokenMigration(t, admin, source, "1.1.0", "2")
+	leaveHalfMigrated(t, hub, admin, "1.1.0")
+	eventually(t, time.Minute, "the Alert for the shut App", func() string {
+		if a, ok := findAlert(alerts(t, admin), "app_unhealthy", notesID); !ok || !strings.Contains(a.Message, "Recovery Point") {
+			return a.Message
+		}
+		return ""
+	})
+	if r := uninstall(admin, notesID, nil); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("Uninstall: %s %s", r.Status, r.Body)
+	}
+	unsafe("once Uninstalled")
+
+	// Without its recovery point the App Data stays shut, and stays.
+	publishNotes(t, admin, source, "1.1.1", "2", nil)
+	wantError(t, "installing without the backups", install(), http.StatusBadGateway, "data_not_recovered")
+	unsafe("after an install that could not bring it back")
+	hub.Restart(t, "hub")
+	hub.WaitReady(t)
+	backupsDisk(t, hub, findBackups)
+
+	// A version that fails to install, having migrated the App Data again,
+	// does not take the recovery point with it.
+	publishBrokenMigration(t, admin, source, "1.1.2", "2")
+	wantError(t, "installing a broken version", install(), http.StatusBadGateway, "install_failed")
+	unsafe("after an install that failed")
+
+	publishNotes(t, admin, source, "1.1.3", "2", nil)
+	if r := install(); r.StatusCode != http.StatusCreated {
+		t.Fatalf("installing a working version: %s %s", r.Status, r.Body)
+	}
+	wantAppState(t, admin, notesID, "running", "healthy")
+	if after := readNotesData(t, c, notesURL); !sameData(after, before) {
+		t.Errorf("the App finds %+v, want %+v", after, before)
+	}
+	if kept := keptDataOf(t, admin); len(kept) != 0 {
+		t.Errorf("kept App Data = %+v", kept)
+	}
+
+	// A Purge ends it too: what is installed next starts afresh, without
+	// any backup.
+	publishBrokenMigration(t, admin, source, "1.2.0", "3")
+	leaveHalfMigrated(t, hub, admin, "1.2.0")
+	if r := uninstall(admin, notesID, nil); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("Uninstall: %s %s", r.Status, r.Body)
+	}
+	if r := purgeKept(admin, notesID, "Fixture Notes"); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("Purge: %s %s", r.Status, r.Body)
+	}
+	publishNotes(t, admin, source, "1.2.1", "3", nil)
+	if r := install(); r.StatusCode != http.StatusCreated {
+		t.Fatalf("installing after a Purge: %s %s", r.Status, r.Body)
+	}
+	if after := readNotesData(t, c, notesURL); len(after.notes) != 0 {
+		t.Errorf("after a Purge the App finds %+v", after)
+	}
+}
+
+// A backup an Admin chooses brings half-changed App Data back too, if it is
+// from before and has all of it.
+func TestAnEarlierBackupMendsHalfMigratedAppData(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks, harness.WithEnv("OLLINONE_APP_START_TIMEOUT", "15s"))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
+	c := hub.Client(t)
+	writeNotesData(t, c, notesURL)
+	before := readNotesData(t, c, notesURL)
+	earlier := takeBackup(t, admin)
+	changeNotesData(t, c, notesURL)
+
+	publishBrokenMigration(t, admin, source, "1.1.0", "2")
+	leaveHalfMigrated(t, hub, admin, "1.1.0")
+	backupsDisk(t, hub, findBackups)
+	if r := uninstall(admin, notesID, nil); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("Uninstall: %s %s", r.Status, r.Body)
+	}
+	broken := takeBackup(t, admin)
+	wantError(t, "restoring a backup of the half-migrated App Data", restoreApp(admin, broken.ID, notesID), http.StatusConflict, "data_half_changed")
+	if r := restoreApp(admin, earlier.ID, notesID); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("restoring the earlier backup: %s %s", r.Status, r.Body)
+	}
+	publishNotes(t, admin, source, "1.1.1", "2", nil)
+	installNotes(t, admin, notesID)
+	if after := readNotesData(t, c, notesURL); !sameData(after, before) {
+		t.Errorf("the App finds %+v, want the earlier backup's %+v", after, before)
+	}
 }

@@ -397,7 +397,7 @@ func (l *Lifecycle) problem(ctx context.Context, a installedApp) (string, error)
 		if a.rotating {
 			return fmt.Sprintf("%s is shut because giving it new passwords did not finish. Its App Data is safe, and the Hub keeps trying by itself.", a.Name), nil
 		}
-		return fmt.Sprintf("%s is shut because its update did not finish. To open it again, roll it back, or Uninstall it and install it again.", a.Name), nil
+		return fmt.Sprintf("%s is shut because its update did not finish. Roll it back to open it again. If that keeps failing, its App Data stays as it is, shut, also if you Uninstall the App: installing it again first brings that App Data back from its Recovery Point.", a.Name), nil
 	}
 	if a.stopped {
 		return "", nil

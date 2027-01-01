@@ -479,6 +479,9 @@ export interface KeptData {
   uninstalledAt: string | null;
   // bytes is null when its size could not be measured.
   bytes: number | null;
+  // unsafe: a change to it did not finish, so installing the App again
+  // brings it back first.
+  unsafe?: boolean;
 }
 
 export interface Alert {

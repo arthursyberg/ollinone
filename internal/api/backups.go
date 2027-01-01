@@ -160,6 +160,9 @@ func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 			"this backup was taken on a newer PostgreSQL than the version of the App installed runs on; update the App first: "+err.Error())
 	case errors.Is(err, lifecycle.ErrHeld):
 		writeError(w, http.StatusConflict, "updating", "an update of this App did not finish; roll it back first")
+	case errors.Is(err, lifecycle.ErrUnsafeData):
+		writeError(w, http.StatusConflict, "data_half_changed",
+			"a change to this App's data did not finish, and this backup would not bring all of it back: choose the backup from just before that change, or an earlier one that holds everything the App has")
 	case errors.Is(err, lifecycle.ErrInstalling):
 		writeError(w, http.StatusConflict, "installing", "the App is being installed; restore it once that finishes")
 	default:

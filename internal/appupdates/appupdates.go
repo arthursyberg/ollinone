@@ -37,6 +37,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
@@ -456,7 +457,7 @@ func (u *Updates) restore(ctx context.Context, appID string, prev *apppackage.Ma
 		return err
 	}
 	return u.backups.RestoreThrough(ctx, backupID, appID,
-		func(ctx context.Context, appID string, _ apppackage.DataVersion, restore func(context.Context) error) error {
+		func(ctx context.Context, appID string, _ provisioner.Saved, restore func(context.Context) error) error {
 			_, err := u.apps.Replace(ctx, appID, prev, lifecycle.Change{Restore: restore, BackupID: backupID, Done: done})
 			return err
 		})

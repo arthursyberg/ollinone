@@ -200,6 +200,11 @@ function KeptDataSection() {
                   {k.bytes === null ? "Size unknown" : byteSize(k.bytes)}
                   {k.uninstalledAt && ` · Uninstalled ${when(k.uninstalledAt)}`}
                 </span>
+                {k.unsafe && (
+                  <span className="block text-sm text-muted-foreground">
+                    A change to this App Data did not finish. Installing the App again first brings it back as it was before.
+                  </span>
+                )}
               </span>
               <span className="flex gap-2">
                 <Button asChild variant="secondary" size="sm">

@@ -27,11 +27,12 @@ var ErrInstalling = errors.New("lifecycle: the App is being installed")
 // left (database passwords included), its containers are given those
 // secrets, and it is started again unless an Admin had stopped it. The
 // App Data of an Uninstalled App stays closed until it is installed.
-// dataVersion is the data version of what restore puts back, or 0 if
-// unknown: data newer than the installed version can read is refused
-// with a *provisioner.DataTooNewError before anything changes.
+// b is the backup restore puts back: data newer than the installed version
+// can read is refused with a *provisioner.DataTooNewError before anything
+// changes, and one that would leave part of half-changed App Data as it is,
+// with ErrUnsafeData.
 // Every restore ends by replaying the deleted-User list to the App.
-func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion apppackage.DataVersion, restore func(context.Context) error) error {
+func (l *Lifecycle) RestoreData(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error {
 	ctx = context.WithoutCancel(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -40,12 +41,7 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	err := l.db.QueryRow(ctx, `SELECT state FROM apps WHERE id = $1`, appID).Scan(&state)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		// Uninstalled: nothing runs on its kept App Data. Deleted Users'
-		// notices wait for it to be installed again.
-		if err := l.queueReplay(ctx, appID); err != nil {
-			return err
-		}
-		return restore(ctx)
+		return l.restoreKept(ctx, appID, b, restore)
 	case err != nil:
 		return err
 	case state == "installing":
@@ -67,8 +63,8 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	var declared apppackage.Needs
 	if m != nil {
 		declared = m.Needs
-		if dataVersion > m.DataVersion {
-			return &provisioner.DataTooNewError{Kept: dataVersion, Wanted: m.DataVersion}
+		if b.DataVersion > m.DataVersion {
+			return &provisioner.DataTooNewError{Kept: b.DataVersion, Wanted: m.DataVersion}
 		}
 	}
 	// Recorded as stopped first, so Watch does not take the pause for a
@@ -125,6 +121,28 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	}
 	errs = append(errs, l.replay(ctx, appID), l.setStopped(ctx, appID, a.stopped))
 	return errors.Join(errs...)
+}
+
+// restoreKept is RestoreData for an Uninstalled App: nothing runs on its
+// kept App Data, and deleted Users' notices wait for it to be installed
+// again.
+func (l *Lifecycle) restoreKept(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error {
+	u, err := l.unsafeData(ctx, appID)
+	if err != nil {
+		return err
+	}
+	if u != nil && !u.mendedBy(b) {
+		return ErrUnsafeData
+	}
+	delete(l.mended, appID)
+	if err := l.queueReplay(ctx, appID); err != nil {
+		return err
+	}
+	if err := restore(ctx); err != nil || u == nil {
+		return err
+	}
+	_, err = l.db.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, appID)
+	return err
 }
 
 func (l *Lifecycle) queueReplay(ctx context.Context, appID string) error {
@@ -311,7 +329,7 @@ func (l *Lifecycle) InstalledApps(ctx context.Context) ([]string, error) {
 // tokens, so Users stay signed in. The App Data of an
 // Uninstalled App is only restored. Either way the deleted-User list is
 // replayed to the App.
-func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ apppackage.DataVersion, restore func(context.Context) error) error {
+func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ provisioner.Saved, restore func(context.Context) error) error {
 	ctx = context.WithoutCancel(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
