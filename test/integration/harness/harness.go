@@ -83,6 +83,8 @@ type Hub struct {
 	// is the local browser’s setup cookie.
 	tunnelSetUp bool
 	legacySetup bool
+	// tunnelOnly says setup chose the Tunnel without Local access.
+	tunnelOnly bool
 	// machine says the Hub runs on a Machine, at addresses that are known.
 	machine bool
 	claim   []*http.Cookie
@@ -102,12 +104,19 @@ type config struct {
 	noTunnel  bool
 	// workingSpace is the size of the disk for backups' working space, in MB.
 	workingSpace int
+	noLocal      bool
 }
 
 // WithoutTunnel leaves a fresh Hub at the first step of first-run setup,
 // where its Tunnel is not set up yet, for tests of that setup.
 func WithoutTunnel() Option {
 	return func(c *config) { c.noTunnel = true }
+}
+
+// WithoutLocalAccess has Start choose the Tunnel alone, as every Hub did
+// before Local access: after setup, only edge clients reach the Hub.
+func WithoutLocalAccess() Option {
+	return func(c *config) { c.noLocal = true }
 }
 
 // WithDomain has Start type domain, instead of Domain, in the Tunnel steps
@@ -181,6 +190,7 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	h := &Hub{
 		Domain:      cfg.domain,
 		legacySetup: cfg.image != "",
+		tunnelOnly:  cfg.noLocal,
 		Host:        "hub." + cfg.domain,
 		URL:         "https://hub." + cfg.domain,
 		HomeHost:    cfg.host,
@@ -253,7 +263,7 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 		host = h.Host
 	} else {
 		home = h.Local(t)
-		body["local"] = true
+		body["local"] = !h.tunnelOnly
 	}
 	home = home.WithTimeout(time.Minute)
 	for _, step := range []struct {
@@ -279,7 +289,7 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 	}
 	if h.legacySetup {
 		home = h.Client(t)
-	} else {
+	} else if !h.tunnelOnly {
 		// Both routes serve this host. Use local TLS for setup and the issuer's
 		// origin for the browser’s host-only session and OIDC binding cookies.
 		home.base = h.URL
@@ -306,7 +316,9 @@ func (h *Hub) SetupClient(t testing.TB) *Client {
 		c = h.Client(t)
 	} else {
 		c = h.Local(t)
-		c.base = h.URL
+		if !h.tunnelOnly {
+			c.base = h.URL
+		}
 	}
 	c.SetCookies(h.claim)
 	return c

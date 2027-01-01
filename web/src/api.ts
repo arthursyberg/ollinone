@@ -357,12 +357,24 @@ export interface TunnelChange {
   error?: string;
 }
 
-/** Tunnel Repair, at the Core's own address; see internal/api/tunnel_repair.go. */
+/** Tunnel Repair, at local HTTPS; see internal/api/tunnel_repair.go. */
 export interface TunnelRepairStatus {
   open: boolean;
+  /** Whether Home Network access is on. */
+  local?: boolean;
+  /** Where this was asked: at the Core's own address there is only the way to localUrl. */
+  door?: "core" | "local";
+  localUrl?: string;
   domain?: string;
   hubUrl?: string;
   change?: TunnelChange;
+}
+
+/** Home Network access once a repair turned it on; see internal/api/ingress_repair.go. */
+export interface LocalRepaired {
+  hubUrl: string;
+  /** The names to point at the Core at home. */
+  hostnames: string[];
 }
 
 /** The Repair Key: the one SSH key that may log in to the Core; see internal/api/ssh_key.go. */
@@ -550,6 +562,7 @@ export const api = {
   tunnelRepair: () => call<TunnelRepairStatus>("GET", "/tunnel-repair"),
   repairTunnel: (recoveryCode: string, token: string, domain: string) =>
     call<{ change: TunnelChange }>("POST", "/tunnel-repair", { recoveryCode, token, domain }),
+  repairLocal: (recoveryCode: string) => call<LocalRepaired>("POST", "/ingress-repair/local", { recoveryCode }),
 
   /** hostManaged: OllinOne shares this machine, and takes no Repair Key. */
   repairKey: () => call<{ key: RepairKey | null; hostManaged?: boolean }>("GET", "/ssh-key"),

@@ -134,7 +134,7 @@ type config struct {
 	// ten minutes unless a test shortens it).
 	SetupTokenLifetime time.Duration
 	// OLLINONE_TUNNEL_REPAIR_AFTER: how long the Tunnel must be down
-	// before Tunnel Repair opens at the Core's own address and an Alert is
+	// before Ingress Repair opens over local HTTPS and an Alert is
 	// raised (a Go duration; five minutes unless a test shortens it).
 	TunnelRepairAfter time.Duration
 	// OLLINONE_BACKUP_KEY_FILE: the backup encryption key, made on first

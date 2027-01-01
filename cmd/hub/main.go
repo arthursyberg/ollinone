@@ -162,6 +162,7 @@ func run(log *slog.Logger) error {
 			}
 			return rt.SetTrialHub(ctx, tunnel.HubHost(domain))
 		},
+		ServeLocal: rt.Reload,
 		Apply: func(ctx context.Context, domain string) error {
 			if err := oidc.SetHubURL(hubURL(cfg.HubName, domain)); err != nil {
 				return err
