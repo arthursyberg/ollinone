@@ -11,3 +11,7 @@ ALTER TABLE app_databases ADD COLUMN added_after text;
 ALTER TABLE app_redis_databases ADD COLUMN added_after text;
 ALTER TABLE app_storage ADD COLUMN added_after text;
 ALTER TABLE app_secrets ADD COLUMN added_after text;
+
+-- The change is a restore an Admin asked for, of recovery_backup. It is
+-- finished by doing it again; there is no update to roll back.
+ALTER TABLE app_holds ADD COLUMN restoring boolean NOT NULL DEFAULT false;

@@ -12,8 +12,8 @@ import (
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
-// App Data that is not safe to open: a change to it stopped halfway, and
-// bringing it back has not worked yet. The App's Hold says so (phase
+// App Data that is not safe to open: an update or a restore stopped halfway,
+// and bringing it back has not worked yet. The App's Hold says so (phase
 // 'changing') and names the backup that brings it back. It outlives an
 // Uninstall, and no App is installed on such App Data before that backup is
 // restored.
@@ -36,6 +36,8 @@ type unsafe struct {
 	// backupID is the backup that brings it back, or "" when the App had
 	// no App Data.
 	backupID string
+	// restoring: the change was a restore of that backup, not an update.
+	restoring bool
 	// manifest is of the version it brings back, or nil if the Hub did not
 	// keep that.
 	manifest *apppackage.Manifest
@@ -48,8 +50,8 @@ type unsafe struct {
 func (l *Lifecycle) unsafeData(ctx context.Context, appID string) (*unsafe, error) {
 	var u unsafe
 	var raw *string
-	err := l.db.QueryRow(ctx, `SELECT coalesce(recovery_backup, ''), recovery_manifest, held_at FROM app_holds
-		WHERE app_id = $1 AND phase = 'changing'`, appID).Scan(&u.backupID, &raw, &u.since)
+	err := l.db.QueryRow(ctx, `SELECT coalesce(recovery_backup, ''), recovery_manifest, restoring, held_at FROM app_holds
+		WHERE app_id = $1 AND phase = 'changing'`, appID).Scan(&u.backupID, &raw, &u.restoring, &u.since)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -80,7 +82,7 @@ func (l *Lifecycle) recoverKept(ctx context.Context, appID string) error {
 	if err != nil || u == nil {
 		return err
 	}
-	l.log.Warn("bringing back the App Data of an App whose update did not finish", "app", appID, "backup", u.backupID)
+	l.log.Warn("bringing back the App Data that a change left half done", "app", appID, "backup", u.backupID)
 	if u.backupID == "" {
 		err = l.mend(ctx, appID, provisioner.Saved{}, func(context.Context) error { return nil })
 	} else if l.cfg.RestoreKept == nil {
@@ -124,8 +126,10 @@ func (l *Lifecycle) mend(ctx context.Context, appID string, b provisioner.Saved,
 	if err := restore(ctx); err != nil {
 		return err
 	}
-	if err := l.dropAdded(ctx, appID, u); err != nil {
-		return err
+	if !u.restoring {
+		if err := l.dropAdded(ctx, appID, u); err != nil {
+			return err
+		}
 	}
 	l.mended[appID] = true
 	return nil

@@ -430,6 +430,11 @@ func (b *Backup) retain(ctx context.Context, r repository, levels map[item]itemP
 		}
 		return false
 	})
+	if r.name == HubDisk {
+		if gone, err = b.stillNeeded(ctx, backups, gone); err != nil {
+			return err
+		}
+	}
 	if len(gone) > 0 {
 		if err := b.forget(ctx, r, gone); err != nil {
 			return err
@@ -449,6 +454,34 @@ func (b *Backup) retain(ctx context.Context, r repository, levels map[item]itemP
 	}
 	b.copies[r.name] = copies
 	return nil
+}
+
+// stillNeeded takes out of gone, the snapshots to remove from the Hub's
+// disk, every backup that half-changed App Data waits for (app_holds).
+func (b *Backup) stillNeeded(ctx context.Context, backups []backupSet, gone []string) ([]string, error) {
+	rows, err := b.db.Query(ctx, `SELECT recovery_backup FROM app_holds WHERE recovery_backup IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	needed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	return without(gone, backups, needed), nil
+}
+
+// without is gone less the snapshots of the backups called needed.
+func without(gone []string, backups []backupSet, needed []string) []string {
+	keep := map[string]bool{}
+	for _, b := range backups {
+		if slices.Contains(needed, b.main.ID) {
+			keep[b.main.ID] = true
+			for _, p := range b.parts {
+				keep[p.ID] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(gone, func(id string) bool { return keep[id] })
 }
 
 // forget removes snapshots from r. Their space is freed by a sweep.

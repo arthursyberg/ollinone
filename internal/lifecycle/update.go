@@ -108,6 +108,9 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if a.rotating {
 		return false, ErrHeld // Watch opens it again
 	}
+	if a.restoring {
+		return false, ErrHeld // the restore comes first
+	}
 	recovering := false
 	if a.held {
 		if err := l.db.QueryRow(ctx, `SELECT phase = 'changing' FROM app_holds WHERE app_id = $1`, appID).Scan(&recovering); err != nil {

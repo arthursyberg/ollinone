@@ -63,12 +63,6 @@ func (l *Lifecycle) holdToRotate(ctx context.Context, appID string) error {
 	return err
 }
 
-// rotated ends a hold nobody has seen yet: no route was changed for it.
-func (l *Lifecycle) rotated(ctx context.Context, appID string) error {
-	_, err := l.db.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1 AND rotating`, appID)
-	return err
-}
-
 // finishRotation rotates the credentials of an App held for it, whatever an
 // earlier attempt left. The caller holds l.mu.
 func (l *Lifecycle) finishRotation(ctx context.Context, appID string) error {

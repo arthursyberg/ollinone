@@ -103,6 +103,10 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 		return err
 	}
 
+	if err := b.secrets.Verify(appID, saved); err != nil {
+		return err
+	}
+
 	// Before the App is stopped, each of its databases comes out of the
 	// backup: PostgreSQL's into new databases beside the App's, and Redis's
 	// read to the end, so a backup that cannot be read changes nothing.

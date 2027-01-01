@@ -158,6 +158,10 @@ func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, new(*provisioner.PostgresTooNewError)):
 		writeError(w, http.StatusConflict, "postgres_too_new",
 			"this backup was taken on a newer PostgreSQL than the version of the App installed runs on; update the App first: "+err.Error())
+	case errors.Is(err, lifecycle.ErrRestoreUnfinished):
+		s.logError("restore stopped halfway", in.App, err)
+		writeError(w, http.StatusBadGateway, "restore_unfinished",
+			"the App's data is only partly restored, so it stays shut. Restore this backup again, or an earlier one that holds all of the App's data: "+err.Error())
 	case errors.Is(err, lifecycle.ErrHeld):
 		writeError(w, http.StatusConflict, "updating", "an update of this App did not finish; roll it back first")
 	case errors.Is(err, lifecycle.ErrUnsafeData):

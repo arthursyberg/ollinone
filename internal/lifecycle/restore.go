@@ -21,16 +21,23 @@ import (
 // be restored now.
 var ErrInstalling = errors.New("lifecycle: the App is being installed")
 
-// RestoreData runs restore, which puts back the App's App Data from a
-// backup, while nothing uses that data. An installed App is stopped
-// first; afterwards its App Data is opened again with the secrets restore
-// left (database passwords included), its containers are given those
-// secrets, and it is started again unless an Admin had stopped it. The
-// App Data of an Uninstalled App stays closed until it is installed.
-// b is the backup restore puts back: data newer than the installed version
-// can read is refused with a *provisioner.DataTooNewError before anything
-// changes, and one that would leave part of half-changed App Data as it is,
-// with ErrUnsafeData.
+// ErrRestoreUnfinished means restoring the App's App Data stopped halfway.
+// It stays shut until the same backup, or an earlier one that holds all of
+// it, is restored.
+var ErrRestoreUnfinished = errors.New("lifecycle: the restore did not finish, and the App's data stays shut until one does")
+
+// RestoreData runs restore, which puts back the App's App Data from backup
+// b, while nothing uses that data. An installed App is held and stopped
+// first; afterwards its App Data is opened again with new passwords and the
+// secrets restore left, its containers are given those, and it is started
+// again unless an Admin had stopped it. The App Data of an Uninstalled App
+// stays closed until it is installed.
+//
+// Data newer than the installed version can read is refused with a
+// *provisioner.DataTooNewError before anything changes, and a backup that
+// would leave part of half-changed App Data as it is, with ErrUnsafeData.
+// If restore fails or the Hub stops during it, the App Data is half changed
+// and stays shut, across restarts of the Hub (see unsafe.go).
 // Every restore ends by replaying the deleted-User list to the App.
 func (l *Lifecycle) RestoreData(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error {
 	ctx = context.WithoutCancel(ctx)
@@ -53,8 +60,15 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, b provisioner
 	if err != nil {
 		return err
 	}
-	if a.held {
+	u, err := l.unsafeData(ctx, appID)
+	if err != nil {
+		return err
+	}
+	if a.held && (u == nil || !u.restoring) {
 		return ErrHeld
+	}
+	if u != nil && !u.mendedBy(b) {
+		return ErrUnsafeData
 	}
 	m, err := l.Manifest(ctx, appID)
 	if err != nil {
@@ -67,38 +81,46 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, b provisioner
 			return &provisioner.DataTooNewError{Kept: b.DataVersion, Wanted: m.DataVersion}
 		}
 	}
-	// Recorded as stopped first, so Watch does not take the pause for a
-	// problem.
-	if err := l.setStopped(ctx, appID, true); err != nil {
-		return err
+	unchanged := func(err error) error {
+		if u != nil {
+			return err
+		}
+		return errors.Join(err, l.resume(ctx, a))
 	}
-	if err := l.docker.stopApp(ctx, appID); err != nil {
-		return errors.Join(err, l.setStopped(ctx, appID, a.stopped))
+	if err := l.hold(ctx, appID); err != nil {
+		if u != nil {
+			return err
+		}
+		return errors.Join(err, l.release(ctx, appID, nil))
+	}
+	if err := l.stopWriters(ctx, appID); err != nil {
+		return unchanged(err)
 	}
 	if err := l.prepareReplay(ctx, appID); err != nil {
-		return errors.Join(err, l.setStopped(ctx, appID, a.stopped))
+		return unchanged(err)
 	}
-	restoreErr := restore(ctx)
+	if err := l.restoring(ctx, appID, b.BackupID); err != nil {
+		return unchanged(err)
+	}
+	if err := restore(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ErrRestoreUnfinished, err)
+	}
 
-	// Whatever restore did, bring the App back on what is there now.
-	var errs []error
-	if restoreErr != nil {
-		errs = append(errs, restoreErr)
-	}
 	// The backup brought back the passwords of its day, and one retired
 	// since must not work again. Should the Hub stop, or this fail, before
 	// the App's containers have the new ones, Watch finishes the rotation.
-	// That takes the App's package, without which the passwords stay.
-	var data provisioner.Provisioned
-	err = nil
+	// That takes the App's package, without which the passwords stay, and
+	// the restore has to be done again.
 	if m != nil {
-		if err = l.holdToRotate(ctx, appID); err == nil {
-			err = l.data.RotateCredentials(ctx, appID)
+		if _, err := l.db.Exec(ctx, `UPDATE app_holds SET phase = 'preparing', rotating = true, restoring = false,
+			recovery_manifest = NULL, recovery_backup = NULL WHERE app_id = $1`, appID); err != nil {
+			return fmt.Errorf("%w: %w", ErrRestoreUnfinished, err)
+		}
+		if err := l.data.RotateCredentials(ctx, appID); err != nil {
+			return fmt.Errorf("%w: %w", ErrRotationUnfinished, err)
 		}
 	}
-	if err == nil {
-		data, err = l.data.Reopen(ctx, appID, declared)
-	}
+	data, err := l.data.Reopen(ctx, appID, declared)
 	if err == nil {
 		err = l.docker.applyEnv(ctx, appID, data.Env)
 	}
@@ -106,12 +128,15 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, b provisioner
 		// Its databases may be on another PostgreSQL server now.
 		err = errors.Join(l.docker.leaveServers(ctx, appID, data.Servers), l.rejoin(ctx))
 	}
-	if err == nil {
-		err = l.rotated(ctx, appID)
-	}
 	if err != nil {
-		errs = append(errs, fmt.Errorf("lifecycle: reopening the App's data: %w", err))
+		if m != nil {
+			return fmt.Errorf("%w: %w", ErrRotationUnfinished, err)
+		}
+		return fmt.Errorf("%w: %w", ErrRestoreUnfinished, err)
 	}
+	// The App Data is whole and open. An App that does not answer on it is
+	// not helped by staying shut; Watch raises an Alert for it.
+	var errs []error
 	if !a.stopped {
 		if err := l.docker.startApp(ctx, appID); err != nil {
 			errs = append(errs, err)
@@ -119,8 +144,17 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, b provisioner
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, l.replay(ctx, appID), l.setStopped(ctx, appID, a.stopped))
+	errs = append(errs, l.release(ctx, appID, nil), l.replay(ctx, appID))
 	return errors.Join(errs...)
+}
+
+// restoring records, before any App Data changes, that it is being restored
+// from the backup.
+func (l *Lifecycle) restoring(ctx context.Context, appID, backupID string) error {
+	_, err := l.db.Exec(ctx, `INSERT INTO app_holds (app_id, phase, restoring, recovery_backup) VALUES ($1, 'changing', true, $2)
+		ON CONFLICT (app_id) DO UPDATE SET phase = 'changing', restoring = true, recovery_manifest = NULL,
+			recovery_backup = excluded.recovery_backup`, appID, backupID)
+	return err
 }
 
 // restoreKept is RestoreData for an Uninstalled App: nothing runs on its
@@ -138,10 +172,17 @@ func (l *Lifecycle) restoreKept(ctx context.Context, appID string, b provisioner
 	if err := l.queueReplay(ctx, appID); err != nil {
 		return err
 	}
-	if err := restore(ctx); err != nil || u == nil {
-		return err
+	// After an update that did not finish, its own Recovery Point goes on
+	// being what brings the App Data back.
+	if u == nil || u.restoring {
+		if err := l.restoring(ctx, appID, b.BackupID); err != nil {
+			return err
+		}
 	}
-	if b.BackupID == u.backupID {
+	if err := restore(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ErrRestoreUnfinished, err)
+	}
+	if u != nil && !u.restoring && b.BackupID == u.backupID {
 		if err := l.dropAdded(ctx, appID, u); err != nil {
 			return err
 		}

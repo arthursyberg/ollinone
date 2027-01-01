@@ -125,6 +125,7 @@ type Backups interface {
 	BeforeUpdate(ctx context.Context, appID string, through func(ctx context.Context, take func(context.Context) (backup.Snapshot, error)) error) error
 	ForgetBeforeUpdate(ctx context.Context, appID, keep string) error
 	RestoreThrough(ctx context.Context, backupID, appID string, through backup.RestoreFunc) error
+	Restore(ctx context.Context, backupID, appID string, withoutOmitted bool) error
 }
 
 // Shop is the Sources as updates need them.
@@ -329,6 +330,8 @@ func (u *Updates) Update(ctx context.Context, appID, version string) (lifecycle.
 func (u *Updates) RollbackPoint(ctx context.Context, appID string) (*RollbackPoint, error) {
 	if held, err := u.apps.Recovery(ctx, appID); err != nil {
 		return nil, err
+	} else if held != nil && held.Restoring {
+		return nil, nil // the restore comes first
 	} else if held != nil {
 		return &RollbackPoint{Version: held.Manifest.Version, BackupID: held.BackupID, UpdatedAt: held.HeldAt}, nil
 	}
@@ -376,9 +379,10 @@ func (u *Updates) Rollback(ctx context.Context, appID string) (lifecycle.App, er
 }
 
 // Recover rolls back the Apps whose update or rollback a stopped Hub left
-// unfinished, each to the version and App Data its hold names. One that
-// cannot be rolled back stays held, and the next start tries again. Run it
-// once, when the Hub starts; updates and rollbacks wait for it.
+// unfinished, each to the version and App Data its hold names, and finishes
+// the restores it left. One that cannot be brought back stays held, and the
+// next start tries again. Run it once, when the Hub starts; updates and
+// rollbacks wait for it.
 func (u *Updates) Recover(ctx context.Context) {
 	ctx = context.WithoutCancel(ctx)
 	// Holding mu, no update is under way: what is unfinished was left so.
@@ -391,6 +395,14 @@ func (u *Updates) Recover(ctx context.Context) {
 	}
 	for _, a := range apps {
 		to, err := u.apps.Recovery(ctx, a.ID)
+		if err == nil && to != nil && to.Restoring {
+			u.log.Warn("finishing a restore the Hub stopped during", "app", a.ID, "backup", to.BackupID)
+			// The Admin agreed to what the backup lacks when they asked.
+			if err := u.backups.Restore(ctx, to.BackupID, a.ID, true); err != nil {
+				u.log.Error("an App whose restore did not finish stays shut: finishing it failed", "app", a.ID, "err", err)
+			}
+			continue
+		}
 		if err == nil && to == nil {
 			err = errors.New("the Hub did not keep the earlier version's package")
 		}
@@ -426,6 +438,9 @@ func (u *Updates) goBackTo(ctx context.Context, appID string) (*apppackage.Manif
 	held, err := u.apps.Recovery(ctx, appID)
 	if err != nil {
 		return nil, "", err
+	}
+	if held != nil && held.Restoring {
+		return nil, "", lifecycle.ErrHeld
 	}
 	if held != nil {
 		return held.Manifest, held.BackupID, nil
