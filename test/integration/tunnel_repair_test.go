@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -27,12 +28,17 @@ func startForRepair(t *testing.T, opts ...harness.Option) *harness.Hub {
 
 // takeTunnelDown cuts the Tunnel off from Cloudflare, as a revoked token
 // or a deleted tunnel would: cloudflared stays, but never answers ready.
-// It sets up a condition; it changes nothing the Hub is told.
+// It sets up a condition; it changes nothing the Hub is told. After a repair
+// or a restart the Hub may still be replacing cloudflared, so it waits for
+// one that runs.
 func takeTunnelDown(t *testing.T, hub *harness.Hub) {
 	t.Helper()
-	if out, err := exec.Command("docker", "pause", hub.Project()+"-cloudflared").CombinedOutput(); err != nil {
-		t.Fatalf("taking the Tunnel down: %v\n%s", err, out)
-	}
+	eventually(t, 30*time.Second, "taking the Tunnel down", func() string {
+		if out, err := exec.Command("docker", "pause", hub.Project()+"-cloudflared").CombinedOutput(); err != nil {
+			return fmt.Sprintf("%v: %s", err, out)
+		}
+		return ""
+	})
 }
 
 type tunnelRepair struct {
