@@ -159,3 +159,16 @@ func TestAFailedCommandSaysWhyInWords(t *testing.T) {
 		}
 	}
 }
+
+// An App's databases are all loaded before any is put in place, so those
+// whose long names differ only at the end must not share one.
+func TestDatabasesBeingRestoredKeepApart(t *testing.T) {
+	long := "app_org_example_an_app_with_quite_a_long_identifier_ma_"
+	a, b := restoringName(long+"aaaaaaaa"), restoringName(long+"bbbbbbbb")
+	if a == b || len(a) > 63 || len(b) > 63 {
+		t.Fatalf("restoring into %q and %q", a, b)
+	}
+	if got := restoringName("hub"); got != "hub_restoring" {
+		t.Fatalf("restoring the Hub into %q", got)
+	}
+}

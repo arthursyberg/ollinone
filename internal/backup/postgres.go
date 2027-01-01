@@ -85,11 +85,12 @@ func (s pgServer) replace(ctx context.Context, name, loaded string) error {
 }
 
 // restoringName is the name of the database a dump is loaded into before
-// it replaces database: within PostgreSQL's 63-byte limit.
+// it replaces database, within PostgreSQL's 63-byte limit. A long name
+// loses its start: its end is what sets an App's databases apart.
 func restoringName(database string) string {
 	const suffix = "_restoring"
-	if len(database) > 63-len(suffix) {
-		database = database[:63-len(suffix)]
+	if cut := len(database) - (63 - len(suffix)); cut > 0 {
+		database = database[cut:]
 	}
 	return database + suffix
 }
