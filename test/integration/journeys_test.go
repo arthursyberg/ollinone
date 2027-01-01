@@ -436,8 +436,14 @@ func TestMainTasksTouch320(t *testing.T) {
 
 		// Step 6: The fresh Hub offers the optional Repair Key exactly once.
 		tapRole(t, hubTab, "button", "Skip")
-		waitForRole(t, hubTab, "button", "Later")
-		tapRole(t, hubTab, "button", "Later")
+		waitForRole(t, hubTab, "textbox", "Sign-in link for your personal login")
+		tapRole(t, hubTab, "link", "Protect the Admin sign-in")
+
+		// The password alone gets the Admin no further: they need a Passkey
+		// or an authenticator app, and hear that this address is temporary.
+		addAuthenticatorDevice(t, hubTab)
+		tapRole(t, hubTab, "button", "Add a Passkey")
+		tapRole(t, hubTab, "button", "Register anyway")
 
 		// Should land on the Hub Launcher signed in as "ana".
 		waitForRole(t, hubTab, "button", "Signed in as ana")
@@ -501,6 +507,8 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapAndTypeRole(t, bob, "textbox", "Password", "correct-horse-battery-staple")
 		tapAndTypeRole(t, bob, "textbox", "Password again", "correct-horse-battery-staple")
 		tapRole(t, bob, "button", "Join")
+		addAuthenticatorDevice(t, bob)
+		tapRole(t, bob, "button", "Add a Passkey")
 		waitForRole(t, bob, "button", "Signed in as bob")
 	})
 
@@ -615,6 +623,10 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyTabToRole(t, carol, "textbox", "Password again")
 		keyType(t, carol, "correct-horse-battery-staple")
 		keyTabToRole(t, carol, "button", "Join")
+		keyEnter(t, carol)
+		waitForRole(t, carol, "heading", "Protect your sign-in")
+		addAuthenticatorDevice(t, carol)
+		keyTabToRole(t, carol, "button", "Add a Passkey")
 		keyEnter(t, carol)
 		waitForRole(t, carol, "button", "Signed in as carol")
 	})

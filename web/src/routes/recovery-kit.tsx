@@ -23,7 +23,7 @@ import { useUser } from "@/session";
  */
 export function RecoveryKitPage() {
   const user = useUser();
-  if (user.role !== "admin" || !user.secondFactor) return <Navigate to="/" replace />;
+  if (user.role !== "admin" || !user.enrolled) return <Navigate to="/" replace />;
   return <RecoveryKitPrompt />;
 }
 

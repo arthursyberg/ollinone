@@ -1,8 +1,12 @@
 package router
 
 import (
+	"fmt"
 	"html"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -20,13 +24,75 @@ const retryAfter = "15"
 // Core as its own, so that it reaches an App that is held.
 func (r *Router) AsHub(req *http.Request) { req.Header.Set(probeHeader, r.probe) }
 
+// A held App is marked by an empty file named after it in Config.HoldsDir,
+// which Caddy looks for on each request. Holding an App therefore leaves
+// Caddy's config alone. Loading a config replaces Caddy's servers, and Go's
+// HTTP server drops, unanswered, a request it reads just as it is being
+// replaced: a User's write to any App or to the Hub would be lost.
+
+// markHeld shuts the doors of the held Apps among apps.
+func (r *Router) markHeld(apps []AppRoute) error {
+	if r.cfg.HoldsDir == "" {
+		return nil
+	}
+	for _, a := range apps {
+		if !a.Held {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(r.cfg.HoldsDir, a.AppID), nil, 0o644); err != nil {
+			return fmt.Errorf("router: holding %s: %w", a.AppID, err)
+		}
+	}
+	return nil
+}
+
+// unmarkOthers opens the doors of every App that is not held among apps.
+func (r *Router) unmarkOthers(apps []AppRoute) error {
+	if r.cfg.HoldsDir == "" {
+		return nil
+	}
+	held := map[string]bool{}
+	for _, a := range apps {
+		held[a.AppID] = a.Held
+	}
+	marks, err := os.ReadDir(r.cfg.HoldsDir)
+	if err != nil {
+		return fmt.Errorf("router: releasing Apps: %w", err)
+	}
+	for _, m := range marks {
+		if held[m.Name()] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(r.cfg.HoldsDir, m.Name())); err != nil {
+			return fmt.Errorf("router: releasing Apps: %w", err)
+		}
+	}
+	return nil
+}
+
+// doors returns the routes of one door to the App a, of which open is the
+// one that reaches it: the holding page comes first while a is held.
+func (r *Router) doors(a AppRoute, open obj) []obj {
+	if r.cfg.HoldsDir == "" && !a.Held {
+		return []obj{open}
+	}
+	match := maps.Clone(open["match"].([]obj)[0])
+	held := holdingRoute("held-"+open["@id"].(string), match, a.Name)
+	if r.cfg.HoldsDir == "" {
+		return []obj{held}
+	}
+	match["file"] = obj{"root": r.cfg.HoldsDir, "try_files": []string{a.AppID}}
+	return []obj{held, open}
+}
+
 // holdingRoute answers requests that match with 503 and the holding page
 // for the App called name.
 func holdingRoute(id string, match obj, name string) obj {
 	// Caddy fills in {placeholders}, some of them secrets, in the body.
 	name = strings.NewReplacer("{", "&#123;", "}", "&#125;").Replace(html.EscapeString(name))
-	route := obj{
+	return obj{
 		"@id":      id,
+		"match":    []obj{match},
 		"terminal": true,
 		"handle": []obj{{
 			"handler":     "static_response",
@@ -40,10 +106,6 @@ func holdingRoute(id string, match obj, name string) obj {
 			"body": strings.ReplaceAll(holdingPage, "APP_NAME", name),
 		}},
 	}
-	if match != nil {
-		route["match"] = []obj{match}
-	}
-	return route
 }
 
 const holdingPage = `<!doctype html>

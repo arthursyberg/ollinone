@@ -1,12 +1,13 @@
 import { CheckCircle2, Globe, History, House, KeyRound, LinkIcon, PartyPopper, Route, ShieldCheck, UserPlus, Waypoints } from "lucide-react";
 import * as React from "react";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 
-import { api, ApiError, type DestinationKind, type SetupStarted, type SetupStatus } from "@/api";
+import { api, ApiError, type DestinationKind, type SetupDone, type SetupStarted, type SetupStatus } from "@/api";
 import { BucketFields, ExternalFields, externalKinds, Field } from "@/components/destination-fields";
 import { FlowScreen, Loading } from "@/components/flow-screen";
 import { FormFooter } from "@/components/form-footer";
 import { NewPasswordFields, newPassword } from "@/components/new-password";
+import { OneTimeLink } from "@/components/one-time-link";
 import { RecoveryKitSheet } from "@/components/recovery-kit-sheet";
 import { RepairKeyField } from "@/components/repair-key-field";
 import {
@@ -56,6 +57,7 @@ export function SetupPage() {
   const [answer, setAnswer] = React.useState<Answer>({ state: "loading" });
   // What only this visit knows: the keys shown once, or that setup is over.
   const [started, setStarted] = React.useState<SetupStarted | null>(null);
+  const [done, setDone] = React.useState<SetupDone | null>(null);
   const [finished, setFinished] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -101,19 +103,21 @@ export function SetupPage() {
 
   if (finished) {
     if (answer.state === "loaded" && answer.status.hubUrl && !answer.status.local) {
-      return <FlowScreen icon={CheckCircle2} title="Setup complete" kicker="Tunnel only" lede="Sign in at your public Hub address. You can now remove the local root from this device.">
-        <Button asChild size="lg"><a href={answer.status.hubUrl}>Open your Hub</a></Button>
+      return <FlowScreen icon={CheckCircle2} title="Setup complete" kicker="Tunnel only" lede="Sign in as Admin at your public Hub address: the button below opens it with a link that works once. You can now remove the local root from this device.">
+        {done && <PersonalLink link={done.personalLink} />}
+        <Button asChild size="lg" className="mt-6"><a href={done?.adminLink?.url ?? answer.status.hubUrl}>Open your Hub</a></Button>
       </FlowScreen>;
     }
-    return <FinishedStep />;
+    return <FinishedStep done={done} />;
   }
   if (started)
     return (
       <RecoveryKitStep
         started={started}
-        onDone={async (user) => {
+        onDone={async (done) => {
           const status = await api.setupStatus().catch(() => null);
-          signedIn(user);
+          signedIn(done.user);
+          setDone(done);
           setStarted(null);
           if (status?.sshKeyStep) setAnswer({ state: "loaded", status });
           else setFinished(true);
@@ -546,11 +550,10 @@ function RecoveryKitStep({
   onDone,
 }: {
   started: SetupStarted;
-  onDone: (user: Awaited<ReturnType<typeof api.completeSetup>>["user"]) => Promise<void>;
+  onDone: (done: SetupDone) => Promise<void>;
 }) {
   const finish = useAction(async (typed: string) => {
-    const { user } = await api.completeSetup(started.setupToken, typed);
-    await onDone(user);
+    await onDone(await api.completeSetup(started.setupToken, typed));
   });
   return (
     <FlowScreen
@@ -628,8 +631,14 @@ function RepairKeyStep({ onDone }: { onDone: () => void }) {
   );
 }
 
-function FinishedStep() {
-  const navigate = useNavigate();
+/** PersonalLink is how the personal User signs in the first time, on a device of their own. */
+function PersonalLink({ link }: { link: SetupDone["personalLink"] }) {
+  const [hidden, setHidden] = React.useState(false);
+  if (hidden) return null;
+  return <OneTimeLink title="Sign-in link for your personal login" link={link} onDismiss={() => setHidden(true)} />;
+}
+
+function FinishedStep({ done }: { done: SetupDone | null }) {
   return (
     <FlowScreen
       icon={PartyPopper}
@@ -637,18 +646,19 @@ function FinishedStep() {
       title="Your Hub is ready"
       lede={
         <>
-          On your Home Network, open <strong className="text-foreground [overflow-wrap:anywhere]">{location.origin}</strong>. Turn on two-factor sign-in next. Admins need it to install Apps and manage the Hub.
+          On your Home Network, open <strong className="text-foreground [overflow-wrap:anywhere]">{location.origin}</strong>. Next, set up a Passkey or an authenticator app for the Admin: a password alone cannot sign you in.
         </>
       }
     >
-      <div className="mt-auto flex flex-col gap-2">
+      {done && <PersonalLink link={done.personalLink} />}
+      <p className="mt-3 text-sm text-muted-foreground">
+        Open that link with your personal username and password. You can make a new one in Users at any time.
+      </p>
+      <div className="mt-auto flex flex-col gap-2 pt-6">
         <Button asChild size="lg" className="w-full">
           <Link to="/security" replace>
-            Turn on two-factor sign-in
+            Protect the Admin sign-in
           </Link>
-        </Button>
-        <Button variant="ghost" size="lg" className="w-full" onClick={() => navigate("/", { replace: true })}>
-          Later
         </Button>
       </div>
     </FlowScreen>

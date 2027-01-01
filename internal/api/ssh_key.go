@@ -77,7 +77,7 @@ func (s *server) deleteSSHKey(w http.ResponseWriter, r *http.Request) {
 // firstAdmin lets in the first Admin, signed in by finishing setup and so
 // without a second factor yet; the setup step checks it is still open.
 func (s *server) firstAdmin(next http.HandlerFunc) http.HandlerFunc {
-	return s.signedIn(func(w http.ResponseWriter, r *http.Request) {
+	return s.enrolling(func(w http.ResponseWriter, r *http.Request) {
 		if currentUser(r).Role != identity.RoleAdmin {
 			writeError(w, http.StatusForbidden, "admin_only", "only Admins can do this")
 			return

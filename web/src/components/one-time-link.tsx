@@ -10,7 +10,7 @@ import { when } from "@/lib/format";
 
 /**
  * OneTimeLink shows a link for an Admin to pass on themselves, such as an
- * invite or a password reset: the Hub sends no email.
+ * invite, a password reset or a sign-in link: the Hub sends no email.
  */
 export function OneTimeLink({ title, link, onDismiss }: { title: string; link: Link; onDismiss: () => void }) {
   const inputId = React.useId();

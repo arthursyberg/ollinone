@@ -40,12 +40,17 @@ package integration
 func TestSomething(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)                 // fresh Hub stack with its Tunnel, torn down after the test
-	admin := hub.Client(t)                  // a browser through the Tunnel, with its own cookie jar
-	setUpFirstAdmin(t, hub, "ana")          // helper in session_test.go
-	r := admin.Post("/api/v1/session", map[string]string{"username": "ana", "password": "..."})
+	admin := signedInAdmin(t, hub)          // first-run setup, with an authenticator app
+	bo := invite(t, hub, admin, "bo", "bo's long password")
+	r := bo.Get("/api/v1/apps")
 	if r.StatusCode != http.StatusOK { t.Fatalf("%s %s", r.Status, r.Body) }
 }
 ```
+
+A password alone never signs anyone in. `signedInClient` and `signInAs`
+(`users_helpers_test.go`) sign a User in again with the authenticator app the
+test set up for them, and `addAuthenticatorDevice` (`passkey_test.go`) gives a
+browser page a virtual device for Passkeys.
 
 What the harness gives you (`test/integration/harness`):
 
