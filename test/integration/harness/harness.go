@@ -308,7 +308,7 @@ func (h *Hub) PublishTunnelPort(t testing.TB) {
 func tunnelPortOverride(t testing.TB) string {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "tunnel-port.yaml")
-	yaml := "services:\n  hub:\n    environment:\n      - HUBTEST_DELETION_WINDOW\n      - OLLINONE_USER_DELETION_GRACE\n  caddy:\n    ports:\n      - \"127.0.0.1::8081\"\n      - \"127.0.0.1::8082\"\n"
+	yaml := "services:\n  hub:\n    environment:\n      - HUBTEST_ACME\n      - HUBTEST_DELETION_WINDOW\n      - OLLINONE_USER_DELETION_GRACE\n  caddy:\n    ports:\n      - \"127.0.0.1::8081\"\n      - \"127.0.0.1::8082\"\n"
 	if err := os.WriteFile(f, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -339,7 +339,7 @@ func (s *Service) Adopt(ctx context.Context, set Settings) error {
 	_, err = s.cfg.DB.Exec(ctx, `INSERT INTO tunnel (domain, tunnel_id, token_sealed, verified, local_access)
 		VALUES ($1, $2, $3, true,$4)
 		ON CONFLICT (singleton) DO UPDATE SET domain = EXCLUDED.domain, tunnel_id = EXCLUDED.tunnel_id,
-			token_sealed = EXCLUDED.token_sealed, verified = true, local_access=EXCLUDED.local_access, setup_token_hash = NULL,
+			token_sealed = EXCLUDED.token_sealed, verified = true, local_access=EXCLUDED.local_access, canonical_sealed=NULL, setup_token_hash = NULL,
 			setup_token_expires_at = NULL, claim_hash = NULL, updated_at = now()`,
 		domain, tok.TunnelID, s.cfg.Box.Seal(sealLabel, tok.Value), set.Local)
 	if err != nil {

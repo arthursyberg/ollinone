@@ -17,6 +17,7 @@ import (
 // Admins choose local-only or configure a Tunnel with optional local access.
 func (s *server) routesTunnel(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/tunnel", s.adminOnly(s.getTunnel))
+	mux.HandleFunc("POST "+Prefix+"/canonical-domain", s.adminOnly(s.canonicalDomain))
 	mux.HandleFunc("POST "+Prefix+"/setup/local", s.setupLocal)
 	mux.HandleFunc("POST "+Prefix+"/setup/tunnel", s.setupTunnelToken)
 	mux.HandleFunc("POST "+Prefix+"/setup/domain", s.setupTunnelDomain)
@@ -396,4 +397,25 @@ func (s *server) setupLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.giveClaim(w, r, claim)
+}
+
+func (s *server) canonicalDomain(w http.ResponseWriter, r *http.Request) {
+	if s.door(r) != router.DoorLocal {
+		writeError(w, 403, "local_https_required", "Use HTTPS on the Home Network")
+		return
+	}
+	var d tunnel.Delegation
+	if !readJSON(w, r, &d) {
+		return
+	}
+	err := s.Tunnel.Canonical(r.Context(), d)
+	if errors.Is(err, tunnel.ErrIssuance) {
+		writeError(w, 502, "issuance_failed", err.Error())
+		return
+	}
+	if err != nil {
+		s.tunnelError(w, r, err)
+		return
+	}
+	s.getTunnel(w, r)
 }

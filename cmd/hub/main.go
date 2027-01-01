@@ -91,6 +91,7 @@ func run(log *slog.Logger) error {
 	}
 	var tun *tunnel.Service
 	rt := router.New(router.Config{
+		Routes:      func(ctx context.Context) (string, string, bool, error) { return tun.Routes(ctx) },
 		LocalAccess: func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
 		CaddyAdmin:  cfg.CaddyAdmin,
 		HubHosts:    cfg.HubHosts,
@@ -281,6 +282,7 @@ func run(log *slog.Logger) error {
 	// Watch Apps' health and the data disk's free space, raising Alerts.
 	go apps.Watch(ctx, cfg.CheckInterval, problems)
 	// Watch the Tunnel: an Alert, and Tunnel Repair, once it stays down.
+	go tun.Renew(ctx)
 	go tun.Watch(ctx, cfg.CheckInterval, problems)
 	dataDisk := &alerts.DiskWatcher{Path: cfg.DataDiskPath, AlertPercent: cfg.DiskAlertPercent, Alerts: problems, Log: log}
 	go dataDisk.Run(ctx, cfg.CheckInterval)

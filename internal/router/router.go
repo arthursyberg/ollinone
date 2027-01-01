@@ -17,6 +17,7 @@ import (
 
 // Config is what the Router needs to know to build Caddy's config.
 type Config struct {
+	Routes      func(context.Context) (chain, key string, remote bool, err error)
 	LocalAccess func(context.Context) (bool, error)
 	// CaddyAdmin is the path of the Unix socket Caddy's admin API listens
 	// on. A socket rather than a port, because Caddy joins every App's
@@ -109,7 +110,9 @@ type Router struct {
 	apps      []AppRoute
 	// trialHub is another address the Hub is served at through the
 	// Tunnel, while a change of the Tunnel's domain is being proven.
-	trialHub string
+	trialHub   string
+	chain, key string
+	localOnly  bool
 }
 
 // New returns a Router for cfg.
@@ -172,6 +175,14 @@ func (r *Router) loadRetrying(ctx context.Context) error {
 			return err
 		}
 	}
+	r.chain, r.key, r.localOnly = "", "", false
+	if both && r.cfg.Routes != nil {
+		chain, key, remote, err := r.cfg.Routes(ctx)
+		if err != nil {
+			return err
+		}
+		r.chain, r.key, r.localOnly = chain, key, !remote
+	}
 	body, err := json.Marshal(r.caddyConfig(r.tunnelHub, r.apps, both))
 	if err != nil {
 		return err
@@ -213,7 +224,7 @@ type obj = map[string]any
 func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 	routes := []obj{hubRoute("hub", obj{"host": r.cfg.HubHosts}, r.cfg.HubUpstream, DoorInternal)}
 	tunnelRoutes := []obj{markTunnel()}
-	if tunnelHub != "" {
+	if tunnelHub != "" && !r.localOnly {
 		tunnelRoutes = append(tunnelRoutes, hubRoute("tunnel-hub", obj{"host": []string{tunnelHub}}, r.cfg.HubUpstream, DoorTunnel))
 	}
 	if r.trialHub != "" && r.trialHub != tunnelHub {
@@ -232,7 +243,7 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		if a.InternalOnly {
 			continue
 		}
-		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
+		if !r.localOnly && tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
 			tunnelRoutes = append(tunnelRoutes, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))
 		}
 		host := a.Host
@@ -271,12 +282,13 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 			"automatic_https": noAutoHTTPS,
 		},
 	}
-	return obj{
-		"admin": obj{"listen": AdminListen(r.cfg.CaddyAdmin)},
-		"apps": obj{"http": obj{"servers": servers},
-			"pki": obj{"certificate_authorities": obj{"local": obj{"install_trust": false}}},
-			"tls": obj{"automation": obj{"policies": []obj{{"issuers": []obj{{"module": "internal"}}}}}}},
+	tlsConfig := obj{"automation": obj{"policies": []obj{{"issuers": []obj{{"module": "internal"}}}}}}
+	admin := obj{"listen": AdminListen(r.cfg.CaddyAdmin)}
+	if r.chain != "" {
+		tlsConfig["certificates"] = obj{"load_pem": []obj{{"certificate": r.chain, "key": r.key}}}
+		admin["config"] = obj{"persist": false}
 	}
+	return obj{"admin": admin, "apps": obj{"http": obj{"servers": servers}, "pki": obj{"certificate_authorities": obj{"local": obj{"install_trust": false}}}, "tls": tlsConfig}}
 }
 
 // markTunnel makes sure every request on the tunnel's server carries

@@ -218,3 +218,10 @@ func (h *Hub) Local(t testing.TB) *Client {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// LocalAt uses the local listener with a test issuer's public root.
+func (h *Hub) LocalAt(t testing.TB, base string, root *x509.Certificate) *Client {
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	return h.newClient(t, base, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: &tls.Config{RootCAs: pool}})
+}

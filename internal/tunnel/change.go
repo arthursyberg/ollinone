@@ -201,7 +201,7 @@ func (s *Service) startChange(ctx context.Context, pastedToken, typedDomain stri
 	if err != nil {
 		return nil, "", err
 	}
-	if !ok || !cur.verified || cur.domain == "" {
+	if !ok || !cur.verified || cur.token == "" || cur.domain == "" {
 		return nil, "", ErrNotSetUp
 	}
 	next, err := changed(cur, pastedToken, typedDomain, repair)
@@ -484,6 +484,9 @@ func (s *Service) saveChange(ctx context.Context, c *change) error {
 		}
 		if !c.newDomain() {
 			return nil
+		}
+		if _, err := tx.Exec(ctx, "UPDATE tunnel SET canonical_sealed=NULL"); err != nil {
+			return err
 		}
 		if err := s.cfg.EndSessions(ctx, tx); err != nil {
 			return fmt.Errorf("tunnel: ending the old domain's sessions: %w", err)
