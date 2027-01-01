@@ -6,15 +6,16 @@ everything must get back in with only the printed Recovery Kit. At
 without the old one. The Kit already holds the backup key, which opens raw
 data, so this gives its holder nothing they could not reach before. Signing in
 with the password and the code stays for an Admin who lost only their
-authenticator app.
+Passkey or authenticator app.
 
 Recovery has two steps. The first checks the code and hands out a new one.
 The second, with the new code typed back, changes everything in one
 transaction: password, second factors, sessions, App grants and code. Until
 then the paper keeps working, so a closed browser cannot lock the household
-out. It signs the Admin in, and Admin screens stay shut until they turn on a
-second factor. A new Kit made by the signed-in Admin is confirmed the same
-way. It takes their password, since a Kit outlives the session it was made in.
+out. It signs the Admin in, and Admin screens stay shut until they set up a
+Passkey or an authenticator app (ADR 0021). A new Kit made by the signed-in
+Admin is confirmed the same way. It takes their password, since a Kit outlives
+the session it was made in.
 
 Wrong codes here are refused but not counted. 150 random bits cannot be
 guessed, and a counter would let anyone who reaches the Hub keep the holder

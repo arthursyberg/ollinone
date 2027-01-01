@@ -28,7 +28,7 @@ const HubAppsContext = React.createContext<HubAppsValue | null>(null);
  */
 export function HubAppsProvider({ children }: { children: React.ReactNode }) {
   const user = useUser();
-  const manages = user.role === "admin" && user.secondFactor;
+  const manages = user.role === "admin" && user.enrolled;
   const [mine, setMine] = React.useState<Loaded<InstalledApp[]>>({ state: "loading" });
   const [all, setAll] = React.useState<InstalledApp[]>([]);
   const [statuses, setStatuses] = React.useState<ReadonlyMap<string, AppStatus>>(new Map());

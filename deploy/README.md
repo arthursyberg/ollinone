@@ -18,7 +18,10 @@ All three options offer Hub Restore before creating accounts.
   (Caddy joins every App's network, and its admin API has no
   authentication, so it must not listen on a network.) Everything else
   (its servers and routes) is pushed by the Hub through Caddy's admin API (`POST /load` with the full config, built from Hub state)
-  on every Hub start and whenever an App is installed.
+  on every Hub start and whenever an App is installed. Each load replaces
+  Caddy's servers and can drop a request that arrives meanwhile, so what
+  changes while people work does not go through it: an App is held by a file
+  in the `app-holds` volume, which Caddy only reads (ADR 0025).
 - **Apps** are started by the Hub through the Docker socket, which is mounted
   into the Hub. Each App gets its own network, joined by its containers,
   Caddy and PostgreSQL, and is served at `https://<app>.<domain>` on the selected routes. Inside the Core, the Hub reaches every App (health checks, Notices),

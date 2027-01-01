@@ -286,10 +286,14 @@ func scopedHost(t *testing.T, distro string) {
 	}
 	wantError(t, "set a Repair Key", admin.Do(http.MethodPut, "/api/v1/ssh-key", map[string]string{"key": repairKey}), http.StatusConflict, "host_managed_ssh")
 	wantStatus(t, "install an App", install(admin, notesID), http.StatusCreated)
+	personal := hub.Local(t)
+	wantStatus(t, "personal's first sign-in", signIn(personal, map[string]string{"username": "personal", "password": personalPassword,
+		"link": signInLink(t, admin, "personal")}), http.StatusOK)
+	turnOnSecondFactor(t, personal)
 	open := func(when string) {
 		t.Helper()
 		c := hub.Local(t)
-		wantStatus(t, when+": sign in", signIn(c, map[string]string{"username": "personal", "password": personalPassword}), http.StatusOK)
+		wantStatus(t, when+": sign in", signInAs(t, c, "personal", personalPassword), http.StatusOK)
 		const home, app = "hub.home.arpa", "notes.hub.home.arpa"
 		r, at := follow(t, c, "https://"+app+"/login")
 		if r.StatusCode != http.StatusOK || at.Host != home || at.Path != "/app-sign-in" {

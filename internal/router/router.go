@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"sync"
@@ -25,6 +26,10 @@ type Config struct {
 	// network and the admin API has no authentication: an App must never
 	// reach it.
 	CaddyAdmin string
+	// HoldsDir is the directory in which the Hub marks held Apps for Caddy,
+	// which both see at this path (see heldFile). Empty on a Core whose
+	// Compose file is older than it: holding an App then loads a new config.
+	HoldsDir string
 	// HubHosts are the addresses the Hub is served at (names or IPs).
 	HubHosts   []string
 	HomeRanges []string
@@ -154,7 +159,14 @@ func (r *Router) Sync(ctx context.Context, tunnelHub string, apps []AppRoute) er
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.synced, r.tunnelHub, r.apps = true, tunnelHub, apps
-	return r.loadRetrying(ctx)
+	// Doors shut before the config changes, and open after.
+	if err := r.markHeld(apps); err != nil {
+		return err
+	}
+	if err := r.loadRetrying(ctx); err != nil {
+		return err
+	}
+	return r.unmarkOthers(apps)
 }
 
 // SetTrialHub serves the Hub at host through the Tunnel as well, and ""
@@ -239,21 +251,18 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		// share an @id.
 		id := "app-" + a.AppID
 		internal := appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}")
-		if a.Held {
-			internal["match"] = []obj{{"host": []string{a.Host}, "header": obj{probeHeader: []string{r.probe}}}}
-			routes = append(routes, internal, holdingRoute("held-"+id, obj{"host": []string{a.Host}}, a.Name))
-		} else {
-			routes = append(routes, internal)
+		if a.Held || r.cfg.HoldsDir != "" {
+			probe := maps.Clone(internal)
+			probe["@id"] = "probe-" + id
+			probe["match"] = []obj{{"host": []string{a.Host}, "header": obj{probeHeader: []string{r.probe}}}}
+			routes = append(routes, probe)
 		}
+		routes = append(routes, r.doors(a, internal)...)
 		if a.InternalOnly && !a.Held {
 			continue
 		}
 		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
-			route := appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}")
-			if a.Held {
-				route = holdingRoute("tunnel-"+id, obj{"host": []string{a.TunnelHost}}, a.Name)
-			}
-			tunnelRoutes = append(tunnelRoutes, route)
+			tunnelRoutes = append(tunnelRoutes, r.doors(a, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))...)
 		}
 		host := a.Host
 		if tunnelHub != "" {
@@ -261,11 +270,8 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		}
 		if tunnelHub == "" || (both && host != "" && host != tunnelHub) {
 			route := appRoute("local-"+id, host, a.Upstream, "https", "{http.request.remote.host}")
-			if a.Held {
-				route = holdingRoute("local-"+id, nil, a.Name)
-			}
 			route["match"] = []obj{{"host": []string{host}, "remote_ip": obj{"ranges": r.cfg.HomeRanges}, "not": []obj{{"header": obj{"Cf-Connecting-Ip": []string{"*"}}}}}}
-			local = append(local, route)
+			local = append(local, r.doors(a, route)...)
 		}
 	}
 

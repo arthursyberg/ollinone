@@ -287,7 +287,7 @@ func TestMovingTheHubMovesEveryApp(t *testing.T) {
 		t.Fatalf("the App still answers at the old domain: %s", r.Status)
 	}
 	bo := hub.ClientAt(t, movedHubURL)
-	wantStatus(t, "bo signs in at the new domain", signIn(bo, map[string]string{"username": "bo", "password": "correct horse battery"}), http.StatusOK)
+	wantStatus(t, "bo signs in at the new domain", signInAs(t, bo, "bo", "correct horse battery"), http.StatusOK)
 	r, signInAt := follow(t, bo, movedNotesURL+"/login")
 	if r.StatusCode != http.StatusOK || signInAt.Host != "hub."+movedDomain || signInAt.Path != "/app-sign-in" {
 		t.Fatalf("opening the App ended at %s with %s, want the Hub's sign-in page at the new domain", signInAt, r.Status)

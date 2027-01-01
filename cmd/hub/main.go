@@ -101,6 +101,7 @@ func run(log *slog.Logger) error {
 		LocalHost:     cfg.HubName,
 		LocalAccess:   func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
 		CaddyAdmin:    cfg.CaddyAdmin,
+		HoldsDir:      cfg.AppHoldsDir,
 		HubHosts:      cfg.HubHosts,
 		HomeRanges:    home.Ranges(),
 		HubUpstream:   cfg.HubUpstream,

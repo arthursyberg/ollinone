@@ -473,7 +473,7 @@ func TestRestoringAPreSisterAppBackupBringsBackUsersAndAppsWithoutPhones(t *test
 	wantStatus(t, "ana signing in", signIn(restoredAdmin, map[string]string{"username": "ana", "password": ana.password, "code": ana.auth.code()}), http.StatusOK)
 	migratePre89Admin(t, restoredAdmin, ana.recoveryCode)
 	restoredBo := fresh.Client(t)
-	wantStatus(t, "bo signing in", signIn(restoredBo, map[string]string{"username": "bo", "password": "bo's long password"}), http.StatusOK)
+	wantStatus(t, "bo signing in", signInAs(t, restoredBo, "bo", "bo's long password"), http.StatusOK)
 
 	wantAppState(t, restoredAdmin, notesID, "running", "healthy")
 	if after := readNotesData(t, restoredAdmin, notesURL); !sameData(after, before) {

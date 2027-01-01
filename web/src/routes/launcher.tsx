@@ -35,7 +35,7 @@ const stateWords: Record<Tone, string> = { ok: "Running", bad: "Not answering", 
 export function Launcher() {
   const { mine, statuses, checked, reload } = useHubApps();
   const user = useUser();
-  const manages = user.role === "admin" && user.secondFactor;
+  const manages = user.role === "admin" && user.enrolled;
   React.useEffect(() => void reload(), [reload]);
 
   // Only an Admin is told how Apps are doing; for anyone else a segment is just an App.
@@ -253,7 +253,7 @@ const problemsShown = 2;
 function Needs() {
   const user = useUser();
   const problems = useProblems();
-  const manages = user.role === "admin" && user.secondFactor;
+  const manages = user.role === "admin" && user.enrolled;
   const [kitOutdated, setKitOutdated] = React.useState(false);
   React.useEffect(() => {
     if (!manages) return;
