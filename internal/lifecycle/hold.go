@@ -71,10 +71,17 @@ func (l *Lifecycle) hold(ctx context.Context, appID string) error {
 }
 
 // stopWriters stops the held App and shuts its databases, ending what they
-// were still running for it. The next Provision opens them again.
+// were still running for it. The next Provision opens them again. A Hub that
+// stopped while swapping versions may have left the App no containers.
 func (l *Lifecycle) stopWriters(ctx context.Context, appID string) error {
-	if err := l.docker.stopApp(ctx, appID); err != nil {
+	cs, err := l.docker.appContainers(ctx, appID)
+	if err != nil {
 		return err
+	}
+	if len(cs) > 0 {
+		if err := l.docker.stopApp(ctx, appID); err != nil {
+			return err
+		}
 	}
 	return l.data.Release(ctx, appID)
 }

@@ -342,6 +342,8 @@ func TestAHubThatStopsDuringAnUpdate(t *testing.T) {
 	if a := appWithUpdatesOf(t, admin, notesID); a.State != "updating" || a.Rollback == nil || a.Rollback.Version != "1.0.0" {
 		t.Errorf("held App = %+v", a)
 	}
+	// Even if the Hub stopped between the two versions' containers.
+	dockerRun(t, "rm", "--force", running())
 	if r := rollBack(admin, notesID); r.StatusCode != http.StatusOK {
 		t.Fatalf("rollback: %s %s", r.Status, r.Body)
 	}
