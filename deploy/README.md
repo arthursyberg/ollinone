@@ -200,7 +200,7 @@ Once the Tunnel has been down for `OLLINONE_TUNNEL_REPAIR_AFTER`, open
 that name and trusts the Core, as in local setup above. Only there, type the
 recovery code from the Recovery Kit: it can reset the Admin, so the Hub refuses
 it over plain HTTP. Local HTTPS needs port 443, which a Core installed before
-local access publishes only after `core/upgrade/upgrade.sh`. Either give the Tunnel a new token, or turn on local access,
+Local access publishes only after `core/upgrade/upgrade.sh`. Either give the Tunnel a new token, or turn on Local access,
 which needs neither the internet nor Cloudflare. Then point `hub.<domain>` and
 `*.<domain>` at the Core in the router's local DNS and trust the Core on each
 device, as above. Local access stays on once the Tunnel is back.

@@ -27,7 +27,7 @@ type Config struct {
 	// reach it.
 	CaddyAdmin string
 	// HoldsDir is the directory in which the Hub marks held Apps for Caddy,
-	// which both see at this path (see heldFile). Empty on a Core whose
+	// which both see at this path (see holding.go). Empty on a Core whose
 	// Compose file is older than it: holding an App then loads a new config.
 	HoldsDir string
 	// HubHosts are the addresses the Hub is served at (names or IPs).

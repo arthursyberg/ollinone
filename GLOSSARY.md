@@ -33,7 +33,7 @@ The one SSH key that may log in to a **Core** as its superuser, from the **Home 
 _Avoid_: SSH key, authorized key, root key, admin key
 
 **Tunnel**:
-An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose local access, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
+An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose **Local access**, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
 
 **Local access**:
 HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.

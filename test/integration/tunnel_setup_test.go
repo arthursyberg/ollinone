@@ -146,7 +146,7 @@ func TestAFreshHubChoosesTunnelOverLocalTLS(t *testing.T) {
 	var done setupDone
 	r.JSON(t, &done)
 	if done.AdminLink == nil || !strings.HasPrefix(done.AdminLink.URL, hub.URL+"/sign-in#") {
-		t.Fatalf("setup without local access gave the Admin no link to sign in through the Tunnel: %s", r.Body)
+		t.Fatalf("setup without Local access gave the Admin no link to sign in through the Tunnel: %s", r.Body)
 	}
 	wantStatus(t, "no local session in Tunnel-only mode", home.Get("/api/v1/session"), 404)
 	wantError(t, "password alone via Tunnel", edge.Post("/api/v1/session", map[string]string{"username": "ana", "password": first["password"]}), 401, "recovery_code_required")

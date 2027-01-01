@@ -127,7 +127,7 @@ func (s *Service) watch(ctx context.Context, al *alerts.Alerts) error {
 		"The Tunnel has been disconnected from Cloudflare for over %s, so nobody can reach the Hub from away. "+
 			"If its token was revoked or the tunnel deleted, open the Core's own address "+
 			"from your home network for Tunnel Repair, with the recovery code from your Recovery Kit. "+
-			"It can also turn on Home Network access.", s.cfg.RepairAfter))
+			"It can also turn on Local access.", s.cfg.RepairAfter))
 }
 
 // Repair is Tunnel Repair's change to a new token, and a new domain if
@@ -167,7 +167,7 @@ func (s *Service) Repair(ctx context.Context, pastedToken, typedDomain string) (
 
 // ErrLocalNotServed means Local access was asked for but did not work, so it
 // is as it was before.
-var ErrLocalNotServed = errors.New("Home Network access could not be started, so nothing was changed; try again in a moment")
+var ErrLocalNotServed = errors.New("Local access could not be started, so nothing was changed; try again in a moment")
 
 // serveLocalWithin bounds how long Local access may take to start.
 const serveLocalWithin = 45 * time.Second

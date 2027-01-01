@@ -403,7 +403,7 @@ export interface TunnelChange {
 /** Tunnel Repair, at local HTTPS; see internal/api/tunnel_repair.go. */
 export interface TunnelRepairStatus {
   open: boolean;
-  /** Whether Home Network access is on. */
+  /** Whether Local access is on. */
   local?: boolean;
   /** Where this was asked: at the Core's own address there is only the way to localUrl. */
   door?: "core" | "local";
@@ -413,7 +413,7 @@ export interface TunnelRepairStatus {
   change?: TunnelChange;
 }
 
-/** Home Network access once a repair turned it on; see internal/api/ingress_repair.go. */
+/** Local access once a repair turned it on; see internal/api/ingress_repair.go. */
 export interface LocalRepaired {
   hubUrl: string;
   /** The names to point at the Core at home. */
