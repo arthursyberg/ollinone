@@ -16,6 +16,7 @@ func (s *server) routesRunning(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/stop", s.adminOnly(s.appAction(s.Lifecycle.Stop)))
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/start", s.adminOnly(s.appAction(s.Lifecycle.Start)))
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/restart", s.adminOnly(s.appAction(s.Lifecycle.Restart)))
+	mux.HandleFunc("POST "+Prefix+"/apps/{id}/rotate-credentials", s.adminOnly(s.rotateCredentials))
 	mux.HandleFunc("GET "+Prefix+"/apps/{id}/logs", s.adminOnly(s.appLogs))
 	mux.HandleFunc("GET "+Prefix+"/alerts", s.adminOnly(s.listAlerts))
 }

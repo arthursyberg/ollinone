@@ -89,13 +89,29 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	if restoreErr != nil {
 		errs = append(errs, restoreErr)
 	}
-	data, err := l.data.Reopen(ctx, appID, declared)
+	// The backup brought back the passwords of its day, and one retired
+	// since must not work again. Should the Hub stop, or this fail, before
+	// the App's containers have the new ones, Watch finishes the rotation.
+	// That takes the App's package, without which the passwords stay.
+	var data provisioner.Provisioned
+	err = nil
+	if m != nil {
+		if err = l.holdToRotate(ctx, appID); err == nil {
+			err = l.data.RotateCredentials(ctx, appID)
+		}
+	}
+	if err == nil {
+		data, err = l.data.Reopen(ctx, appID, declared)
+	}
 	if err == nil {
 		err = l.docker.applyEnv(ctx, appID, data.Env)
 	}
 	if err == nil {
 		// Its databases may be on another PostgreSQL server now.
 		err = errors.Join(l.docker.leaveServers(ctx, appID, data.Servers), l.rejoin(ctx))
+	}
+	if err == nil {
+		err = l.rotated(ctx, appID)
 	}
 	if err != nil {
 		errs = append(errs, fmt.Errorf("lifecycle: reopening the App's data: %w", err))
