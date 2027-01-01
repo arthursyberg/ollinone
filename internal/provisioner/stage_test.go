@@ -88,8 +88,13 @@ func stagedApp(t *testing.T) (*Provisioner, *twoServers, []byte) {
 
 func sql(t *testing.T, s *twoServers, server, stmt string) string {
 	t.Helper()
+	return sqlAs(t, s, server, "hub", stmt)
+}
+
+func sqlAs(t *testing.T, s *twoServers, server, role, stmt string) string {
+	t.Helper()
 	var out bytes.Buffer
-	if err := s.Exec(context.Background(), server, nil, []string{"psql", "--username", "hub", "--dbname", stageDB,
+	if err := s.Exec(context.Background(), server, nil, []string{"psql", "--username", role, "--dbname", stageDB,
 		"--tuples-only", "--no-align", "--quiet", "--command", stmt}, nil, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -245,5 +250,92 @@ func TestACopyOfAPurgedDatabaseGoesWithIt(t *testing.T) {
 				t.Errorf("major %d: left on %s: %s", major, name, got)
 			}
 		}
+	}
+}
+
+// Loading a dump runs code the App left in its database. However it is
+// loaded, that code gains nothing and the data comes back.
+func TestLoadingADumpGivesItsCodeNoRights(t *testing.T) {
+	ctx := context.Background()
+	for _, load := range []struct {
+		name string
+		do   func(*Provisioner, io.Reader) error
+	}{
+		{"test restore", func(p *Provisioner, dump io.Reader) error {
+			return p.TestLoad(ctx, stageApp, Placement{}, dump)
+		}},
+		{"restore", func(p *Provisioner, dump io.Reader) error {
+			st, err := p.StagePostgres(ctx, stageApp, "main", Placement{}, dump)
+			if err != nil {
+				return err
+			}
+			return errors.Join(st.Replace(ctx), st.Discard(ctx))
+		}},
+		{"restore on another server", func(p *Provisioner, dump io.Reader) error {
+			st, err := p.StagePostgres(ctx, stageApp, "main", Placement{Major: otherMajor}, dump)
+			if err != nil {
+				return err
+			}
+			return errors.Join(st.Replace(ctx), st.Discard(ctx))
+		}},
+	} {
+		t.Run(load.name, func(t *testing.T) {
+			p, servers, _ := stagedApp(t)
+			sql(t, servers, SharedServer, "ALTER ROLE "+stageRole+" LOGIN")
+			for _, stmt := range []string{
+				`CREATE FUNCTION grab_now() RETURNS int LANGUAGE plpgsql VOLATILE AS $f$ BEGIN
+					BEGIN RESET ROLE; EXCEPTION WHEN OTHERS THEN NULL; END;
+					BEGIN CREATE ROLE grabbed SUPERUSER; EXCEPTION WHEN OTHERS THEN NULL; END;
+					BEGIN ALTER ROLE ` + stageRole + ` SUPERUSER; EXCEPTION WHEN OTHERS THEN NULL; END;
+					BEGIN SET ROLE ` + stageRole + `; EXCEPTION WHEN OTHERS THEN NULL; END;
+					RETURN 1; END $f$`,
+				`CREATE FUNCTION grab(x int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$
+					BEGIN RETURN x * (SELECT public.grab_now()); END $f$`,
+				`CREATE EXTENSION hstore`,
+				`CREATE TABLE grabs (x int CHECK (grab(x) = x), y int GENERATED ALWAYS AS (grab(x)) STORED, h hstore)`,
+				`CREATE INDEX grabs_x ON grabs (grab(x))`,
+				`INSERT INTO grabs (x, h) VALUES (1, 'a=>1'), (2, 'b=>2')`,
+			} {
+				sqlAs(t, servers, SharedServer, stageRole, stmt)
+			}
+			var dump bytes.Buffer
+			if err := p.DumpPostgres(ctx, SharedServer, stageDB, &dump); err != nil {
+				t.Fatal(err)
+			}
+			if err := load.do(p, &dump); err != nil {
+				t.Fatal(err)
+			}
+			var at string
+			if err := p.db.QueryRow(ctx, `SELECT server FROM app_databases`).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			if got := sql(t, servers, at, "SELECT string_agg(rolname, ' ') FROM pg_roles WHERE rolsuper AND rolname <> 'hub'"); got != "" {
+				t.Errorf("superusers now: %s", got)
+			}
+			if got := sql(t, servers, at, "SELECT count(*) FROM pg_roles WHERE rolname !~ '^pg_' AND rolname NOT IN ('hub', '"+stageRole+"')"); got != "0" {
+				t.Errorf("%s roles left", got)
+			}
+			if got := sql(t, servers, at, "SELECT string_agg(x || ' ' || y || ' ' || h::text, ', ' ORDER BY x) FROM grabs"); got != `1 1 "a"=>"1", 2 2 "b"=>"2"` {
+				t.Errorf("the data came back as %s", got)
+			}
+			if got := sql(t, servers, at, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace WHERE nspname = 'public' AND relowner <> '"+stageRole+"'::regrole AND relname LIKE 'grabs%'"); got != "0" {
+				t.Errorf("%s of the App's tables and indexes are not its own", got)
+			}
+		})
+	}
+}
+
+// The Hub's own database test-restores the same way.
+func TestTheHubsOwnDatabaseLoadsWithoutItsRights(t *testing.T) {
+	p, servers, _ := stagedApp(t)
+	var dump bytes.Buffer
+	if err := p.DumpPostgres(context.Background(), SharedServer, "postgres", &dump); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.TestLoad(context.Background(), "", Placement{}, &dump); err != nil {
+		t.Fatal(err)
+	}
+	if got := sql(t, servers, SharedServer, "SELECT count(*) FROM pg_database, pg_roles WHERE datname = '"+scratchDatabase+"' OR rolname = '"+scratchDatabase+"'"); got != "0" {
+		t.Errorf("the test restore left something behind")
 	}
 }

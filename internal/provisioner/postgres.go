@@ -2,6 +2,7 @@ package provisioner
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -485,24 +486,24 @@ func (s *pgServer) dropDatabase(ctx context.Context, database string) error {
 // dropApp removes the database, anything a stopped load left beside it,
 // and its role.
 func (s *pgServer) dropApp(ctx context.Context, database, role string) error {
-	for _, db := range []string{database, RestoringName(database)} {
-		if err := s.dropDatabase(ctx, db); err != nil {
-			return err
-		}
+	if err := s.dropDatabase(ctx, database); err != nil {
+		return err
+	}
+	if err := s.unload(ctx, RestoringName(database)); err != nil {
+		return err
 	}
 	_, err := s.db.Exec(ctx, fmt.Sprintf(`DROP ROLE IF EXISTS %s`, ident(role)))
 	return err
 }
 
-// pgClient runs one of PostgreSQL's client programs where the server runs,
-// so it is always of the server's own version.
-func (p *Provisioner) pgClient(ctx context.Context, server string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+// pgClient runs one of PostgreSQL's client programs, signed in as role,
+// where the server runs, so it is always of the server's own version.
+func (p *Provisioner) pgClient(ctx context.Context, server, role, password string, cmd []string, stdin io.Reader, stdout io.Writer) error {
 	if p.cfg.Servers == nil {
 		return errors.New("provisioner: this Hub cannot run PostgreSQL's programs")
 	}
-	cc := p.db.Config().ConnConfig
-	full := append([]string{cmd[0], "--username", cc.User}, cmd[1:]...)
-	return p.cfg.Servers.Exec(ctx, server, []string{"PGPASSWORD=" + cc.Password}, full, stdin, stdout)
+	full := append([]string{cmd[0], "--username", role}, cmd[1:]...)
+	return p.cfg.Servers.Exec(ctx, server, []string{"PGPASSWORD=" + password}, full, stdin, stdout)
 }
 
 // DumpPostgres writes a logical dump (pg_dump's custom format) of a
@@ -511,12 +512,64 @@ func (p *Provisioner) DumpPostgres(ctx context.Context, server, database string,
 	if _, err := p.server(ctx, server); err != nil {
 		return err
 	}
-	return p.pgClient(ctx, server, []string{"pg_dump", "--dbname", database, "--format", "custom", "--no-owner", "--no-acl"}, nil, out)
+	cc := p.db.Config().ConnConfig
+	return p.pgClient(ctx, server, cc.User, cc.Password,
+		[]string{"pg_dump", "--dbname", database, "--format", "custom", "--no-owner", "--no-acl"}, nil, out)
 }
 
-func (p *Provisioner) load(ctx context.Context, s *pgServer, database string, dump io.Reader, extra ...string) error {
-	return p.pgClient(ctx, s.name, append([]string{"pg_restore", "--dbname", database,
-		"--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"}, extra...), dump, nil)
+// load makes the database anew and fills it from the dump. Everything in it
+// is owner's, or the loader's own if owner is empty.
+//
+// Loading runs code the App put in its database: checks and generated
+// columns for every row, index expressions as the index is built. So it
+// never happens on a connection of the Hub's role, not even one that took
+// the App's role with SET ROLE, which that code could undo. It is a role
+// made for this load alone that signs in, with no rights but owner's. What
+// extensions a dump may create are the trusted ones and those the Hub made
+// so (see isolatedExtensions), for which the App's own role suffices too.
+//
+// If it fails, unload removes what is left.
+func (p *Provisioner) load(ctx context.Context, s *pgServer, database, owner string, dump io.Reader) error {
+	if err := s.unload(ctx, database); err != nil {
+		return err
+	}
+	secret := make([]byte, 24)
+	rand.Read(secret)
+	loader, password := loaderRole(database), hex.EncodeToString(secret)
+	create := fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+		ident(loader), literal(password))
+	cmd := []string{"pg_restore", "--dbname", database, "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"}
+	if owner == "" {
+		owner = loader
+	} else {
+		create += ` IN ROLE ` + ident(owner)
+		cmd = append(cmd, "--role", owner)
+	}
+	if _, err := s.db.Exec(ctx, create); err != nil {
+		return err
+	}
+	if err := s.createDatabase(ctx, database, owner); err != nil {
+		return err
+	}
+	return p.pgClient(ctx, s.name, loader, password, cmd, dump, nil)
+}
+
+// loaderRole is the role that loads a dump into the database.
+func loaderRole(database string) string { return database }
+
+// dropLoader removes the role that loaded the database. It fails if the
+// App's code made anything as that role.
+func (s *pgServer) dropLoader(ctx context.Context, database string) error {
+	_, err := s.db.Exec(ctx, `DROP ROLE IF EXISTS `+ident(loaderRole(database)))
+	return err
+}
+
+// unload removes a database load made, and its loader.
+func (s *pgServer) unload(ctx context.Context, database string) error {
+	if err := s.dropDatabase(ctx, database); err != nil {
+		return err
+	}
+	return s.dropLoader(ctx, database)
 }
 
 // databaseKey names one of an App's databases.
@@ -615,13 +668,13 @@ func (st *StagedPostgres) load(ctx context.Context, taken Placement, dump io.Rea
 		}
 	}
 	staging := RestoringName(st.database)
-	if err := errors.Join(st.target.createRole(ctx, st.role), st.target.dropDatabase(ctx, staging)); err != nil {
+	if err := st.target.createRole(ctx, st.role); err != nil {
 		return err
 	}
-	if err := st.target.createDatabase(ctx, staging, st.role); err != nil {
+	if err := p.load(ctx, st.target, staging, st.role, dump); err != nil {
 		return err
 	}
-	return p.load(ctx, st.target, staging, dump, "--role", st.role)
+	return st.target.dropLoader(ctx, staging)
 }
 
 // Replace puts the loaded copy in place of the App's database, which
@@ -683,7 +736,7 @@ func (st *StagedPostgres) Discard(ctx context.Context) error {
 		// Purged meanwhile: nothing of the App may stay.
 		return st.target.dropApp(ctx, st.database, st.role)
 	}
-	return errors.Join(st.target.dropDatabase(ctx, RestoringName(st.database)),
+	return errors.Join(st.target.unload(ctx, RestoringName(st.database)),
 		st.p.dropOtherCopy(ctx, st.key.appID, st.key.name))
 }
 
@@ -741,7 +794,8 @@ func (p *Provisioner) dropOtherCopy(ctx context.Context, appID, name string) err
 	return p.prune(ctx, *old)
 }
 
-// scratchDatabase is the database TestLoad loads dumps into.
+// scratchDatabase is the database TestLoad loads dumps into. Only the role
+// that loads it owns it or may open it.
 const scratchDatabase = "ollinone_test_restore"
 
 // TestLoad loads the App's dump into a scratch database on a server of the
@@ -758,14 +812,8 @@ func (p *Provisioner) TestLoad(ctx context.Context, appID string, taken Placemen
 		return err
 	}
 	defer release()
-	if err := s.dropDatabase(ctx, scratchDatabase); err != nil {
-		return err
-	}
-	if _, err := s.db.Exec(ctx, `CREATE DATABASE `+ident(scratchDatabase)); err != nil {
-		return err
-	}
-	err = p.load(ctx, s, scratchDatabase, dump)
-	return errors.Join(err, s.dropDatabase(context.WithoutCancel(ctx), scratchDatabase))
+	err = p.load(ctx, s, scratchDatabase, "", dump)
+	return errors.Join(err, s.unload(context.WithoutCancel(ctx), scratchDatabase))
 }
 
 // RestoringName is the name of the database a dump is loaded into before
