@@ -65,9 +65,14 @@ func publishNotes(t *testing.T, admin *harness.Client, source, version, dataVers
 
 func dockerRun(t *testing.T, args ...string) string {
 	t.Helper()
-	out, err := exec.Command("docker", args...).CombinedOutput()
+	// Only its standard output: docker run reports pulling a missing image on
+	// the other one, which would end up in the container's ID.
+	cmd := exec.Command("docker", args...)
+	var problems strings.Builder
+	cmd.Stderr = &problems
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+		t.Fatalf("docker %s: %v\n%s%s", strings.Join(args, " "), err, out, problems.String())
 	}
 	return strings.TrimSpace(string(out))
 }
