@@ -61,6 +61,10 @@ type databaseJSON struct {
 	Engine string `json:"engine"`
 	// Version is the major version the App declares it needs, if any.
 	Version string `json:"version,omitempty"`
+	// Isolated asks for a PostgreSQL instance of the App's own, and
+	// Extensions for these PostgreSQL extensions.
+	Isolated   bool     `json:"isolated,omitempty"`
+	Extensions []string `json:"extensions,omitempty"`
 }
 
 // settingJSON is a setting the install screen asks the Admin for.
@@ -245,7 +249,8 @@ func (s *server) shopApps(w http.ResponseWriter, r *http.Request, listings []sou
 		}
 		needs := needsJSON{Databases: []databaseJSON{}, Storage: []string{}, Secrets: []string{}}
 		for _, db := range m.Needs.Databases {
-			needs.Databases = append(needs.Databases, databaseJSON{Name: db.Name, Engine: db.Engine, Version: db.Version})
+			needs.Databases = append(needs.Databases, databaseJSON{Name: db.Name, Engine: db.Engine, Version: db.Version,
+				Isolated: db.Isolated, Extensions: db.Extensions})
 		}
 		for _, st := range m.Needs.Storage {
 			needs.Storage = append(needs.Storage, st.Name)

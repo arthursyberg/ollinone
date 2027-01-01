@@ -38,7 +38,7 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `changes` | No | What is new in this version; see [Updates](#updates) |
 | `dataVersion` | Yes | A whole number, 1 or more; see [Data version](#data-version). An App that stores nothing writes `1`. |
 | `images` | Yes | At least one, with exactly one marked `web: true` |
-| `images[].name` | Yes | Lower-case letters, digits and hyphens, at most 63, starting with a letter; each name once. Not `postgres` or `redis` if `needs.databases` asks for that engine, nor `postgres16` if it asks for PostgreSQL 16 (and so on): the App reaches its databases at that name. |
+| `images[].name` | Yes | Lower-case letters, digits and hyphens, at most 63, starting with a letter; each name once. Not `postgres` or `redis` if `needs.databases` asks for that engine, nor `postgres16` if it asks for PostgreSQL 16 (and so on), nor `postgres17-isolated` and the like if it asks for any PostgreSQL: the App reaches its databases at that name. |
 | `images[].image` | Yes | Pinned by digest, as `name@sha256:<64 hex digits>`; see [Images](#images) |
 | `images[].web` | On one image | `true` on the image that answers at the App's address |
 | `images[].mounts` | No | List of `storage`, the name of an area in `needs.storage`, and `path`, an absolute path in the container; see [File storage](#file-storage) |
@@ -47,8 +47,8 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `web.healthCheck` | Yes | A path starting with `/` |
 | `needs.databases` | No | List of `name` and `engine`, which is `postgres` or `redis`; see [Databases](#databases) |
 | `needs.databases[].version` | No | Major version. Use `16` or `17` for PostgreSQL and `9` for Valkey (engine `redis`). Omit to use the Core default. See [Databases](#databases). |
-| `needs.databases[].isolated` | No | Set to `true` to request a separate PostgreSQL instance. |
-| `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names. Availability depends on the database image. |
+| `needs.databases[].isolated` | No | Set to `true` for a PostgreSQL instance no other App uses; see [Databases](#databases) |
+| `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names; the Hub refuses to install or update to a version that declares one it does not offer. See [Databases](#databases) |
 | `needs.storage`, `needs.secrets` | No | Lists of named areas and keys respectively |
 | `needs.storage[].class` | No | `data` (default), `configuration`, `database` (including SQLite files, see [Backups of SQLite databases](#backups-of-sqlite-databases)), `cache` or `media` |
 | `needs.storage[].retention` | No | `standard` (default), `critical` or `exclude`. Only cache and media may use `exclude`. |
@@ -154,6 +154,8 @@ Every container receives these environment variables. In them, `<NAME>` is a nam
 
 The Hub generates every password and secret, and keeps them encrypted in its database with a key it holds outside it. They are App Data: installing the App again, after an Uninstall, gives it the same ones.
 
+Database passwords and `OLLINONE_OIDC_CLIENT_SECRET` change: with every update, rollback and restore, and when an Admin replaces them. The Hub stops the App, and starts it again with the new values. Read them from the environment at every start and never store them. An `OLLINONE_SECRET_<NAME>` never changes this way, so it is safe to encrypt App Data with one.
+
 ### Uninstall and reinstall
 
 Uninstalling an App removes its containers, route, settings and sign-in client, and keeps its App Data: databases, file storage and secrets. While it is Uninstalled its database users cannot sign in. Installing the same App again (same `id`) hands it the same databases, files and secrets, so an App must start cleanly on data it, or an older version of it, wrote before: run schema migrations at start, and do not assume an empty database means a first start. Settings are asked for again. Restrictions stay in effect on reinstall. The App must acknowledge pending User Deletion Notices before it reopens.
@@ -166,11 +168,20 @@ The App's credentials open only its own databases. It owns its PostgreSQL databa
 
 A PostgreSQL database runs on the major version `needs.databases[].version` declares, or on the Core's own if it declares none. Take the host and port from the environment: a major other than the Core's has a host name of its own, such as `postgres16`. To move to a newer major, declare it in an update. The Hub moves the database while it updates the App, and rolling the update back returns it to the earlier major. A database never moves to an older major, so an App that already has one keeps it on its current major if a later version declares an older one.
 
+The Hub creates the extensions a database declares before the App starts, in the database and as its owner, so a migration's own `CREATE EXTENSION IF NOT EXISTS` works too. It offers:
+
+- On every server: `btree_gin`, `btree_gist`, `citext`, `cube`, `dict_int`, `fuzzystrmatch`, `hstore`, `intarray`, `isn`, `lo`, `ltree`, `pg_trgm`, `pgcrypto`, `plpgsql`, `seg`, `tablefunc`, `tcn`, `tsm_system_rows`, `tsm_system_time`, `unaccent` and `uuid-ossp`.
+- On isolated instances only: `vector` ([pgvector](https://github.com/pgvector/pgvector)).
+
+An App that declares any other cannot be installed, whether or not it asks for an isolated instance. None may use those that reach beyond the database, such as `dblink` and `postgres_fdw`.
+
+`isolated: true` gives the App a PostgreSQL instance of its own, in a container and volume no other App uses. Declaring an extension only isolated instances have does the same. An App has one instance for each major it declares, reached at a name such as `postgres17-isolated`; it still signs in as the owner of its database, not as a superuser. An update that comes to need an isolated instance moves the database to one, and rolling it back returns the database to the shared server. A later version that no longer asks for one keeps it. Each instance takes memory of its own on the Core, so ask for one only if the App needs it.
+
 Redis databases are served by Valkey 9 (see [ADR 0008](adr/0008-valkey-serves-apps-redis-databases.md)), which works with any Redis client. Each is a numbered logical database on a server Apps share, and the App's user may use that database and no other, so:
 
 - Select the database when connecting. Most clients do this from the number at the end of the URL. A connection starts on database 0, which the App may not use, so a client that ignores the number gets `NOPERM` errors.
 - Commands that reach beyond one database are refused: `FLUSHALL`, `MOVE`, `SWAPDB`, `KEYS`, `CONFIG`, `DEBUG` and the rest of Redis's `@dangerous` group. Use `SCAN` instead of `KEYS`; `FLUSHDB` is allowed.
-- Publish/subscribe channels, function libraries and the script cache are shared by every database, so the App may use no channel, no `FUNCTION` or `FCALL`, and not `SCRIPT FLUSH`. `EVAL`, `EVALSHA` and `SCRIPT LOAD` work, within the App's own database.
+- Publish/subscribe channels, function libraries and the script cache are shared by every database, so the App may use no channel, no `FUNCTION` or `FCALL`, and not `SCRIPT FLUSH`. Client-side caching (`CLIENT TRACKING`) is refused too, because its broadcasts name keys in every database, and so is `MEMORY` except `MEMORY USAGE`. `EVAL`, `EVALSHA` and `SCRIPT LOAD` work, within the App's own database.
 - Apps share the server's memory, 512 MB unless the Hub is set up otherwise, and it never evicts keys: a write that would need more memory fails instead.
 
 ### File storage
@@ -190,6 +201,7 @@ Keep SQLite databases in a storage area of class `database`. The Hub finds them 
 - Use a write-ahead log (`PRAGMA journal_mode=WAL`). Without one, writes wait while the copy is made, so set a `busy_timeout`.
 - Do not hold a database with `PRAGMA locking_mode=EXCLUSIVE`: the Hub could not read it, and the backup would fail. An encrypted database file is not recognised and is read like any file.
 - A backup needs free space on the Core for a copy of the largest one.
+- Keep the `-wal` and `-shm` files in the same area. The Hub may stop the App at any time, so never turn SQLite's `synchronous` off.
 
 ### Settings
 

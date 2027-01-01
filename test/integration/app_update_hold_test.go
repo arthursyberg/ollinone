@@ -275,10 +275,15 @@ func TestAnUpdateWhoseRecoveryPointFailsBringsTheAppBack(t *testing.T) {
 // lost answer.
 func updateThenKillHub(t *testing.T, hub *harness.Hub, admin *harness.Client, version string, until func() string) {
 	t.Helper()
+	postThenKillHub(t, hub, admin, "/api/v1/apps/"+notesID+"/update", `{"version":"`+version+`"}`, until)
+}
+
+// postThenKillHub is updateThenKillHub for any request.
+func postThenKillHub(t *testing.T, hub *harness.Hub, admin *harness.Client, path, body string, until func() string) {
+	t.Helper()
 	go func() {
 		probe := &http.Client{Transport: hub.Transport(), Timeout: time.Minute}
-		req, _ := http.NewRequest(http.MethodPost, hub.URL+"/api/v1/apps/"+notesID+"/update",
-			strings.NewReader(`{"version":"`+version+`"}`))
+		req, _ := http.NewRequest(http.MethodPost, hub.URL+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		for _, ck := range admin.Cookies() {
 			req.AddCookie(ck)
@@ -287,7 +292,7 @@ func updateThenKillHub(t *testing.T, hub *harness.Hub, admin *harness.Client, ve
 			resp.Body.Close()
 		}
 	}()
-	eventually(t, time.Minute, "the update", until)
+	eventually(t, time.Minute, "POST "+path, until)
 	hub.Compose(t, "kill", "hub")
 }
 

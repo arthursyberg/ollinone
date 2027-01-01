@@ -161,7 +161,7 @@ func (l *Lifecycle) resume(ctx context.Context, a installedApp) error {
 // resumeInterrupted brings back the Apps a stopped Hub was still preparing
 // to change. The caller holds l.mu, so no change is under way.
 func (l *Lifecycle) resumeInterrupted(ctx context.Context) error {
-	apps, err := l.queryInstalled(ctx, `AND id IN (SELECT app_id FROM app_holds WHERE phase = 'preparing')`)
+	apps, err := l.queryInstalled(ctx, `AND id IN (SELECT app_id FROM app_holds WHERE phase = 'preparing' AND NOT rotating)`)
 	if err != nil {
 		return err
 	}

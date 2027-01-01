@@ -34,9 +34,9 @@ type PostgresDB struct {
 	Database string
 	Role     string
 	// Server is the PostgreSQL server it is on (SharedServer or one the
-	// Hub runs itself), and Major that server's major version.
+	// Hub runs itself), and Placement what kind that is.
 	Server string
-	Major  int
+	Placement
 }
 
 // RedisDB is one of an App's Redis databases on the shared Valkey server.
@@ -112,16 +112,18 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return nil, err
 	}
 
-	majors := map[string]int{}
+	servers := map[string]Server{}
 	out := make([]AppData, 0, len(byID))
 	for _, a := range byID {
 		for i, pg := range a.Postgres {
-			if majors[pg.Server] == 0 {
-				if majors[pg.Server], err = p.majorOf(ctx, pg.Server); err != nil {
+			s, ok := servers[pg.Server]
+			if !ok {
+				if s, err = p.serverNamed(ctx, pg.Server); err != nil {
 					return nil, err
 				}
+				servers[pg.Server] = s
 			}
-			a.Postgres[i].Major = majors[pg.Server]
+			a.Postgres[i].Placement = s.placement()
 		}
 		if a.DataVersion, err = p.DataVersion(ctx, a.AppID); err != nil {
 			return nil, err
@@ -174,7 +176,8 @@ func storageClass(s apppackage.Storage) string {
 // a restore has put back older secrets, this sets the App's database
 // passwords to match them and hands the App the restored ones. declared is
 // what the App's package needs (empty if unknown): a database restored on
-// an older PostgreSQL major than it declares moves up again.
+// an older PostgreSQL major than it declares, or on a shared server when it
+// declares an isolated instance, moves again.
 func (p *Provisioner) Reopen(ctx context.Context, appID string, declared apppackage.Needs) (Provisioned, error) {
 	var needs apppackage.Needs
 	rows, err := p.db.Query(ctx, `SELECT name, 'postgres' FROM app_databases WHERE app_id = $1 AND NOT pending
@@ -188,7 +191,7 @@ func (p *Provisioner) Reopen(ctx context.Context, appID string, declared apppack
 		d := apppackage.Database{Name: name, Engine: engine}
 		for _, x := range declared.Databases {
 			if x.Name == name && x.Engine == engine {
-				d.Version = x.Version
+				d.Version, d.Isolated, d.Extensions = x.Version, x.Isolated, x.Extensions
 			}
 		}
 		needs.Databases = append(needs.Databases, d)

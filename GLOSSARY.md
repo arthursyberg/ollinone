@@ -110,7 +110,7 @@ What an **App Author** publishes so a **Hub** can install an **App**: a manifest
 _Avoid_: Bundle, manifest, recipe
 
 **Hold**:
-The time an **App** is shut to everyone while the **Hub** updates it or rolls it back. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; an update that fails, or that the **Hub** stopped during, is rolled back by the **Hub** itself, and if that fails too the **Hold** lasts until a rollback works.
+The time an **App** is shut to everyone while the **Hub** updates it, rolls it back or replaces its passwords. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; an update that fails, or that the **Hub** stopped during, is rolled back by the **Hub** itself, and if that fails too the **Hold** lasts until a rollback works.
 _Avoid_: Maintenance mode, lock, downtime
 
 **Shop**:

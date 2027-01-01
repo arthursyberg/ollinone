@@ -18,4 +18,4 @@ The Hub runs a server for each other major itself, as it runs cloudflared: a con
 
 - The Hub pins the images of these servers. A Hub with a newer build of one replaces the container and keeps its volume, or keeps the earlier build running if the newer one cannot be fetched.
 - Uninstalled Apps' kept App Data keeps its server running, so that it can be backed up.
-- The declared `isolated` and `extensions` are not acted on yet. An isolated instance is one more named server in `postgres_servers`; only `target` in `internal/provisioner/postgres.go` decides which server a database belongs on.
+- An isolated instance is one more server the Hub runs; see [ADR 0029](0029-an-app-may-have-a-postgres-instance-of-its-own.md). Only `target` in `internal/provisioner/postgres.go` decides which server a database belongs on.

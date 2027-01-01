@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // The weekly test: for each destination, restic's integrity check, then a
@@ -183,7 +184,7 @@ func (b *Backup) testRestoreOne(ctx context.Context, r repository, snap Snapshot
 // checkApp checks an App's databases, secrets and files in the backup.
 func (b *Backup) checkApp(ctx context.Context, r repository, snap Snapshot, what contents, a appContents) error {
 	for _, name := range a.Postgres {
-		if err := b.loadScratch(ctx, a.PostgresMajors[name], r, snap, what, postgresPath(a.ID, name)); err != nil {
+		if err := b.loadScratch(ctx, a.ID, a.placement(name), r, snap, what, postgresPath(a.ID, name)); err != nil {
 			return fmt.Errorf("database %s: %w", name, err)
 		}
 	}
@@ -230,7 +231,7 @@ func (b *Backup) restoreScratchFiles(ctx context.Context, r repository, snap Sna
 // checkHubState checks the Hub's state in the backup: its database loads
 // and the keys folder (the key that seals secrets) is there.
 func (b *Backup) checkHubState(ctx context.Context, r repository, snap Snapshot, what contents) error {
-	if err := b.loadScratch(ctx, 0, r, snap, what, hubDump); err != nil {
+	if err := b.loadScratch(ctx, "", provisioner.Placement{}, r, snap, what, hubDump); err != nil {
 		return fmt.Errorf("the Hub's database: %w", err)
 	}
 	dir := filepath.Join(b.cfg.StagingDir, "test-restore")
@@ -257,11 +258,11 @@ func (b *Backup) checkHubState(ctx context.Context, r repository, snap Snapshot,
 	return nil
 }
 
-// loadScratch streams the dump at path in the backup into a scratch
-// database on the PostgreSQL major it was taken on (0 for the shared
-// server's), then drops it.
-func (b *Backup) loadScratch(ctx context.Context, major int, r repository, snap Snapshot, what contents, path string) error {
+// loadScratch streams the App's dump at path in the backup into a scratch
+// database on a server like the one it was taken on, then drops it. An
+// empty appID means the Hub's own.
+func (b *Backup) loadScratch(ctx context.Context, appID string, taken provisioner.Placement, r repository, snap Snapshot, what contents, path string) error {
 	dump := b.open(ctx, r, what.holding(snap, path), path)
 	defer dump.Close()
-	return b.data.TestLoad(ctx, major, dump)
+	return b.data.TestLoad(ctx, appID, taken, dump)
 }

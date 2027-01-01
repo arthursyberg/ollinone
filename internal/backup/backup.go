@@ -244,12 +244,20 @@ type appContents struct {
 	// PostgresMajors is the PostgreSQL major each database was dumped
 	// from, by name; one it does not name came from the shared server.
 	PostgresMajors map[string]int `json:"postgresMajors,omitempty"`
-	Postgres       []string       `json:"postgres"`
-	Redis          []string       `json:"redis"`
-	Storage        []string       `json:"storage"`
+	// PostgresIsolated names the databases that were on an isolated
+	// instance, which has extensions other servers lack.
+	PostgresIsolated []string `json:"postgresIsolated,omitempty"`
+	Postgres         []string `json:"postgres"`
+	Redis            []string `json:"redis"`
+	Storage          []string `json:"storage"`
 	// SQLite lists the SQLite databases held as parts, not among the
 	// files of their storage area.
 	SQLite []sqliteFile `json:"sqlite,omitempty"`
+}
+
+// placement is the kind of server the PostgreSQL database was dumped from.
+func (a appContents) placement(name string) provisioner.Placement {
+	return provisioner.Placement{Major: a.PostgresMajors[name], Isolated: slices.Contains(a.PostgresIsolated, name)}
 }
 
 // ensureStatus records that the Hub backs up to the repository from now
@@ -576,6 +584,9 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 			}
 			app.Postgres = append(app.Postgres, pg.Name)
 			app.PostgresMajors[pg.Name] = pg.Major
+			if pg.Isolated {
+				app.PostgresIsolated = append(app.PostgresIsolated, pg.Name)
+			}
 		}
 		for _, rd := range a.Redis {
 			if b.valkey == nil {

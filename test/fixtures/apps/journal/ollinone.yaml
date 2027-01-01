@@ -1,0 +1,39 @@
+# A lightweight App for Seam 1 tests: it declares no database, and keeps its
+# data in SQLite in a storage area. The harness fills in the image digest
+# (see harness.FixtureSource); this file is never served as is.
+id: org.ollinone.fixture.journal
+name: Fixture Journal
+version: 1.0.0
+license: AGPL-3.0-only
+author: OllinOne
+description: A tiny App that keeps entries in SQLite, for tests.
+icon: icon.png
+screenshots:
+  - screenshots/list.png
+category: testing
+dataVersion: 1
+
+images:
+  - name: web
+    image: {{IMAGE}}
+    web: true
+    mounts:
+      - storage: db
+        path: /data/db
+
+web:
+  address: journal
+  port: 8080
+  healthCheck: /healthz
+
+needs:
+  storage:
+    - name: db
+      class: database
+
+oidc:
+  redirectPaths:
+    - /auth/callback
+
+notices:
+  endpoint: /ollinone/notices

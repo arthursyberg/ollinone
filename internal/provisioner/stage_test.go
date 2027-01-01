@@ -22,14 +22,14 @@ type twoServers struct {
 	removed bool
 }
 
-func (s *twoServers) Image(major int) string {
-	if major == otherMajor {
+func (s *twoServers) Image(of Placement) string {
+	if of.Major == otherMajor {
 		return "postgres"
 	}
 	return ""
 }
-func (s *twoServers) Pull(context.Context, int) error { return nil }
-func (s *twoServers) Start(context.Context, string, int) error {
+func (s *twoServers) Pull(context.Context, Placement) error { return nil }
+func (s *twoServers) Start(context.Context, Server) error {
 	s.removed = false
 	return nil
 }
@@ -145,7 +145,7 @@ func TestCheckingServersLeavesACopyBeingLoadedAlone(t *testing.T) {
 		}
 	}
 	checked := false
-	st, err := p.StagePostgres(ctx, stageApp, "main", otherMajor, &halfway{r: bytes.NewReader(dump), left: len(dump) / 2,
+	st, err := p.StagePostgres(ctx, stageApp, "main", Placement{Major: otherMajor}, &halfway{r: bytes.NewReader(dump), left: len(dump) / 2,
 		do: func() { checked = true; check() }})
 	if err != nil || !checked {
 		t.Fatalf("staging, with the servers checked meanwhile (%v): %v", checked, err)
@@ -154,7 +154,7 @@ func TestCheckingServersLeavesACopyBeingLoadedAlone(t *testing.T) {
 	if got := sql(t, servers, SharedServer, "SELECT body FROM notes"); got != "now" {
 		t.Fatalf("before the copy is put in place the App finds %q", got)
 	}
-	if _, err := p.StagePostgres(ctx, stageApp, "main", 0, bytes.NewReader(dump)); !errors.Is(err, ErrDatabaseBusy) {
+	if _, err := p.StagePostgres(ctx, stageApp, "main", Placement{}, bytes.NewReader(dump)); !errors.Is(err, ErrDatabaseBusy) {
 		t.Errorf("loading a second copy: %v", err)
 	}
 	if err := errors.Join(st.Replace(ctx), st.Discard(ctx)); err != nil {
@@ -169,7 +169,7 @@ func TestCheckingServersLeavesACopyBeingLoadedAlone(t *testing.T) {
 	}
 
 	// Free again: the same server, then back.
-	st, err = p.StagePostgres(ctx, stageApp, "main", 0, bytes.NewReader(dump))
+	st, err = p.StagePostgres(ctx, stageApp, "main", Placement{}, bytes.NewReader(dump))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestACopyGivenUpLeavesNothing(t *testing.T) {
 			t.Errorf("%s: the App finds %q", when, got)
 		}
 	}
-	st, err := p.StagePostgres(ctx, stageApp, "main", otherMajor, bytes.NewReader(dump))
+	st, err := p.StagePostgres(ctx, stageApp, "main", Placement{Major: otherMajor}, bytes.NewReader(dump))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,13 +204,13 @@ func TestACopyGivenUpLeavesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone("discarded")
-	if _, err := p.StagePostgres(ctx, stageApp, "main", otherMajor, bytes.NewReader(dump[:len(dump)/2])); err == nil {
+	if _, err := p.StagePostgres(ctx, stageApp, "main", Placement{Major: otherMajor}, bytes.NewReader(dump[:len(dump)/2])); err == nil {
 		t.Fatal("half a dump loaded")
 	}
 	gone("cut short")
 
 	// The Hub stops with a copy waiting: the next one clears it.
-	if _, err := p.StagePostgres(ctx, stageApp, "main", otherMajor, bytes.NewReader(dump)); err != nil {
+	if _, err := p.StagePostgres(ctx, stageApp, "main", Placement{Major: otherMajor}, bytes.NewReader(dump)); err != nil {
 		t.Fatal(err)
 	}
 	p.servers[other].db.Close()
@@ -227,7 +227,7 @@ func TestACopyOfAPurgedDatabaseGoesWithIt(t *testing.T) {
 	for _, major := range []int{0, otherMajor} {
 		p, servers, dump := stagedApp(t)
 		ctx := context.Background()
-		st, err := p.StagePostgres(ctx, stageApp, "main", major, bytes.NewReader(dump))
+		st, err := p.StagePostgres(ctx, stageApp, "main", Placement{Major: major}, bytes.NewReader(dump))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -298,7 +298,7 @@ export interface ShopApp {
 
 // AppNeeds is the App Data an App needs from the Hub.
 export interface AppNeeds {
-  databases: { name: string; engine: string; version?: string }[];
+  databases: { name: string; engine: string; version?: string; isolated?: boolean; extensions?: string[] }[];
   storage: string[];
   secrets: string[];
 }
@@ -601,6 +601,8 @@ export const api = {
   appStatus: (id: string) => call<{ app: AppStatus }>("GET", `/apps/${encodeURIComponent(id)}`),
   appAction: (id: string, action: "stop" | "start" | "restart") =>
     call<{ app: AppStatus }>("POST", `/apps/${encodeURIComponent(id)}/${action}`),
+  rotateCredentials: (id: string) =>
+    call<{ app: AppStatus }>("POST", `/apps/${encodeURIComponent(id)}/rotate-credentials`),
   appLogs: (id: string, tail = 200) =>
     call<{ lines: LogLine[] }>("GET", `/apps/${encodeURIComponent(id)}/logs?tail=${tail}`),
   uninstall: (id: string) => call<void>("DELETE", `/apps/${encodeURIComponent(id)}`),

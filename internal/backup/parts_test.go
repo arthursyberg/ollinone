@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // unframe runs the runner's side of the stream as restic would: a shell
@@ -85,7 +87,7 @@ func TestABackupFromBeforePartsHoldsItsOwnDatabases(t *testing.T) {
 }
 
 // Such a backup says in a data.json what the App Data was.
-func TestABackupFromBeforePartsKeepsItsDataVersionAndMajors(t *testing.T) {
+func TestABackupFromBeforePartsKeepsItsDataVersionAndPlacement(t *testing.T) {
 	ls := []byte(`{"struct_type":"snapshot","paths":["/ollinone"]}
 {"struct_type":"node","path":"/ollinone/apps/x/data/secrets.json"}
 {"struct_type":"node","path":"/ollinone/apps/x/data/data.json"}
@@ -94,10 +96,10 @@ func TestABackupFromBeforePartsKeepsItsDataVersionAndMajors(t *testing.T) {
 		t.Error("misread restic's listing")
 	}
 	a := appContents{ID: "x"}
-	if err := a.readDataJSON([]byte(`{"dataVersion":3,"postgresMajors":{"main":16}}`)); err != nil {
+	if err := a.readDataJSON([]byte(`{"dataVersion":3,"postgresMajors":{"main":16},"postgresIsolated":["main"]}`)); err != nil {
 		t.Fatal(err)
 	}
-	if a.DataVersion != 3 || a.PostgresMajors["main"] != 16 {
+	if a.DataVersion != 3 || a.placement("main") != (provisioner.Placement{Major: 16, Isolated: true}) {
 		t.Errorf("read %+v", a)
 	}
 }

@@ -79,6 +79,9 @@ func (e *engine) networkName(appID string) string { return e.objectName(appID) }
 
 func (e *engine) containerName(appID, image string) string { return e.objectName(appID, image) }
 
+// errNoNetwork means the App has no network, and so no containers.
+var errNoNetwork = errors.New("lifecycle: the App has no network")
+
 // appNetwork returns the name of the network the installed App is on.
 func (e *engine) appNetwork(ctx context.Context, appID string) (string, error) {
 	res, err := e.cli.NetworkList(ctx, client.NetworkListOptions{Filters: make(client.Filters).
@@ -88,7 +91,7 @@ func (e *engine) appNetwork(ctx context.Context, appID string) (string, error) {
 		return "", fmt.Errorf("lifecycle: docker: %w", err)
 	}
 	if len(res.Items) == 0 {
-		return "", errors.New("lifecycle: the App has no network")
+		return "", errNoNetwork
 	}
 	return res.Items[0].Name, nil
 }

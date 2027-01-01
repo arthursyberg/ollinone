@@ -109,7 +109,7 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 		}
 		path := postgresPath(appID, pg.Name)
 		dump := b.open(ctx, r, what.holding(snap, path), path)
-		staged, err := b.data.StagePostgres(ctx, appID, pg.Name, a.PostgresMajors[pg.Name], dump)
+		staged, err := b.data.StagePostgres(ctx, appID, pg.Name, a.placement(pg.Name), dump)
 		dump.Close()
 		if err != nil {
 			return fmt.Errorf("backup: database %s: %w", pg.Name, err)
@@ -238,17 +238,18 @@ func (b *Backup) appIn(ctx context.Context, r repository, snap Snapshot, what co
 	return a, a.readDataJSON(res.Stdout)
 }
 
-// readDataJSON takes the data version and PostgreSQL majors from the
+// readDataJSON takes the data version and PostgreSQL servers from the
 // data.json of a backup from before parts.
 func (a *appContents) readDataJSON(raw []byte) error {
 	var info struct {
-		DataVersion    apppackage.DataVersion `json:"dataVersion"`
-		PostgresMajors map[string]int         `json:"postgresMajors"`
+		DataVersion      apppackage.DataVersion `json:"dataVersion"`
+		PostgresMajors   map[string]int         `json:"postgresMajors"`
+		PostgresIsolated []string               `json:"postgresIsolated"`
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return fmt.Errorf("backup: reading the backup's data.json: %w", err)
 	}
-	a.DataVersion, a.PostgresMajors = info.DataVersion, info.PostgresMajors
+	a.DataVersion, a.PostgresMajors, a.PostgresIsolated = info.DataVersion, info.PostgresMajors, info.PostgresIsolated
 	return nil
 }
 
