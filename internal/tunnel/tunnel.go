@@ -111,7 +111,10 @@ type Config struct {
 	// while a change to that domain waits for its link, so the link can
 	// prove the new routes work; "" stops.
 	Trial func(ctx context.Context, domain string) error
-	Log   *slog.Logger
+	// ServeLocal makes the front door serve what LocalAccess now says, and
+	// returns once browsers at home can connect.
+	ServeLocal func(ctx context.Context) error
+	Log        *slog.Logger
 }
 
 // Service is the Tunnel.

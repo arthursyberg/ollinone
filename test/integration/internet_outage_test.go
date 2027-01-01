@@ -139,7 +139,7 @@ func TestTheHomeKeepsWorkingWithoutInternet(t *testing.T) {
 	addAuthenticatorDevice(t, b)
 	clickRole(t, b, "button", "Add a Passkey")
 	waitForRole(t, b, "button", "Signed in as bo")
-	if !hubOnline(t, ana.client) || !tunnelConnected(t, ana.client) || !appReaches(t, hub.AtHome(t), outside.Addr) {
+	if !hubOnline(t, ana.client) || !tunnelConnected(t, ana.client) || !appReaches(t, hub.LocalAt(t, hub.URL), outside.Addr) {
 		t.Fatal("the stand-in for the internet is out of reach before the outage")
 	}
 	raised := recordAlerts(t, hub)
@@ -147,7 +147,7 @@ func TestTheHomeKeepsWorkingWithoutInternet(t *testing.T) {
 	hub.CutInternet(t, outside)
 	b.AtHome()
 	// A device at home from now on: nothing goes through the Tunnel.
-	home := hub.AtHome(t)
+	home := hub.LocalAt(t, hub.URL)
 	home.SetCookies(ana.client.Cookies())
 	waitForInternet(t, home, false)
 	for _, addr := range []string{outside.Addr, strings.TrimPrefix(endpoint, "http://"), "1.1.1.1:443"} {
@@ -164,11 +164,11 @@ func TestTheHomeKeepsWorkingWithoutInternet(t *testing.T) {
 
 	worksAtHome := func(t *testing.T) {
 		t.Helper()
-		fresh := hub.AtHome(t)
+		fresh := hub.LocalAt(t, hub.URL)
 		wantStatus(t, "fresh sign-in with password and code", signIn(fresh, map[string]string{
 			"username": "cy", "password": userPassword, "code": cy.code()}), http.StatusOK)
 		openEveryApp(t, fresh, "cy")
-		admin := hub.AtHome(t)
+		admin := hub.LocalAt(t, hub.URL)
 		wantStatus(t, "fresh sign-in of an Admin", signIn(admin, map[string]string{
 			"username": "ana", "password": ana.password, "code": ana.auth.code()}), http.StatusOK)
 		for _, a := range installedApps(t, admin) {
@@ -305,7 +305,7 @@ func TestAnOutageDuringABackupPausesIt(t *testing.T) {
 		"bucket": "hub", "prefix": "home", "accessKeyId": "testkey", "secretAccessKey": "testsecret123"}), http.StatusNoContent)
 	random := make([]byte, 16<<20)
 	rand.Read(random)
-	home := hub.AtHome(t)
+	home := hub.LocalAt(t, hub.URL)
 	home.SetCookies(ana.client.Cookies())
 	wantStatus(t, "a large file", home.WithTimeout(time.Minute).DoURL(http.MethodPut, notesURL+"/files?name=large",
 		base64.StdEncoding.EncodeToString(random)), http.StatusNoContent)

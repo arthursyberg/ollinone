@@ -340,12 +340,13 @@ func scopedHost(t *testing.T, distro string) {
 	open("after a refused rollback")
 	t.Logf("rollback.sh:\n%s", m.Run(t, rollback+" --erase-data"))
 	watch.undisturbed(t, "rollback")
-	// The reboot gave the neighbours a new start and the machine perhaps a
-	// new address, which Docker writes to the test machine's /etc/hosts.
+	// The reboot gave the neighbours a new start, their Docker bridge a new
+	// random link-local address, and the machine perhaps a new address, which
+	// Docker writes to the test machine's /etc/hosts.
 	// Neither is OllinOne's doing; the rollback of a failed install above
 	// compares those too.
 	after := m.Run(t, hostState)
-	rebooted := regexp.MustCompile(`^[-+](container: neighbour |(address|route): .*\beth0\b|content: \w+  /etc/hosts$)`)
+	rebooted := regexp.MustCompile(`^[-+](container: neighbour |(address|route): .*\beth0\b|address: br-\w+ fe80::\S+$|content: \w+  /etc/hosts$)`)
 	for _, c := range hostChanges(before, after) {
 		if !rebooted.MatchString(c) {
 			t.Errorf("after rollback the machine is not as it was before: %s", c)

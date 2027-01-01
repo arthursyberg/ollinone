@@ -1,11 +1,12 @@
-import { CheckCircle2, Route, Wrench } from "lucide-react";
+import { CheckCircle2, House, Route, Wrench } from "lucide-react";
 import * as React from "react";
 import { useSearchParams } from "react-router";
 
-import { api, ApiError, type TunnelChange, type TunnelRepairStatus } from "@/api";
+import { api, ApiError, type LocalRepaired, type TunnelChange, type TunnelRepairStatus } from "@/api";
 import { FlowScreen, Loading } from "@/components/flow-screen";
 import { FormFooter } from "@/components/form-footer";
 import { ConnectorLogs, connectorLogs, ContinueAtHub, DomainField, RouteList, TokenGuide, TunnelTokenField } from "@/components/tunnel-parts";
+import { TrustCore } from "@/components/trust-core";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,8 +18,9 @@ import { useWatch } from "@/lib/use-watch";
 import { FinishTunnelChange } from "@/routes/tunnel-change";
 
 /**
- * TunnelRepairPage is Tunnel Repair. At the Core's own address it takes the
- * recovery code and a new tunnel token, then shows the routes to add and
+ * TunnelRepairPage is Tunnel Repair. At the Core's own address, over plain
+ * HTTP, it only leads to local HTTPS. There it takes the recovery code and a
+ * new tunnel token, then shows the routes to add and
  * the link that proves them; through the Tunnel, with the link's token, it
  * finishes the repair.
  */
@@ -43,8 +45,8 @@ export function TunnelRepairPage() {
 const watchEvery = 4000;
 
 /**
- * repairStatus is how Tunnel Repair stands. It is only at the Core's own
- * address: a browser told so came through the Tunnel, which then works.
+ * repairStatus is how Tunnel Repair stands. It is only on the Home Network,
+ * never through the Tunnel: a browser told so came through the Tunnel, which then works.
  */
 async function repairStatus(): Promise<TunnelRepairStatus> {
   try {
@@ -60,6 +62,7 @@ function StartRepair() {
   // The newest answer the watch got; one it misses changes nothing here.
   const [latest, setLatest] = React.useState<TunnelRepairStatus | null>(null);
   const [change, setChange] = React.useState<TunnelChange | null>(null);
+  const [atHome, setAtHome] = React.useState(false);
   const [gaveUp, setGaveUp] = React.useState(false);
   const [logs, setLogs] = React.useState<string[]>([]);
 
@@ -105,7 +108,10 @@ function StartRepair() {
       </FlowScreen>
     );
   if (!status) return <Loading />;
-  const { open, domain, hubUrl, change: waiting } = status;
+  const { open, local, door, localUrl, domain, hubUrl, change: waiting } = status;
+
+  // Before the rest, so a Tunnel that comes back does not hide what to do at home.
+  if (atHome) return <RepairLocal onBack={() => setAtHome(false)} />;
 
   if (!open) {
     return (
@@ -125,6 +131,17 @@ function StartRepair() {
           </Button>
         )}
       </FlowScreen>
+    );
+  }
+
+  if (door === "core" && localUrl) {
+    return (
+      <TrustCore
+        hubUrl={localUrl}
+        path="/tunnel-repair"
+        kicker="Repair at home"
+        lede="The Tunnel has been down for a while. To repair how your Hub is reached, you need the recovery code from your Recovery Kit. It can reset the Admin, so type it only over HTTPS. If this device already trusts this Core, continue now."
+      />
     );
   }
 
@@ -159,7 +176,7 @@ function StartRepair() {
       icon={Wrench}
       kicker="Tunnel Repair · Step 1"
       title="Repair your Tunnel"
-      lede="The Tunnel has been down for a while, so nobody can reach your Hub. Give it a new tunnel, with the recovery code from your Recovery Kit."
+      lede="The Tunnel has been down for a while, so nobody can reach your Hub from away. Give it a new tunnel, with the recovery code from your Recovery Kit."
     >
       <form
         className="flex flex-1 flex-col gap-4"
@@ -179,19 +196,7 @@ function StartRepair() {
             </Alert>
           )
         )}
-        <div className="flex flex-col gap-3">
-          <Label htmlFor="recoveryCode">Recovery code</Label>
-          <Input
-            id="recoveryCode"
-            name="recoveryCode"
-            autoComplete="off"
-            autoCapitalize="characters"
-            spellCheck={false}
-            required
-            autoFocus
-            className="font-mono"
-          />
-        </div>
+        <RecoveryCodeField />
         <TunnelTokenField label="New install command or tunnel token" required />
         <TokenGuide />
         <div className="flex flex-col gap-2">
@@ -202,7 +207,95 @@ function StartRepair() {
         </div>
         {repair.pending && <Working>Starting the new tunnel and waiting for Cloudflare. This can take half a minute.</Working>}
         <ConnectorLogs lines={logs} />
-        <FormFooter error={repair.error} pending={repair.pending} label="Connect the new tunnel" pendingLabel="Connecting…" />
+        <FormFooter error={repair.error} pending={repair.pending} label="Connect the new tunnel" pendingLabel="Connecting…">
+          {local && hubUrl ? (
+            <p className="text-center text-sm text-muted-foreground">
+              Home Network access is on: at home, <a className="underline" href={hubUrl}>open your Hub</a>.
+            </p>
+          ) : (
+            <Button type="button" variant="secondary" size="lg" className="w-full" disabled={repair.pending} onClick={() => setAtHome(true)}>
+              Use Home Network access
+            </Button>
+          )}
+        </FormFooter>
+      </form>
+    </FlowScreen>
+  );
+}
+
+function RecoveryCodeField() {
+  return (
+    <div className="flex flex-col gap-3">
+      <Label htmlFor="recoveryCode">Recovery code</Label>
+      <Input
+        id="recoveryCode"
+        name="recoveryCode"
+        autoComplete="off"
+        autoCapitalize="characters"
+        spellCheck={false}
+        required
+        autoFocus
+        className="font-mono"
+      />
+    </div>
+  );
+}
+
+/** RepairLocal turns on Home Network access, for a Hub whose Tunnel cannot be repaired now. */
+function RepairLocal({ onBack }: { onBack: () => void }) {
+  const [done, setDone] = React.useState<LocalRepaired | null>(null);
+  const repair = useAction(async (code: string) => setDone(await api.repairLocal(code)));
+  if (done)
+    return (
+      <FlowScreen
+        icon={CheckCircle2}
+        kicker="Repair at home"
+        title="Home Network access is on"
+        lede="Your Hub and its Apps keep their addresses, and everyone stays signed in. Two things are left to do at home."
+      >
+        <ol className="list-decimal space-y-3 pl-5 text-[15px] [overflow-wrap:anywhere]">
+          <li>
+            In your router&apos;s local DNS, point {done.hostnames.map((h, i) => (
+              <React.Fragment key={h}>
+                {i > 0 && " and "}
+                <strong>{h}</strong>
+              </React.Fragment>
+            ))}{" "}
+            at the Core, as you did for {location.hostname}.
+          </li>
+          <li>
+            On each other device, open <strong>http://</strong> with the Core&apos;s IP address, then <strong>/trust</strong>. It shows how to
+            trust this Core. This device already does.
+          </li>
+        </ol>
+        <Button asChild size="lg" className="mt-auto w-full">
+          <a href={done.hubUrl}>Open your Hub</a>
+        </Button>
+      </FlowScreen>
+    );
+  return (
+    <FlowScreen
+      icon={House}
+      kicker="Repair at home"
+      title="Reach your Hub at home"
+      lede="Turn on Home Network access with the recovery code from your Recovery Kit. It needs no internet and no Cloudflare. Your Tunnel stays as it is, and you can repair it later."
+    >
+      <form
+        className="flex flex-1 flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void repair.run(String(new FormData(e.currentTarget).get("recoveryCode")).trim());
+        }}
+      >
+        <RecoveryCodeField />
+        {repair.pending && <Working>Starting Home Network access.</Working>}
+        <FormFooter
+          error={repair.error}
+          pending={repair.pending}
+          label="Turn on Home Network access"
+          pendingLabel="Turning on…"
+          onBack={repair.pending ? undefined : onBack}
+        />
       </form>
     </FlowScreen>
   );

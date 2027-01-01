@@ -6,7 +6,7 @@ The Hub now looks for the internet itself (`internal/internet`): it tries to ope
 
 * The Shop keeps listing what was fetched last, also after the Hub restarts, and fetches again as soon as the outage ends. What must fetch answers `offline`.
 * A bucket that cannot be reached is paused (`backup_status.paused_since`): no failure, no Alert, not overdue. A job the outage caught halfway is stopped, because restic would retry for a quarter of an hour while every other backup waits. One backup is taken once the bucket answers again. A bucket at home that still answers is backed up to as always.
-* The Tunnel being down raises no Alert until the internet has been back for as long as the Tunnel may be down. Tunnel Repair still opens, as before.
+* The Tunnel being down raises no Alert until the internet has been back for as long as the Tunnel may be down. Ingress Repair still opens, as before: it is how a Hub with only a Tunnel gets Local access, and so a way in, during an outage.
 * Every signed-in User sees a notice that the Hub has no internet and that Apps still work at home.
 
 Alerts that were open before the outage stay open. The outage itself is no Alert: an Admin cannot fix it from the Hub, and the notice says it where it matters.

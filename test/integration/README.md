@@ -67,7 +67,8 @@ What the harness gives you (`test/integration/harness`):
   (default `hub.home.arpa`), `harness.WithDomain(domain)` and
   `harness.WithTunnelToken(harness.TunnelTokenFor(id, secret))` change the
   domain and token those steps type and paste (`hub.Domain` is the domain),
-  and `harness.WithoutTunnel()` stops at the first step of setup.
+  `harness.WithoutTunnel()` stops at the first step of setup, and
+  `harness.WithoutLocalAccess()` chooses the Tunnel alone.
 - `hub.Client(t)` is an edge client: it plays Cloudflare's edge, sending every
   request (for any name) over plain HTTP to Caddy's Tunnel listener with
   `Cf-Connecting-Ip` set, while keeping `https://` addresses so cookies and
@@ -83,10 +84,11 @@ What the harness gives you (`test/integration/harness`):
   `hub.MovedTo(domain)` records the move once it is verified, so `hub.URL`,
   new edge clients and the wait after a restart follow it.
 - `hub.Home(t)` is a client at the Core's own address over plain HTTP, from
-  the home network. Use it to enroll or start Tunnel Repair.
+  the home network. Use it to enroll, or to see whether Ingress Repair is open.
 - `hub.Local(t)` downloads this Core’s public root into an isolated certificate pool
   and verifies Caddy’s HTTPS certificate for the Hub and every App. This avoids
-  any changes to host DNS or system trust.
+  any changes to host DNS or system trust. `hub.LocalAt(t, hub.URL)` does so at
+  the Hub's address under the domain.
 - `hub.Inside(t)` plays an App's server inside the Core: plain HTTP to
   Caddy's listener there (`http://<hub.HomeHost>:8082`, which a Core never
   publishes), where the Hub serves only its OpenID Connect issuer.
@@ -110,7 +112,7 @@ What the harness gives you (`test/integration/harness`):
   `harness.WithInternet(t, internet)`. `hub.CutInternet(t, internet)` then
   drops everything this stack's containers send outside, as a dead line
   does, and `hub.RestoreInternet` reconnects; no other stack notices.
-  `hub.AtHome(t)` and `browser.AtHome()` open the Hub's own domain over local
+  `hub.LocalAt(t, hub.URL)` and `browser.AtHome()` open the Hub's own domain over local
   HTTPS, without the Tunnel. Other test Hubs never look for the internet.
 - `hub.ComposeErr(args...)` runs a `docker compose` command and returns its
   error instead of failing the test.

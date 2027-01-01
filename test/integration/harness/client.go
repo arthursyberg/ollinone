@@ -226,11 +226,11 @@ func (h *Hub) Local(t testing.TB) *Client {
 	}
 }
 
-// AtHome is a client of a device at home that opens the Hub's own domain:
-// the home's DNS leads it to local HTTPS, without the Tunnel.
-func (h *Hub) AtHome(t testing.TB) *Client {
+// LocalAt is Local at another of the Hub's addresses, such as hub.URL while
+// Local access serves the Admin's domain at home.
+func (h *Hub) LocalAt(t testing.TB, base string) *Client {
 	t.Helper()
 	c := h.Local(t)
-	c.base = h.URL
+	c.base = base
 	return c
 }
