@@ -286,6 +286,8 @@ type repository struct {
 	// broken says why the destination's saved settings cannot be used;
 	// every backup to it and test of it fails with this.
 	broken error
+	// interrupted says an Internet Outage may have cut a job here short.
+	interrupted bool
 	// keyFile names the file in the Hub's keys folder that holds the
 	// repository's password, when it is not the backup key: a key an
 	// Admin typed to restore a whole Hub.
@@ -497,6 +499,9 @@ func (b *Backup) SetDestination(ctx context.Context, name string, s DestinationS
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.repositoryFor(name, s, secret)
+	if b.outOfReach(ctx, r) {
+		return &DestinationTestError{Err: fmt.Errorf("backup: the Hub has no internet connection right now, so it cannot reach %s; try again once it is back", r.label)}
+	}
 	if err := b.testRepository(ctx, r); err != nil {
 		return &DestinationTestError{Err: r.redact(err)}
 	}

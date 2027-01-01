@@ -106,7 +106,13 @@ function BackupsBody({
     clear();
     test.setError("");
     await api.takeBackup();
-    await done("now", "Backup taken.");
+    const waiting = (await api.destinations()).destinations.filter((d) => d.pausedSince);
+    await done(
+      "now",
+      waiting.length === 0
+        ? "Backup taken."
+        : `Backup taken. Without internet it did not go to ${waiting.map((d) => d.description).join(" and ")} yet.`,
+    );
   });
   const test = useAction(async () => {
     clear();
@@ -259,6 +265,15 @@ function DestinationItem({
           <Glance label="Last backup" tone={toneOf(backup.state)}>
             {backup.state === "never" && "None yet"}
             {backup.state === "ok" && <Ago iso={backup.at} />}
+            {backup.state === "paused" && (
+              <>
+                Waiting for the internet since <Ago iso={backup.at} />
+                <span className="block text-muted-foreground">
+                  The next one is taken by itself once it is back.{" "}
+                  {backup.lastSuccessAt ? <>Last good: <Ago iso={backup.lastSuccessAt} /></> : "No good backup here yet"}
+                </span>
+              </>
+            )}
             {backup.state === "failed" && (
               <>
                 Failed <Ago iso={backup.at} />: {backup.error}

@@ -37,6 +37,8 @@ type TestResult struct {
 	App string
 	// Err says what failed, or is nil.
 	Err error
+	// Paused says it was not tested, because of an Internet Outage.
+	Paused bool
 }
 
 // TestRestore checks every destination and test-restores a sampled App
@@ -70,7 +72,20 @@ func (b *Backup) testRestore(ctx context.Context, onlyDue bool) ([]TestResult, e
 				continue
 			}
 		}
-		app, err := b.testRepositoryRestore(ctx, r)
+		if b.outOfReach(ctx, r) {
+			results = append(results, TestResult{Destination: r.name, Paused: true})
+			continue
+		}
+		job, done := b.untilOutOfReach(ctx, r)
+		app, err := b.testRepositoryRestore(job, r)
+		cut := job.Err() != nil && ctx.Err() == nil
+		done()
+		if err != nil && (cut || b.outOfReach(ctx, r)) {
+			// The next backup there clears what the test left behind.
+			b.pause(ctx, r)
+			results = append(results, TestResult{Destination: r.name, Paused: true})
+			continue
+		}
 		err = r.redact(err)
 		results = append(results, TestResult{Destination: r.name, App: app, Err: err})
 		if app == "" && err == nil {
