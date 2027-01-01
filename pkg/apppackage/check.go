@@ -100,6 +100,11 @@ var (
 	digestPinned  = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 )
 
+// isolatedName is the name an App reaches its isolated PostgreSQL instance
+// by. An App whose package asks for none may get one all the same, for an
+// extension it needs.
+var isolatedName = regexp.MustCompile(`^postgres[0-9]+-isolated$`)
+
 // Engines the Hub provisions databases with.
 var engines = []string{"postgres", "redis"}
 
@@ -325,11 +330,13 @@ func (c *checker) images(images []Image, storage map[string]bool) {
 // databaseNames refuses an image named like a database server the App asks
 // for: the App reaches that server by its engine's name on its own network
 // (followed by the major version, on a PostgreSQL server of another major
-// than the Core's), and half its connections would go to the image's container instead.
+// than the Core's, and "-isolated" on an instance of its own), and half its
+// connections would go to the image's container instead.
 func (c *checker) databaseNames(m *Manifest) {
 	for i, img := range m.Images {
 		for _, d := range m.Needs.Databases {
-			if img.Name == d.Engine || d.Engine == "postgres" && d.Version != "" && img.Name == d.Engine+d.Version {
+			if img.Name == d.Engine || d.Engine == "postgres" &&
+				(d.Version != "" && img.Name == d.Engine+d.Version || isolatedName.MatchString(img.Name)) {
 				c.add(fmt.Sprintf("images[%d].name", i), "%q is the name the App reaches its %s databases by", img.Name, d.Engine)
 				break
 			}

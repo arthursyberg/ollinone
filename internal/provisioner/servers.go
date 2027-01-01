@@ -31,6 +31,18 @@ func PostgresImages() map[int]string {
 	}
 }
 
+// IsolatedPostgresImages are the PostgreSQL images the Hub runs Apps'
+// isolated instances from, by major, pinned by digest. They have
+// isolatedExtensions. Every isolated instance runs from them, whether its
+// App needs those or not, so that it can in a later version without its
+// data having to change images.
+func IsolatedPostgresImages() map[int]string {
+	return map[int]string{
+		16: "pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30",
+		17: "pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061",
+	}
+}
+
 // postgresHBA says who may connect to a server the Hub runs. It is the
 // shared server's deploy/postgres/pg_hba.conf, less its comments: the Hub's
 // role only over the socket, every other role with its password.
@@ -42,14 +54,14 @@ host all all all scram-sha-256
 // PostgresServers runs the PostgreSQL servers the Hub adds to the
 // platform's shared one, each called name.
 type PostgresServers interface {
-	// Image returns the image that runs this major, or "" if none does.
-	Image(major int) string
-	// Pull fetches the image that runs this major.
-	Pull(ctx context.Context, major int) error
+	// Image returns the image that runs such a server, or "" if none does.
+	Image(of Placement) string
+	// Pull fetches the image that runs such a server.
+	Pull(ctx context.Context, of Placement) error
 	// Start has the server run on its data, creating it if it is new, and
 	// returns once it answers. A server that runs already is left alone,
 	// unless it runs another image than this Hub's.
-	Start(ctx context.Context, name string, major int) error
+	Start(ctx context.Context, s Server) error
 	// SocketDir is the folder of the socket the Hub reaches the server on.
 	SocketDir(name string) string
 	// Exists reports whether the server has any data.
@@ -74,9 +86,10 @@ type ServersConfig struct {
 	SocketDir string
 	// User and Password are the Hub's role, a superuser on every server.
 	User, Password string
-	// Images are the images to run, by major.
-	Images map[int]string
-	Log    *slog.Logger
+	// Images are the images to run, by major, and IsolatedImages those of
+	// isolated instances.
+	Images, IsolatedImages map[int]string
+	Log                    *slog.Logger
 }
 
 // DockerServers runs PostgreSQL servers in containers next to the
@@ -96,7 +109,7 @@ func NewDockerServers(cfg ServersConfig) (*DockerServers, error) {
 	if !path.IsAbs(cfg.SocketDir) {
 		// The Hub signs in to the shared server over the network, so there
 		// is no volume to reach another server's socket in.
-		cfg.Images = nil
+		cfg.Images, cfg.IsolatedImages = nil, nil
 	}
 	cli, err := client.New(client.FromEnv)
 	if err != nil {
@@ -111,7 +124,12 @@ func (d *DockerServers) Close() error { return d.cli.Close() }
 func (d *DockerServers) objectName(name string) string { return d.cfg.Instance + "-" + name }
 
 // Image implements PostgresServers.
-func (d *DockerServers) Image(major int) string { return d.cfg.Images[major] }
+func (d *DockerServers) Image(of Placement) string {
+	if of.Isolated {
+		return d.cfg.IsolatedImages[of.Major]
+	}
+	return d.cfg.Images[of.Major]
+}
 
 // SocketDir implements PostgresServers.
 func (d *DockerServers) SocketDir(name string) string {
@@ -124,10 +142,10 @@ func (d *DockerServers) Exec(ctx context.Context, name string, env, cmd []string
 }
 
 // Pull implements PostgresServers.
-func (d *DockerServers) Pull(ctx context.Context, major int) error {
-	ref := d.Image(major)
+func (d *DockerServers) Pull(ctx context.Context, of Placement) error {
+	ref := d.Image(of)
 	if ref == "" {
-		return fmt.Errorf("%w: PostgreSQL %d is not available", ErrUnsupported, major)
+		return fmt.Errorf("%w: PostgreSQL %d is not available", ErrUnsupported, of.Major)
 	}
 	if _, err := d.cli.ImageInspect(ctx, ref); err == nil {
 		return nil
@@ -174,8 +192,9 @@ const labelSpec = "ollinone.spec"
 const serverReadyWithin = 2 * time.Minute
 
 // Start implements PostgresServers.
-func (d *DockerServers) Start(ctx context.Context, name string, major int) error {
-	id, err := d.ensureContainer(ctx, name, major)
+func (d *DockerServers) Start(ctx context.Context, s Server) error {
+	major := s.Major
+	id, err := d.ensureContainer(ctx, s)
 	if err != nil {
 		return err
 	}
@@ -209,8 +228,9 @@ func (d *DockerServers) Start(ctx context.Context, name string, major int) error
 // ensureContainer has the server's container run, made as this Hub makes
 // it, and returns its id. When this Hub's image cannot be fetched, a
 // container of the image before it goes on running.
-func (d *DockerServers) ensureContainer(ctx context.Context, name string, major int) (string, error) {
-	cfg, host, err := d.container(ctx, name, major)
+func (d *DockerServers) ensureContainer(ctx context.Context, s Server) (string, error) {
+	name, major := s.Name, s.Major
+	cfg, host, err := d.container(ctx, s)
 	if err != nil {
 		return "", err
 	}
@@ -232,7 +252,7 @@ func (d *DockerServers) ensureContainer(ctx context.Context, name string, major 
 		}
 		return start(old.ID)
 	}
-	if err := d.Pull(ctx, major); err != nil {
+	if err := d.Pull(ctx, s.placement()); err != nil {
 		if !exists {
 			return "", err
 		}
@@ -250,7 +270,7 @@ func (d *DockerServers) ensureContainer(ctx context.Context, name string, major 
 		}
 	}
 	if _, err := d.cli.VolumeCreate(ctx, client.VolumeCreateOptions{
-		Name: d.objectName(name), Driver: "local", Labels: d.labels(name),
+		Name: d.objectName(name), Driver: "local", Labels: d.labels(s),
 	}); err != nil {
 		return "", fmt.Errorf("provisioner: docker: %w", err)
 	}
@@ -262,10 +282,17 @@ func (d *DockerServers) ensureContainer(ctx context.Context, name string, major 
 }
 
 // labels let the platform's tooling find (and clean up) a server. It
-// carries no App label: App Lifecycle removes what does.
-func (d *DockerServers) labels(name string) map[string]string {
-	return map[string]string{platform.LabelInstance: d.cfg.Instance, platform.LabelService: name}
+// carries no App label: App Lifecycle removes what does. An isolated
+// instance says whose it is under a label of its own.
+func (d *DockerServers) labels(s Server) map[string]string {
+	out := map[string]string{platform.LabelInstance: d.cfg.Instance, platform.LabelService: s.Name}
+	if s.AppID != "" {
+		out[labelIsolatedFor] = s.AppID
+	}
+	return out
 }
+
+const labelIsolatedFor = "ollinone.isolated-for"
 
 // serverScript makes the folder for the socket the Hub uses and the access
 // rules, then hands over to the image's own entrypoint.
@@ -275,10 +302,19 @@ printf '%s' "$OLLINONE_PG_HBA" > /etc/ollinone-pg_hba.conf
 unset OLLINONE_PG_HBA
 exec docker-entrypoint.sh "$@"`
 
-func (d *DockerServers) container(ctx context.Context, name string, major int) (*container.Config, *container.HostConfig, error) {
-	image := d.Image(major)
+// trustExtensions lets a database's owner create isolatedExtensions, as
+// PostgreSQL's own trusted ones, so that App migrations and restores can.
+var trustExtensions = `for ext in ` + strings.Join(isolatedExtensions, " ") + `; do
+  control="$(pg_config --sharedir)/extension/$ext.control"
+  grep -q '^trusted' "$control" || echo 'trusted = true' >> "$control"
+done
+`
+
+func (d *DockerServers) container(ctx context.Context, s Server) (*container.Config, *container.HostConfig, error) {
+	name := s.Name
+	image := d.Image(s.placement())
 	if image == "" {
-		return nil, nil, fmt.Errorf("%w: PostgreSQL %d is not available", ErrUnsupported, major)
+		return nil, nil, fmt.Errorf("%w: PostgreSQL %d is not available", ErrUnsupported, s.Major)
 	}
 	sockets, err := d.socketVolume(ctx)
 	if err != nil {
@@ -315,8 +351,19 @@ func (d *DockerServers) container(ctx context.Context, name string, major int) (
 			{Type: mount.TypeVolume, Source: sockets, Target: socketMount},
 		},
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprint(cfg.Image, cfg.Entrypoint, cfg.Cmd, cfg.Env, host.CapAdd, host.NetworkMode, host.Mounts)))
-	cfg.Labels = d.labels(name)
+	spec := fmt.Sprint(cfg.Image, cfg.Entrypoint, cfg.Cmd, cfg.Env, host.CapAdd, host.NetworkMode, host.Mounts)
+	if s.AppID != "" {
+		cfg.Entrypoint[2] = trustExtensions + serverScript
+		// Text sorts as on the shared servers, and no C library update
+		// reorders it under an index.
+		cfg.Env = append(cfg.Env, "POSTGRES_INITDB_ARGS=--locale=C.UTF-8")
+		// Building a vector index in parallel takes as much of this as
+		// maintenance_work_mem, which is all Docker gives by default.
+		host.ShmSize = 256 << 20
+		spec = fmt.Sprint(spec, cfg.Entrypoint, cfg.Env, host.ShmSize)
+	}
+	sum := sha256.Sum256([]byte(spec))
+	cfg.Labels = d.labels(s)
 	cfg.Labels[labelSpec] = hex.EncodeToString(sum[:])
 	// Not in the hash, which anyone who may list containers can read.
 	cfg.Env = append(cfg.Env, "POSTGRES_PASSWORD="+d.cfg.Password)

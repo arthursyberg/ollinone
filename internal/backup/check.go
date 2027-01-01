@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // The weekly test: for each destination, restic's integrity check, then a
@@ -204,7 +205,7 @@ func (b *Backup) checkApp(ctx context.Context, r repository, snap Snapshot, data
 		return err
 	}
 	for _, name := range a.Postgres {
-		if err := b.loadScratch(ctx, info.PostgresMajors[name], filepath.Join(data, "postgres", name+".dump")); err != nil {
+		if err := b.loadScratch(ctx, a.ID, info.placement(name), filepath.Join(data, "postgres", name+".dump")); err != nil {
 			return fmt.Errorf("database %s: %w", name, err)
 		}
 	}
@@ -258,7 +259,7 @@ func (b *Backup) restoreScratchFiles(ctx context.Context, r repository, snap Sna
 // checkHubState checks the Hub's restored state in dir: its database
 // loads and the keys folder (the key that seals secrets) is there.
 func (b *Backup) checkHubState(ctx context.Context, dir string) error {
-	if err := b.loadScratch(ctx, 0, filepath.Join(dir, "hub.dump")); err != nil {
+	if err := b.loadScratch(ctx, "", provisioner.Placement{}, filepath.Join(dir, "hub.dump")); err != nil {
 		return fmt.Errorf("the Hub's database: %w", err)
 	}
 	keys, err := os.ReadDir(filepath.Join(dir, "keys"))
@@ -268,13 +269,13 @@ func (b *Backup) checkHubState(ctx context.Context, dir string) error {
 	return nil
 }
 
-// loadScratch loads a dump taken on this PostgreSQL major into a scratch
+// loadScratch loads an App's dump taken on such a server into a scratch
 // database, then drops it.
-func (b *Backup) loadScratch(ctx context.Context, major int, dump string) error {
+func (b *Backup) loadScratch(ctx context.Context, appID string, taken provisioner.Placement, dump string) error {
 	f, err := os.Open(dump)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return b.data.TestLoad(ctx, major, f)
+	return b.data.TestLoad(ctx, appID, taken, f)
 }
