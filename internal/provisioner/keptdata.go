@@ -91,27 +91,47 @@ func (p *Provisioner) volumes(ctx context.Context, appID string, rows rowsOf) ([
 }
 
 func (p *Provisioner) dropPostgres(ctx context.Context, appID string, which rowsOf) error {
-	rows, err := p.db.Query(ctx, `SELECT database, role FROM app_databases WHERE `+string(which), appID)
+	rows, err := p.db.Query(ctx, `SELECT database, role, server, other_server FROM app_databases WHERE `+string(which), appID)
 	if err != nil {
 		return err
 	}
-	type pair struct{ database, role string }
-	pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
-		var x pair
-		return x, r.Scan(&x.database, &x.role)
+	type row struct {
+		database, role, server string
+		old                    *string
+	}
+	found, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var x row
+		return x, r.Scan(&x.database, &x.role, &x.server, &x.old)
 	})
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, x := range pairs {
-		_, err := p.db.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, ident(x.database)))
-		if err == nil {
-			_, err = p.db.Exec(ctx, fmt.Sprintf(`DROP ROLE IF EXISTS %s`, ident(x.role)))
+	for _, x := range found {
+		on := []string{x.server}
+		if x.old != nil {
+			on = append(on, *x.old)
 		}
-		if err == nil {
-			_, err = p.db.Exec(ctx, `DELETE FROM app_databases WHERE database = $1`, x.database)
-		}
+		err := func() error {
+			for _, name := range on {
+				s, err := p.existing(ctx, name)
+				if err == nil && s != nil {
+					err = s.dropApp(ctx, x.database, x.role)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := p.db.Exec(ctx, `DELETE FROM app_databases WHERE database = $1`, x.database); err != nil {
+				return err
+			}
+			for _, name := range on {
+				if err := p.prune(ctx, name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("provisioner: dropping %s: %w", x.database, err))
 		}
@@ -174,21 +194,25 @@ func (p *Provisioner) dropStorage(ctx context.Context, appID string, rows rowsOf
 // installed. It is safe to repeat.
 func (p *Provisioner) Release(ctx context.Context, appID string) error {
 	var errs []error
-	rows, err := p.db.Query(ctx, `SELECT role FROM app_databases WHERE app_id = $1`, appID)
+	rows, err := p.db.Query(ctx, `SELECT role, server FROM app_databases WHERE app_id = $1`, appID)
 	if err != nil {
 		return err
 	}
-	roles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type login struct{ Role, Server string }
+	logins, err := pgx.CollectRows(rows, pgx.RowToStructByPos[login])
 	if err != nil {
 		return err
 	}
-	for _, role := range roles {
-		_, err := p.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s NOLOGIN`, ident(role)))
-		if err == nil {
-			_, err = p.db.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, role)
+	for _, x := range logins {
+		s, err := p.existing(ctx, x.Server)
+		if err == nil && s != nil {
+			_, err = s.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s NOLOGIN`, ident(x.Role)))
+			if err == nil {
+				_, err = s.db.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, x.Role)
+			}
 		}
 		if err != nil && !isUndefinedObject(err) {
-			errs = append(errs, fmt.Errorf("provisioner: closing role %s: %w", role, err))
+			errs = append(errs, fmt.Errorf("provisioner: closing role %s: %w", x.Role, err))
 		}
 	}
 	if p.cfg.Valkey == nil {
@@ -221,10 +245,30 @@ func (p *Provisioner) Release(ctx context.Context, appID string) error {
 // storage. Secrets are too small to count.
 func (p *Provisioner) DataBytes(ctx context.Context, appID string) (int64, error) {
 	var n int64
-	err := p.db.QueryRow(ctx, `SELECT coalesce(sum(pg_database_size(database)), 0)::bigint
-		FROM app_databases WHERE app_id = $1 AND NOT pending`, appID).Scan(&n)
+	rows, err := p.db.Query(ctx, `SELECT server, array_agg(database) FROM app_databases
+		WHERE app_id = $1 AND NOT pending GROUP BY server`, appID)
 	if err != nil {
 		return 0, err
+	}
+	type held struct {
+		Server    string
+		Databases []string
+	}
+	on, err := pgx.CollectRows(rows, pgx.RowToStructByPos[held])
+	if err != nil {
+		return 0, err
+	}
+	for _, x := range on {
+		s, err := p.server(ctx, x.Server)
+		if err != nil {
+			return 0, err
+		}
+		var size int64
+		if err := s.db.QueryRow(ctx, `SELECT coalesce(sum(pg_database_size(datname)), 0)::bigint
+			FROM pg_database WHERE datname = ANY($1)`, x.Databases).Scan(&size); err != nil {
+			return 0, err
+		}
+		n += size
 	}
 	if p.cfg.Valkey != nil {
 		dbs, err := p.redisDBs(ctx, appID, keptRows)

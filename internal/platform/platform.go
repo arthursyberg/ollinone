@@ -23,6 +23,11 @@ const (
 	LabelApp      = "ollinone.app"
 )
 
+// LabelService names, on a container the Hub runs for the platform itself
+// (cloudflared, a PostgreSQL server of another major version), what it is,
+// as Compose's service label does on the containers Compose runs.
+const LabelService = "ollinone.platform"
+
 // The labels Compose finds its containers by.
 const (
 	composeLabels       = "com.docker.compose."
@@ -30,19 +35,24 @@ const (
 	composeServiceLabel = composeLabels + "service"
 )
 
-// Container finds the running container of a Compose service of the
-// platform named instance. It never returns an App's container, even one
-// whose image carries the service's labels.
+// Container finds the running container of a service of the platform named
+// instance: one Compose runs, or else one the Hub runs itself. It never
+// returns an App's container, even one whose image carries the service's
+// labels.
 func Container(ctx context.Context, cli *client.Client, instance, service string) (container.Summary, error) {
-	res, err := cli.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).
-		Add("label", composeProjectLabel+"="+instance).
-		Add("label", composeServiceLabel+"="+service)})
-	if err != nil {
-		return container.Summary{}, err
-	}
-	for _, c := range res.Items {
-		if _, app := c.Labels[LabelApp]; !app {
-			return c, nil
+	for _, labels := range [][2]string{
+		{composeProjectLabel + "=" + instance, composeServiceLabel + "=" + service},
+		{LabelInstance + "=" + instance, LabelService + "=" + service},
+	} {
+		res, err := cli.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).
+			Add("label", labels[0]).Add("label", labels[1])})
+		if err != nil {
+			return container.Summary{}, err
+		}
+		for _, c := range res.Items {
+			if _, app := c.Labels[LabelApp]; !app {
+				return c, nil
+			}
 		}
 	}
 	return container.Summary{}, fmt.Errorf("the platform's %s container is not running", service)

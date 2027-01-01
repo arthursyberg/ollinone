@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // Running Apps day to day: stop, start and restart, running and health
@@ -60,7 +61,8 @@ type Status struct {
 	// Restarts counts how often the App's containers crashed and were
 	// restarted since it was last started.
 	Restarts int
-	// DataBytes is the disk its App Data takes.
+	// DataBytes is the disk its App Data takes, 0 while the server it is
+	// on is down.
 	DataBytes int64
 }
 
@@ -125,7 +127,13 @@ func (l *Lifecycle) Status(ctx context.Context, appID string) (Status, error) {
 			st.Health, st.HealthDetail = Unhealthy, detail
 		}
 	}
-	if st.DataBytes, err = l.data.DataBytes(ctx, a.ID); err != nil {
+	st.DataBytes, err = l.data.DataBytes(ctx, a.ID)
+	if errors.Is(err, provisioner.ErrServerDown) {
+		// Its state still shows, and that is what says it is in trouble.
+		l.log.Warn("measuring App Data", "app", a.ID, "err", err)
+		st.DataBytes, err = 0, nil
+	}
+	if err != nil {
 		return Status{}, err
 	}
 	return st, nil

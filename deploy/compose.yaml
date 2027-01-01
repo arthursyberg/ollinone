@@ -54,6 +54,10 @@ services:
       # The Tunnel: the Hub runs cloudflared itself, on this platform's hub
       # network when the Admin chooses a Tunnel.
       OLLINONE_CLOUDFLARED_IMAGE: ${OLLINONE_CLOUDFLARED_IMAGE:-}
+      # PostgreSQL servers the Hub runs itself, for Apps that need another
+      # major version than the shared one's. Empty: the Hub's own choice.
+      OLLINONE_POSTGRES_16_IMAGE: ${OLLINONE_POSTGRES_16_IMAGE:-}
+      OLLINONE_POSTGRES_17_IMAGE: ${OLLINONE_POSTGRES_17_IMAGE:-}
       OLLINONE_PLATFORM_NETWORK: ${COMPOSE_PROJECT_NAME}_hub
       OLLINONE_TUNNEL_CHECK_TIMEOUT: ${OLLINONE_TUNNEL_CHECK_TIMEOUT:-30s}
       OLLINONE_SETUP_TOKEN_LIFETIME: ${OLLINONE_SETUP_TOKEN_LIFETIME:-10m}

@@ -36,11 +36,16 @@ All three options offer Hub Restore before creating accounts.
   databases; only the Hub's role may open the Hub's database, and only over
   the socket the two share.
   Migrations in `internal/store/migrations` run on Hub start.
+  Apps that declare another major version than this server's get their
+  databases on a server of that major, which the Hub runs itself as
+  `<project>-postgres<major>` (container and volume, labelled
+  `ollinone.platform=postgres<major>`) while any App has App Data there. See
+  `docs/adr/0019-apps-run-on-the-postgres-major-they-declare.md`.
 - **Backups** are restic snapshots, encrypted with the backup encryption key from
   the Recovery Kit (kept next to the secrets key in the `hub-secrets` volume),
   written to the `<project>-backups` volume on the Hub's disk. Each night the
   Hub dumps every App's PostgreSQL databases (with `pg_dump`, run inside the
-  PostgreSQL container) and Redis databases into the `backup-staging` volume,
+  container of the PostgreSQL server that holds each) and Redis databases into the `backup-staging` volume,
   then runs restic in a short-lived container without network that also
   mounts every App's file-storage volume, so databases, files and secrets are
   one snapshot. The Hub's own database and secrets key go in it too.
@@ -84,6 +89,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HTTP_PUBLISH` | `80:80` | Docker port publishing for Caddy's Core address. |
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
+| `OLLINONE_POSTGRES_16_IMAGE` / `OLLINONE_POSTGRES_17_IMAGE` | pinned in the Hub | The image the Hub runs a PostgreSQL server of that major from, when an App needs it and the shared server is another major. |
 | `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; also used locally unless a Tunnel domain is selected. |
 | `OLLINONE_OFFICIAL_SOURCE_KEY` / `OLLINONE_COMMUNITY_SOURCE_KEY` | unset | Trusted Minisign Ed25519 public key for each Source, base64 line only. Obtain independently from the maintainer. An unset key prevents that Source from listing Apps. [Sign and migrate packages](../docs/app-package.md#publishing-a-signed-package) before upgrading. |
 | `OLLINONE_OFFICIAL_SOURCE` / `OLLINONE_COMMUNITY_SOURCE` | OllinOne's fixed addresses (see `internal/sources`) | Git URLs of the Sources the Shop lists; `off` leaves one out. A path on the Hub's disk must be a bare repository. |

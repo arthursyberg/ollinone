@@ -219,72 +219,12 @@ func (d *docker) hubVolume(ctx context.Context, path string) (string, error) {
 	return "", fmt.Errorf("backup: no volume is mounted at %s in the Hub", path)
 }
 
-// execIn runs cmd in the platform container of service, feeding it stdin
-// (if not nil) and copying its standard output to stdout. It fails when
-// the command exits non-zero.
+// execIn is platform.Exec on this Hub's platform.
 func (d *docker) execIn(ctx context.Context, service string, env, cmd []string, stdin io.Reader, stdout io.Writer) error {
-	c, err := d.platformContainer(ctx, service)
-	if err != nil {
-		return err
-	}
-	ex, err := d.cli.ExecCreate(ctx, c.ID, client.ExecCreateOptions{
-		Cmd: cmd, Env: env, AttachStdin: stdin != nil, AttachStdout: true, AttachStderr: true,
-	})
-	if err != nil {
-		return fmt.Errorf("backup: %s: %w", cmd[0], err)
-	}
-	att, err := d.cli.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
-	if err != nil {
-		return fmt.Errorf("backup: %s: %w", cmd[0], err)
-	}
-	defer att.Close()
-	inErr := make(chan error, 1)
-	if stdin != nil {
-		go func() {
-			_, err := io.Copy(att.Conn, stdin)
-			if cerr := att.CloseWrite(); err == nil {
-				err = cerr
-			}
-			inErr <- err
-		}()
-	} else {
-		inErr <- nil
-	}
-	if stdout == nil {
-		stdout = io.Discard
-	}
-	var stderr bytes.Buffer
-	if _, err := stdcopy.StdCopy(stdout, &limitedBuffer{&stderr, 64 << 10}, att.Reader); err != nil {
-		return fmt.Errorf("backup: %s: %w", cmd[0], err)
-	}
-	if err := <-inErr; err != nil {
-		return fmt.Errorf("backup: feeding %s: %w", cmd[0], err)
-	}
-	st, err := d.cli.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
-	if err != nil {
-		return fmt.Errorf("backup: %s: %w", cmd[0], err)
-	}
-	if st.Running {
-		return fmt.Errorf("backup: %s still running after its output closed", cmd[0])
-	}
-	if st.ExitCode != 0 {
-		return fmt.Errorf("backup: %s failed (exit code %d): %s", cmd[0], st.ExitCode, strings.TrimSpace(stderr.String()))
+	if err := platform.Exec(ctx, d.cli, d.instance, service, env, cmd, stdin, stdout); err != nil {
+		return fmt.Errorf("backup: %w", err)
 	}
 	return nil
-}
-
-// limitedBuffer keeps the first max bytes written to it and drops the
-// rest, so a chatty command cannot fill the Hub's memory.
-type limitedBuffer struct {
-	b   *bytes.Buffer
-	max int
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if room := l.max - l.b.Len(); room > 0 {
-		l.b.Write(p[:min(room, len(p))])
-	}
-	return len(p), nil
 }
 
 var errNoSnapshot = errors.New("backup: no such backup")

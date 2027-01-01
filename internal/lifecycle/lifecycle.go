@@ -214,7 +214,7 @@ func (l *Lifecycle) Install(ctx context.Context, appID, release string, settings
 	if len(problems) > 0 {
 		return App{}, &RefusedError{Problems: problems}
 	}
-	if err := l.data.Check(m.Needs); err != nil {
+	if err := l.data.Check(ctx, m.Needs); err != nil {
 		return App{}, err
 	}
 	// Kept App Data may come from a newer version than this one.
@@ -300,10 +300,8 @@ func (in *install) run(ctx context.Context) (App, error) {
 		return App{}, err
 	}
 
-	for _, img := range m.Images {
-		if err := l.docker.ensureImage(ctx, img.Image); err != nil {
-			return App{}, err
-		}
+	if err := l.PullImages(ctx, m); err != nil {
+		return App{}, err
 	}
 
 	// App Data an earlier install kept is opened again below; a failed
@@ -337,7 +335,7 @@ func (in *install) run(ctx context.Context) (App, error) {
 	}
 
 	in.onUndo(func(ctx context.Context) error { return l.docker.removeApp(ctx, m.ID) })
-	if err := l.docker.createApp(ctx, m, env, data.Volumes, l.caddyAliases()); err != nil {
+	if err := l.docker.createApp(ctx, m, env, data.Volumes, data.Servers, l.caddyAliases()); err != nil {
 		return App{}, err
 	}
 
@@ -489,7 +487,7 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	var errs []error
 	for _, id := range append(unfinished, pending...) {
 		l.log.Warn("rolling back an unfinished install", "app", id)
-		errs = append(errs, l.data.DropPending(ctx, id))
+		errs = append(errs, l.unlessServerDown(id, l.data.DropPending(ctx, id)))
 	}
 	if _, err := l.db.Exec(ctx, `DELETE FROM apps WHERE state = 'installing'`); err != nil {
 		errs = append(errs, err)
@@ -511,7 +509,7 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	uninstalled, err := l.uninstalledWithData(ctx)
 	errs = append(errs, err)
 	for _, id := range uninstalled {
-		errs = append(errs, l.data.Release(ctx, id))
+		errs = append(errs, l.unlessServerDown(id, l.data.Release(ctx, id)))
 	}
 	// Before the Apps that follow are started again: they need their
 	// databases. Trouble here must not keep the Hub from starting, and
@@ -523,6 +521,16 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	// Tunnel's domain was being set.
 	errs = append(errs, l.readdress(ctx))
 	return errors.Join(errs...)
+}
+
+// unlessServerDown drops an error about a PostgreSQL server the Hub runs
+// itself not running: that keeps its own Apps down, not the Hub.
+func (l *Lifecycle) unlessServerDown(appID string, err error) error {
+	if errors.Is(err, provisioner.ErrServerDown) {
+		l.log.Error("an App's PostgreSQL server is not running", "app", appID, "err", err)
+		return nil
+	}
+	return err
 }
 
 func webImage(m *apppackage.Manifest) apppackage.Image {

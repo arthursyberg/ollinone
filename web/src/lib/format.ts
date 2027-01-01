@@ -24,7 +24,7 @@ export function whenDay(iso: string): string {
 /** needsList is what an App Package declares the App needs from the Core, one line each. */
 export function needsList(n: AppNeeds): string[] {
   return [
-    ...n.databases.map((d) => `${d.engine === "redis" ? "Redis" : "PostgreSQL"} database “${d.name}”`),
+    ...n.databases.map((d) => `${d.engine === "redis" ? "Redis" : d.version ? `PostgreSQL ${d.version}` : "PostgreSQL"} database “${d.name}”`),
     ...n.storage.map((s) => `File storage “${s}”`),
     ...n.secrets.map((s) => `Generated secret “${s}”`),
   ];

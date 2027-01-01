@@ -246,7 +246,7 @@ export interface ShopApp {
 
 // AppNeeds is the App Data an App needs from the Hub.
 export interface AppNeeds {
-  databases: { name: string; engine: string }[];
+  databases: { name: string; engine: string; version?: string }[];
   storage: string[];
   secrets: string[];
 }
