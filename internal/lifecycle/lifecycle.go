@@ -514,6 +514,9 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	for _, id := range uninstalled {
 		errs = append(errs, l.unlessServerDown(id, l.data.Release(ctx, id)))
 	}
+	if err := l.data.RefreshAccess(ctx); err != nil {
+		l.log.Error("holding Apps' Redis users to what they may do", "err", err)
+	}
 	// Before the Apps that follow are started again: they need their
 	// databases. Trouble here must not keep the Hub from starting, and
 	// Watch tries again.

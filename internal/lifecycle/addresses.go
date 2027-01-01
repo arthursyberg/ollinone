@@ -144,6 +144,11 @@ func (l *Lifecycle) readdressApp(ctx context.Context, a installedApp) error {
 		"OLLINONE_OIDC_ISSUER":        l.clients.Issuer(),
 		"OLLINONE_OIDC_DISCOVERY_URL": l.clients.InternalDiscoveryURL(),
 	})
+	if a.held && errors.Is(err, errNoNetwork) {
+		// The Hub stopped between taking its containers away and making
+		// new ones. Whatever ends the hold makes them, at this address.
+		return nil
+	}
 	if err != nil || !recreated || a.stopped || a.held || a.healthCheck == "" {
 		return err
 	}

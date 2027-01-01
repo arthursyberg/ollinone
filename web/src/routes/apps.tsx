@@ -1,4 +1,4 @@
-import { ChevronRight, FileText, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
+import { ChevronRight, FileText, KeyRound, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
 import * as React from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
@@ -381,6 +381,7 @@ function OneApp({ id }: { id: string }) {
       <RunningCard st={st} onChange={setSt} />
       <VersionCard st={st} onChange={load} />
       <RestrictionCard app={st} />
+      <PasswordsCard st={st} onChange={load} />
       <LogsCard appId={st.id} onLoaded={() => void load()} />
       <UninstallCard st={st} />
     </div>
@@ -569,6 +570,53 @@ function RestrictionCard({ app }: { app: AppStatus }) {
           </div>
         )}
       </LoadedView>
+    </CardSection>
+  );
+}
+
+/** PasswordsCard gives the App new database passwords and a new sign-in secret, which nobody ever types. */
+function PasswordsCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<void> }) {
+  const [asking, setAsking] = React.useState(false);
+  const [done, setDone] = React.useState(false);
+  return (
+    <CardSection title="Passwords">
+      {done && <Alert>{st.name} has new passwords.</Alert>}
+      <p className="text-muted-foreground">
+        {st.name} signs in to its databases with passwords only it and the Hub know. Every update replaces them. Replace
+        them now if they may have leaked.
+      </p>
+      <Button
+        variant="secondary"
+        className="self-start"
+        onClick={() => {
+          setDone(false);
+          setAsking(true);
+        }}
+        disabled={st.state === "updating"}
+      >
+        <KeyRound aria-hidden="true" />
+        Replace passwords…
+      </Button>
+      <ConfirmDialog
+        open={asking}
+        onClose={() => setAsking(false)}
+        title={`Replace the passwords of ${st.name}?`}
+        confirmLabel="Replace passwords"
+        pendingLabel="Replacing…"
+        confirm={async () => {
+          try {
+            await api.rotateCredentials(st.id);
+            setDone(true);
+          } finally {
+            await onChange();
+          }
+        }}
+      >
+        <p>
+          Nobody can use {st.name} for a moment while it restarts. Its App Data stays as it is, and nobody has to do
+          anything.
+        </p>
+      </ConfirmDialog>
     </CardSection>
   );
 }

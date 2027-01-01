@@ -154,6 +154,8 @@ Every container receives these environment variables. In them, `<NAME>` is a nam
 
 The Hub generates every password and secret, and keeps them encrypted in its database with a key it holds outside it. They are App Data: installing the App again, after an Uninstall, gives it the same ones.
 
+Database passwords and `OLLINONE_OIDC_CLIENT_SECRET` change: with every update, rollback and restore, and when an Admin replaces them. The Hub stops the App, and starts it again with the new values. Read them from the environment at every start and never store them. An `OLLINONE_SECRET_<NAME>` never changes this way, so it is safe to encrypt App Data with one.
+
 ### Uninstall and reinstall
 
 Uninstalling an App removes its containers, route, settings and sign-in client, and keeps its App Data: databases, file storage and secrets. While it is Uninstalled its database users cannot sign in. Installing the same App again (same `id`) hands it the same databases, files and secrets, so an App must start cleanly on data it, or an older version of it, wrote before: run schema migrations at start, and do not assume an empty database means a first start. Settings are asked for again. Restrictions stay in effect on reinstall. The App must acknowledge pending User Deletion Notices before it reopens.
@@ -179,7 +181,7 @@ Redis databases are served by Valkey 9 (see [ADR 0008](adr/0008-valkey-serves-ap
 
 - Select the database when connecting. Most clients do this from the number at the end of the URL. A connection starts on database 0, which the App may not use, so a client that ignores the number gets `NOPERM` errors.
 - Commands that reach beyond one database are refused: `FLUSHALL`, `MOVE`, `SWAPDB`, `KEYS`, `CONFIG`, `DEBUG` and the rest of Redis's `@dangerous` group. Use `SCAN` instead of `KEYS`; `FLUSHDB` is allowed.
-- Publish/subscribe channels, function libraries and the script cache are shared by every database, so the App may use no channel, no `FUNCTION` or `FCALL`, and not `SCRIPT FLUSH`. `EVAL`, `EVALSHA` and `SCRIPT LOAD` work, within the App's own database.
+- Publish/subscribe channels, function libraries and the script cache are shared by every database, so the App may use no channel, no `FUNCTION` or `FCALL`, and not `SCRIPT FLUSH`. Client-side caching (`CLIENT TRACKING`) is refused too, because its broadcasts name keys in every database, and so is `MEMORY` except `MEMORY USAGE`. `EVAL`, `EVALSHA` and `SCRIPT LOAD` work, within the App's own database.
 - Apps share the server's memory, 512 MB unless the Hub is set up otherwise, and it never evicts keys: a write that would need more memory fails instead.
 
 ### File storage
@@ -191,6 +193,8 @@ A new area starts as a copy of what the image holds at `path`, owner and permiss
 ```dockerfile
 COPY --chown=65534:65534 empty-folder /var/lib/notes/uploads
 ```
+
+An App that needs no database server can keep a SQLite database in a storage area; declare the area with `class: database`. Keep its `-wal` and `-shm` files in the same area. The Hub may stop the App at any time, so never turn SQLite's `synchronous` off.
 
 ### Settings
 

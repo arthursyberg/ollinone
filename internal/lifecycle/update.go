@@ -104,6 +104,9 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if err != nil {
 		return false, err
 	}
+	if a.rotating {
+		return false, ErrHeld // Watch opens it again
+	}
 	recovering := false
 	if a.held {
 		if err := l.db.QueryRow(ctx, `SELECT phase = 'changing' FROM app_holds WHERE app_id = $1`, appID).Scan(&recovering); err != nil {
@@ -200,6 +203,19 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 // swap replaces the stopped App's containers and route with those of m,
 // starts it unless an Admin had stopped it, and waits until it is healthy.
 func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Manifest, host string, settings []apppackage.SettingValue, manifest string) error {
+	if err := l.place(ctx, m, host, settings, manifest); err != nil {
+		return err
+	}
+	return l.startPlaced(ctx, a, m, host)
+}
+
+// place gives the stopped App new credentials, opens its App Data with them
+// and makes its containers and route from m. It needs nothing of the
+// containers there were, so it can run again after stopping anywhere.
+func (l *Lifecycle) place(ctx context.Context, m *apppackage.Manifest, host string, settings []apppackage.SettingValue, manifest string) error {
+	if err := l.data.RotateCredentials(ctx, m.ID); err != nil {
+		return err
+	}
 	data, err := l.data.Provision(ctx, m.ID, m.Needs)
 	if err != nil {
 		return err
@@ -244,9 +260,12 @@ func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Mani
 	if createErr != nil {
 		return createErr
 	}
-	if err := l.syncRoutes(ctx, ""); err != nil {
-		return err
-	}
+	return l.syncRoutes(ctx, "")
+}
+
+// startPlaced waits until the App place started is healthy, or stops it
+// again if an Admin had.
+func (l *Lifecycle) startPlaced(ctx context.Context, a installedApp, m *apppackage.Manifest, host string) error {
 	if a.stopped {
 		return l.docker.stopApp(ctx, m.ID)
 	}

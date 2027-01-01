@@ -78,6 +78,8 @@ type installedApp struct {
 	stopped     bool
 	// held: the App is being updated or rolled back (see hold.go).
 	held bool
+	// rotating: it is held only to be given new credentials (see rotate.go).
+	rotating bool
 }
 
 // installedApps returns every installed App.
@@ -99,14 +101,15 @@ func (l *Lifecycle) installed(ctx context.Context, appID string) (installedApp, 
 
 func (l *Lifecycle) queryInstalled(ctx context.Context, where string, args ...any) ([]installedApp, error) {
 	rows, err := l.db.Query(ctx, `SELECT id, name, version, source, host, coalesce(health_check, ''), stopped, replaying,
-			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id)
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id),
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND rotating)
 		FROM apps WHERE state = 'installed' `+where+` ORDER BY name, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (installedApp, error) {
 		var a installedApp
-		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.Replaying, &a.held)
+		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.Replaying, &a.held, &a.rotating)
 		a.URL = l.appURL(a.host)
 		return a, err
 	})
@@ -311,6 +314,9 @@ func (l *Lifecycle) Watch(ctx context.Context, interval time.Duration, al *alert
 			if err := l.resumeInterrupted(ctx); err != nil && ctx.Err() == nil {
 				l.log.Warn("starting Apps again whose update never began", "err", err)
 			}
+			if err := l.finishRotations(ctx); err != nil && ctx.Err() == nil {
+				l.log.Warn("giving Apps their new credentials", "err", err)
+			}
 			if err := l.openConfirmed(ctx); err != nil && ctx.Err() == nil {
 				l.log.Warn("reopening Apps after User Deletions", "err", err)
 			}
@@ -388,6 +394,9 @@ func (l *Lifecycle) problem(ctx context.Context, a installedApp) (string, error)
 			return "", nil
 		}
 		l.mu.Unlock()
+		if a.rotating {
+			return fmt.Sprintf("%s is shut because giving it new passwords did not finish. Its App Data is safe, and the Hub keeps trying by itself.", a.Name), nil
+		}
 		return fmt.Sprintf("%s is shut because its update did not finish. To open it again, roll it back, or Uninstall it and install it again.", a.Name), nil
 	}
 	if a.stopped {

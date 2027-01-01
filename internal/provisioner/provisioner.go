@@ -159,8 +159,8 @@ type Provisioned struct {
 //   - for a secret named "cookie-key", OLLINONE_SECRET_COOKIE_KEY;
 //   - for each storage area, the volume to mount.
 //
-// Passwords and secrets come from the Secrets module, so a reinstalled
-// App gets the same ones. A PostgreSQL database is on the server target
+// Passwords and secrets come from the Secrets module, which Provision sets
+// the servers to (see RotateCredentials). A PostgreSQL database is on the server target
 // picks, and is moved there first if it is on an older one.
 func (p *Provisioner) Provision(ctx context.Context, appID string, needs apppackage.Needs) (Provisioned, error) {
 	out := Provisioned{Volumes: map[string]string{}}
@@ -281,10 +281,13 @@ func (p *Provisioner) createRedis(ctx context.Context, appID, name, user, passwo
 // database), nothing Redis counts as dangerous (FLUSHALL, MOVE, SWAPDB,
 // KEYS, CONFIG...) except FLUSHDB, and nothing that touches the function
 // libraries or script cache, which every database shares: one App could
-// otherwise flush or call another's. EVAL and EVALSHA stay allowed; a
+// otherwise flush or call another's. Nor client-side caching, whose
+// broadcasts name the keys written in every database, nor the server's
+// memory figures, which count the keys in each. EVAL and EVALSHA stay allowed; a
 // script runs with its caller's rights.
 var appACL = []any{"~*", "resetchannels", "+@all", "-@dangerous", "+flushdb",
-	"-function", "-fcall", "-fcall_ro", "-script|flush"}
+	"-function", "-fcall", "-fcall_ro", "-script|flush", "-client|tracking",
+	"-memory|stats", "-memory|doctor", "-memory|malloc-stats", "-memory|purge"}
 
 // saveACL writes Valkey's ACL file after a change, so its users survive a
 // Valkey restart.
