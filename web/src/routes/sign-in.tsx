@@ -294,7 +294,12 @@ function NewCodeStep({ kit, kitToken, onDone }: { kit: NewRecoveryCode; kitToken
         label="Continue"
         pendingLabel="Checking…"
         confirm={async (typed) => {
-          await api.confirmRecoveryCode(kitToken, typed);
+          try {
+            await api.confirmRecoveryCode(kitToken, typed);
+          } catch (err) {
+            if (err instanceof ApiError && err.code === "recovery_kit_not_confirmed") throw new Error("That is not the new code.");
+            throw err;
+          }
           onDone();
         }}
       />
