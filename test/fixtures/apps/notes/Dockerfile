@@ -1,7 +1,8 @@
 # The fixture App's image. Build context is this folder, holding the
 # binary the harness built beforehand as ./notes (linux, CGO_ENABLED=0).
 # FIXTURE_MODE=crash builds a variant that writes a note, then exits
-# before it ever passes its health check.
+# before it ever passes its health check; FIXTURE_MODE=migrate one that
+# changes its App Data's schema, then never passes it.
 FROM scratch
 ARG FIXTURE_MODE=ok
 ENV FIXTURE_MODE=${FIXTURE_MODE}

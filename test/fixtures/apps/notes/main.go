@@ -28,7 +28,9 @@
 // read its logs through the Hub.
 //
 // With FIXTURE_MODE=crash it writes a note and exits at start, never
-// passing its health check.
+// passing its health check. With FIXTURE_MODE=migrate it is a broken next
+// version: it moves its database to a schema the working one cannot read,
+// changes a Redis key and a file, and then never passes its health check.
 package main
 
 import (
@@ -90,6 +92,13 @@ func main() {
 	}
 
 	var sick atomic.Bool
+	if os.Getenv("FIXTURE_MODE") == "migrate" {
+		if err := migrate(ctx, db, rdb); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("migrated the notes")
+		sick.Store(true)
+	}
 	mux := http.NewServeMux()
 	auth := newSignIn(mux)
 	auth.personalRoutes(mux, db)
@@ -355,6 +364,30 @@ func main() {
 	})
 	log.Print("notes started")
 	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+
+// migrate changes the App Data so that only a later version can read it.
+func migrate(ctx context.Context, db *pgxpool.Pool, rdb *redis.Client) error {
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`CREATE TABLE notes_v2 (id serial PRIMARY KEY, body jsonb NOT NULL)`,
+			`INSERT INTO notes_v2 (body) SELECT jsonb_build_object('text', text) FROM notes ORDER BY id`,
+			`DROP TABLE notes`,
+			`CREATE VIEW notes AS SELECT id, body FROM notes_v2`,
+		} {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := rdb.Set(ctx, "k", "migrated", 0).Err(); err != nil {
+		return err
+	}
+	return os.WriteFile("/data/files/a.txt", []byte("migrated file"), 0o600)
 }
 
 func waitForDB(ctx context.Context, db *pgxpool.Pool) error {
