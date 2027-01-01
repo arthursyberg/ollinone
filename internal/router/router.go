@@ -17,7 +17,8 @@ import (
 
 // Config is what the Router needs to know to build Caddy's config.
 type Config struct {
-	LocalAccess func(context.Context) (bool, error)
+	LocalListener, LocalHost string
+	LocalAccess              func(context.Context) (bool, error)
 	// CaddyAdmin is the path of the Unix socket Caddy's admin API listens
 	// on. A socket rather than a port, because Caddy joins every App's
 	// network and the admin API has no authentication: an App must never
@@ -180,7 +181,7 @@ func (r *Router) loadRetrying(ctx context.Context) error {
 	for {
 		lastErr = r.load(ctx, body)
 		if lastErr == nil {
-			return nil
+			return r.waitForLocalTLS(ctx, both)
 		}
 		select {
 		case <-ctx.Done():
