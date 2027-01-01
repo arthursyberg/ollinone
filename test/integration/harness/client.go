@@ -149,6 +149,24 @@ func (c *Client) do(method, url string, body any, header http.Header) *Response 
 
 func (c *Client) send(method, url string, reader io.Reader, header http.Header) *Response {
 	c.t.Helper()
+	r, err := c.try(method, url, reader, header)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", method, url, err)
+	}
+	return r
+}
+
+// TryURL gets an absolute URL, and returns the error if nothing answers. It
+// is for waiting until something is up: while the Hub starts it loads
+// Caddy's config, and a request that arrives at that instant can be dropped
+// (docs/adr/0025). Anything else uses DoURL, for which that is a failure.
+func (c *Client) TryURL(url string) (*Response, error) {
+	c.t.Helper()
+	return c.try(http.MethodGet, url, nil, nil)
+}
+
+func (c *Client) try(method, url string, reader io.Reader, header http.Header) (*Response, error) {
+	c.t.Helper()
 	req, err := http.NewRequest(method, url, reader)
 	if err != nil {
 		c.t.Fatalf("new request: %v", err)
@@ -158,14 +176,14 @@ func (c *Client) send(method, url string, reader io.Reader, header http.Header) 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.t.Fatalf("%s %s: %v", method, url, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		c.t.Fatalf("reading %s %s: %v", method, url, err)
+		return nil, fmt.Errorf("reading the body: %w", err)
 	}
-	return &Response{Response: resp, Body: data}
+	return &Response{Response: resp, Body: data}, nil
 }
 
 // Get is Do("GET", path, nil).
