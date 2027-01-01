@@ -242,3 +242,40 @@ func TestRecoveryDoesNotReopenSetupSSHStep(t *testing.T) {
 	wantError(t, "cannot bypass second factor after recovery", recovered.Post("/api/v1/setup/ssh-key", map[string]string{"key": repairKey}),
 		http.StatusConflict, "ssh_key_step_taken")
 }
+
+// In Scoped Host Mode the machine belongs to its own administrator: the Hub
+// offers no Repair Key anywhere, and giving it a directory to write one to
+// does not bring it back.
+func TestInScopedHostModeTheHubNeverTakesARepairKey(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithoutTunnel(), harness.WithEnv("OLLINONE_HOST_MODE", "scoped"))
+	check := func(when string, admin *harness.Client) {
+		t.Helper()
+		if sshStepOpen(t, admin) {
+			t.Fatalf("%s: setup offers the SSH step", when)
+		}
+		key := map[string]string{"key": repairKey}
+		for _, r := range []*harness.Response{
+			admin.Post("/api/v1/setup/ssh-key", key),
+			admin.Post("/api/v1/setup/ssh-key/skip", nil),
+			admin.Do(http.MethodPut, "/api/v1/ssh-key", key),
+			admin.Do(http.MethodDelete, "/api/v1/ssh-key", nil),
+		} {
+			wantError(t, when+": "+r.Request.Method+" "+r.Request.URL.Path, r, http.StatusConflict, "host_managed_ssh")
+		}
+		var state struct {
+			sshKeyState
+			HostManaged bool `json:"hostManaged"`
+		}
+		r := admin.Get("/api/v1/ssh-key")
+		wantStatus(t, when+": read the SSH screen", r, http.StatusOK)
+		r.JSON(t, &state)
+		if state.Key != nil || !state.HostManaged {
+			t.Fatalf("%s: the SSH screen says %s", when, r.Body)
+		}
+	}
+	admin := signedInAdmin(t, hub)
+	check("fresh", admin)
+	hub.SetEnv(t, "OLLINONE_SSH_DIR", t.TempDir())
+	check("with an SSH directory set", admin)
+}

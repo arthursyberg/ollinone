@@ -29,3 +29,17 @@ func TestRejectInvalidSourceKey(t *testing.T) {
 		}
 	}
 }
+
+func TestHostModeIsTheApplianceUnlessScoped(t *testing.T) {
+	for mode, want := range map[string]bool{"": false, "appliance": false, "scoped": true} {
+		env := map[string]string{"OLLINONE_DATABASE_URL": "postgres://hub@/hub", "OLLINONE_HOST_MODE": mode}
+		c, err := loadConfig(func(k string) string { return env[k] })
+		if err != nil || c.ScopedHost != want {
+			t.Fatalf("mode %q: scoped %v, %v; want %v", mode, c.ScopedHost, err, want)
+		}
+	}
+	env := map[string]string{"OLLINONE_DATABASE_URL": "postgres://hub@/hub", "OLLINONE_HOST_MODE": "scopd"}
+	if _, err := loadConfig(func(k string) string { return env[k] }); err == nil {
+		t.Fatal("accepted a misspelled host mode")
+	}
+}

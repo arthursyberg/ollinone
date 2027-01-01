@@ -44,7 +44,7 @@ func TestAnOfferWarnsWhenTheRecoveryPointIsExpensive(t *testing.T) {
 		{"a photo library", household{size: 5_000_000_000}, true},
 		{"unmeasured", household{err: errors.New("docker is busy")}, false},
 	} {
-		u := New(nil, c.h, c.h, nil, c.h, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		u := New(nil, c.h, c.h, nil, c.h, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		offers, err := u.Offers(t.Context())
 		if err != nil || len(offers) != 1 {
 			t.Fatalf("%s: offers = %+v, %v", c.name, offers, err)

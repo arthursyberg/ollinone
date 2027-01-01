@@ -216,14 +216,24 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer backups.Close()
+	if err := backups.StopLeftovers(ctx); err != nil {
+		// Docker trouble must not keep the Hub itself from starting.
+		log.Error("stopping backups and restores the Hub left running when it stopped", "err", err)
+	}
 	if err := backups.SyncDeletionLog(ctx); err != nil {
 		return err
 	}
+	appUpdates := appupdates.New(db, shop, apps, backups, data, problems, log)
 	var caddyConfigured atomic.Bool
 	// restart ends the Hub so Docker starts it again: a whole-Hub restore
 	// runs as the Hub starts.
 	restart := make(chan struct{})
 	var restartOnce sync.Once
+	// In Scoped Host Mode SSH belongs to the machine's own administrator.
+	var repairKey *sshkey.Store
+	if !cfg.ScopedHost {
+		repairKey = sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow)
+	}
 	updateStatus := updates.Reader{Path: cfg.UpdateStatusFile}
 	handler := api.New(api.Deps{
 		Web:                 web.Dist(),
@@ -238,12 +248,12 @@ func run(log *slog.Logger) error {
 		Notices:             notify,
 		Alerts:              problems,
 		Backup:              backups,
-		AppUpdates:          appupdates.New(db, shop, apps, backups, data, log),
+		AppUpdates:          appUpdates,
 		Home:                home,
 		Proxies:             homenet.ResolvingProxies(cfg.TrustedProxies, time.Minute),
 		CoreManagesDisk:     cfg.CoreManagesDisk,
 		DiskRecoveryKeyFile: cfg.DiskRecoveryKeyFile,
-		SSHKey:              sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow),
+		SSHKey:              repairKey,
 		Updates:             updateStatus,
 		UpdateRequests:      updates.NewRequester(cfg.UpdateRequestDir, updateStatus),
 		Tunnel:              tun,
@@ -283,6 +293,9 @@ func run(log *slog.Logger) error {
 	if err := tun.Resume(ctx); err != nil {
 		log.Error("resuming the Tunnel", "err", err)
 	}
+	// Bring back the Apps whose update the Hub stopped during. They stay
+	// shut until then, and nothing else waits for them.
+	go appUpdates.Recover(ctx)
 	// Watch Apps' health and the data disk's free space, raising Alerts.
 	go apps.Watch(ctx, cfg.CheckInterval, problems)
 	// Watch the Tunnel: an Alert, and Tunnel Repair, once it stays down.

@@ -298,8 +298,10 @@ function SshTile() {
   const [data] = useLoad(() => api.repairKey());
   return (
     <Tile title="SSH" to="/settings/ssh">
-      {told(data, ({ key }) =>
-        key ? (
+      {told(data, ({ key, hostManaged }) =>
+        hostManaged ? (
+          "Managed on the machine itself. OllinOne leaves it alone."
+        ) : key ? (
           <span className="[overflow-wrap:anywhere]">
             One Repair Key may log in from home: {key.type}
             {key.comment && ` ${key.comment}`}.

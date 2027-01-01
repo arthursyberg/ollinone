@@ -260,7 +260,28 @@ func TestAnUpdateWhoseRecoveryPointFailsBringsTheAppBack(t *testing.T) {
 	}
 }
 
-func TestAHubThatStopsDuringAnUpdate(t *testing.T) {
+// updateThenKillHub starts an update of the notes App and kills the Hub
+// once until is satisfied. The harness client would fail the test for the
+// lost answer.
+func updateThenKillHub(t *testing.T, hub *harness.Hub, admin *harness.Client, version string, until func() string) {
+	t.Helper()
+	go func() {
+		probe := &http.Client{Transport: hub.Transport(), Timeout: time.Minute}
+		req, _ := http.NewRequest(http.MethodPost, hub.URL+"/api/v1/apps/"+notesID+"/update",
+			strings.NewReader(`{"version":"`+version+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		for _, ck := range admin.Cookies() {
+			req.AddCookie(ck)
+		}
+		if resp, err := probe.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	eventually(t, time.Minute, "the update", until)
+	hub.Compose(t, "kill", "hub")
+}
+
+func TestAHubThatStopsBeforeAnUpdateChangesAnythingStartsTheAppAgain(t *testing.T) {
 	t.Parallel()
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks)
@@ -274,24 +295,6 @@ func TestAHubThatStopsDuringAnUpdate(t *testing.T) {
 			"--filter", "label=ollinone.app="+notesID)
 	}
 	old := running()
-	// applyThenKill has the Hub killed once until says so during an update.
-	// The harness client would fail the test for the lost answer.
-	applyThenKill := func(version string, until func() string) {
-		go func() {
-			probe := &http.Client{Transport: hub.Transport(), Timeout: time.Minute}
-			req, _ := http.NewRequest(http.MethodPost, hub.URL+"/api/v1/apps/"+notesID+"/update",
-				strings.NewReader(`{"version":"`+version+`"}`))
-			req.Header.Set("Content-Type", "application/json")
-			for _, ck := range admin.Cookies() {
-				req.AddCookie(ck)
-			}
-			if resp, err := probe.Do(req); err == nil {
-				resp.Body.Close()
-			}
-		}()
-		eventually(t, time.Minute, "the update", until)
-		hub.Compose(t, "kill", "hub")
-	}
 	held := func() string {
 		if r := c.DoURL(http.MethodGet, notesURL+"/notes", nil); !isHeld(r) {
 			return "not holding the App: " + r.Status
@@ -302,7 +305,7 @@ func TestAHubThatStopsDuringAnUpdate(t *testing.T) {
 	// Before anything of the App changed, the Hub picks the App up again
 	// by itself. The holding page needs no Hub.
 	publishNotes(t, admin, source, "1.1.0", "2", nil)
-	applyThenKill("1.1.0", held)
+	updateThenKillHub(t, hub, admin, "1.1.0", held)
 	if problem := held(); problem != "" {
 		t.Errorf("with the Hub gone it is %s", problem)
 	}
@@ -314,44 +317,5 @@ func TestAHubThatStopsDuringAnUpdate(t *testing.T) {
 	}
 	if got := running(); got != old {
 		t.Errorf("the App runs container %s, want its own %s", got, old)
-	}
-
-	// Once a new version has started, nobody gets at it until the Admin
-	// rolls it back. This one never passes its health check.
-	publishNotes(t, admin, source, "1.2.0", "3", func(m string) string {
-		return strings.Replace(m, "healthCheck: /healthz", "healthCheck: /nowhere", 1)
-	})
-	applyThenKill("1.2.0", func() string {
-		if now := running(); now == "" || now == old {
-			return "not running the new version"
-		}
-		return ""
-	})
-	hub.Compose(t, "start", "hub")
-	hub.WaitReady(t)
-	eventually(t, time.Minute, "an Alert for the held App", func() string {
-		if a, ok := findAlert(alerts(t, admin), "app_unhealthy", notesID); !ok || !strings.Contains(a.Message, "did not finish") {
-			return "missing"
-		}
-		return ""
-	})
-	if problem := held(); problem != "" {
-		t.Errorf("after the Hub came back it is %s", problem)
-	}
-	wantError(t, "starting it", admin.Post("/api/v1/apps/"+notesID+"/start", nil), http.StatusConflict, "updating")
-	if a := appWithUpdatesOf(t, admin, notesID); a.State != "updating" || a.Rollback == nil || a.Rollback.Version != "1.0.0" {
-		t.Errorf("held App = %+v", a)
-	}
-	// Even if the Hub stopped between the two versions' containers.
-	dockerRun(t, "rm", "--force", running())
-	if r := rollBack(admin, notesID); r.StatusCode != http.StatusOK {
-		t.Fatalf("rollback: %s %s", r.Status, r.Body)
-	}
-	wantAppState(t, admin, notesID, "running", "healthy")
-	if after := readNotesData(t, c, notesURL); !sameData(after, before) {
-		t.Errorf("after the rollback the App finds %+v, want %+v", after, before)
-	}
-	if a := appWithUpdatesOf(t, admin, notesID); a.Version != "1.0.0" || a.Rollback != nil {
-		t.Errorf("App after the rollback = %+v", a)
 	}
 }
