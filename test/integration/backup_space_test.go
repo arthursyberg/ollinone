@@ -28,6 +28,12 @@ func withSQLite(m string) string {
 	return strings.Replace(m, "    - name: files\n", "    - name: files\n    - name: db\n      class: database\n", 1)
 }
 
+// notTonight keeps the nightly backup from running in the middle of a test
+// that counts backups.
+func notTonight() harness.Option {
+	return harness.WithEnv("OLLINONE_BACKUP_AT", time.Now().UTC().Add(12*time.Hour).Format("15:04"))
+}
+
 // ballasts are the databases TestBackupsStayWithinTheirWorkingSpace fills,
 // and the megabytes it puts in each.
 var ballasts = map[string]int{"postgres": 40, "redis": 30, "one.db": 10, "two [x]*.db": 10}
@@ -151,7 +157,7 @@ func TestBackupsStayWithinTheirWorkingSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: withSQLite})
-	hub := harness.Start(t, harness.WithOfficialSource(source), harness.WithSmallWorkingSpace(30),
+	hub := harness.Start(t, harness.WithOfficialSource(source), harness.WithSmallWorkingSpace(30), notTonight(),
 		harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", filepath.Join(strings.TrimSpace(string(dockerRoot)), "volumes")))
 	admin := signedInAdmin(t, hub)
 	installNotes(t, admin, notesID)
@@ -294,7 +300,7 @@ func TestBackupsFromBeforePartsStayRestorable(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
-	opts := []harness.Option{harness.WithOfficialSource(source), harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders)}
+	opts := []harness.Option{harness.WithOfficialSource(source), harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders), notTonight()}
 	hub := harness.Start(t, opts...)
 	t.Cleanup(func() { onHost(t, hub.Project(), folders, "rm -rf /dest/*") })
 	ana := setUpAdminWithSecondFactor(t, hub, "ana")
