@@ -38,6 +38,10 @@ An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see 
 **Local access**:
 HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
 
+**Internet Outage**:
+A time when the **Hub** cannot reach the internet at all. Sign-in, **Apps** and backups at home go on; the **Shop**, the **Tunnel** and backups to a bucket pause, and catch up by themselves. It raises no **Alert**: the **Hub** shows every **User** a notice instead.
+_Avoid_: Offline mode, WAN loss
+
 **Ingress**:
 A way devices reach a **Hub** and its **Apps**: **Local access** or the **Tunnel**. A remote **Ingress** works away from home too.
 _Avoid_: Entry point, connection, route

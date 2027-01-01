@@ -57,3 +57,33 @@ func TestTunnelRepairOpensAfterARestartOnlyOnceTheThresholdPassesAgain(t *testin
 		t.Fatal("closed once the threshold passed since the Hub started")
 	}
 }
+
+func TestAnInternetOutageIsNoTunnelAlert(t *testing.T) {
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	o := outage{threshold: 5 * time.Minute}
+	look := func(after time.Duration, connected, online bool) bool {
+		now := at.Add(after)
+		o.observe(connected, now)
+		return o.alertDue(online, now)
+	}
+	for _, l := range []struct {
+		after             time.Duration
+		connected, online bool
+		want              bool
+		what              string
+	}{
+		{0, false, false, false, "the internet and the Tunnel go"},
+		{time.Hour, false, false, false, "an hour later"},
+		{time.Hour + time.Minute, false, true, false, "the internet is back, the Tunnel not yet"},
+		{time.Hour + 2*time.Minute, true, true, false, "the Tunnel is back"},
+		{2 * time.Hour, false, true, false, "the Tunnel goes by itself"},
+		{2*time.Hour + 5*time.Minute, false, true, true, "and stays down"},
+		{3 * time.Hour, false, false, false, "another outage"},
+		{3*time.Hour + 4*time.Minute, false, true, false, "the Tunnel takes its time"},
+		{3*time.Hour + 5*time.Minute, false, true, true, "and never comes back"},
+	} {
+		if got := look(l.after, l.connected, l.online); got != l.want {
+			t.Fatalf("%s: Alert due = %v, want %v", l.what, got, l.want)
+		}
+	}
+}

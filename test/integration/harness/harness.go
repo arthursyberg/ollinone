@@ -204,6 +204,9 @@ func Start(t testing.TB, opts ...Option) *Hub {
 		// names its own with WithOfficialSource and WithCommunitySource.
 		"OLLINONE_OFFICIAL_SOURCE=off",
 		"OLLINONE_COMMUNITY_SOURCE=off",
+		// Nor does it look for the real internet; WithInternet has it look
+		// for a test's own.
+		"OLLINONE_INTERNET_CHECK=off",
 	)
 	for k, v := range cfg.env {
 		h.env = append(h.env, k+"="+v)

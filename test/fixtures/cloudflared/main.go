@@ -4,7 +4,9 @@
 // as the real one does: 503 until "connected", then 200.
 //
 // A token whose secret is "refused" plays a token Cloudflare does not
-// accept: it logs what cloudflared logs then, and never connects.
+// accept: it logs what cloudflared logs then, and never connects. One whose
+// secret is "edge=<host:port>" is connected only while that address, which
+// plays Cloudflare's edge, accepts connections.
 package main
 
 import (
@@ -12,9 +14,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -43,13 +47,14 @@ func main() {
 	}
 	secret, _ := base64.StdEncoding.DecodeString(tok.S)
 	refused := string(secret) == "refused"
+	edge, hasEdge := strings.CutPrefix(string(secret), "edge=")
 	fmt.Printf("INF Starting tunnel tunnelID=%s\n", tok.T)
 
 	start := time.Now()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if refused || time.Since(start) < time.Second {
+		if refused || time.Since(start) < time.Second || hasEdge && !reaches(edge) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `{"status":503,"readyConnections":0}`)
 			return
@@ -70,4 +75,13 @@ func main() {
 		}()
 	}
 	log.Fatal(http.ListenAndServe(metrics, mux))
+}
+
+func reaches(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }

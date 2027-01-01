@@ -1,5 +1,6 @@
 // Client for the Hub API (/api/v1). Every front-end action goes through it.
 
+import type { Connection } from "./lib/connection";
 import type { CreationJSON, RequestJSON } from "./lib/passkey";
 
 export interface User {
@@ -227,6 +228,8 @@ export interface Destination {
   lastTestAt: string | null;
   lastTestApp: string;
   lastTestError: string;
+  /** When the next backup there began to wait for the internet. */
+  pausedSince: string | null;
 }
 
 export interface TestRestoreResult {
@@ -234,6 +237,8 @@ export interface TestRestoreResult {
   app: string;
   ok: boolean;
   error?: string;
+  /** Not tested, because the Hub has no internet. */
+  paused?: boolean;
 }
 
 export interface Update {
@@ -552,6 +557,7 @@ export const api = {
   updates: () => call<Updates>("GET", "/updates"),
   /** Asks the Core to check now, and to install a newer Release if there is one. */
   checkForUpdates: () => call<{ requestedAt: string }>("POST", "/updates/check"),
+  internet: () => call<Connection>("GET", "/internet"),
   alerts: () => call<{ alerts: Alert[] }>("GET", "/alerts"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
   startTunnelChange: (token: string, domain: string) => call<TunnelChange>("POST", "/tunnel/change", { token, domain }),
