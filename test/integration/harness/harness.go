@@ -83,7 +83,9 @@ type Hub struct {
 	// is the local browser’s setup cookie.
 	tunnelSetUp bool
 	legacySetup bool
-	claim       []*http.Cookie
+	// machine says the Hub runs on a Machine, at addresses that are known.
+	machine bool
+	claim   []*http.Cookie
 }
 
 // Option configures a Hub before it starts.
@@ -485,6 +487,9 @@ func (h *Hub) compose(args ...string) (string, error) {
 // discoverPorts finds Caddy's random host ports. They change whenever the
 // Caddy container restarts, so it runs on every readiness check.
 func (h *Hub) discoverPorts() error {
+	if h.machine {
+		return nil
+	}
 	for _, p := range []struct {
 		container string
 		addr      *string
@@ -563,6 +568,7 @@ func buildImage(tag string) error {
 func Cleanup() {
 	cleanupFixtures()
 	cleanupCloudflared()
+	cleanupCoreFiles()
 	if builtHere {
 		_ = exec.Command("docker", "image", "rm", "--force", imageName).Run()
 	}

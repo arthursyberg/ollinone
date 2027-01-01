@@ -106,6 +106,14 @@ What the harness gives you (`test/integration/harness`):
   `hub.SetEnv(t, key, value)` recreates the Hub with a changed setting, and
   `hub.Compose(t, args...)` runs any `docker compose` command on the stack.
 
+- `harness.StartMachine(t, "debian" or "ubuntu")` boots a disposable machine
+  with its own systemd and Docker, as a privileged container, for tests of
+  Scoped Host Mode: `m.Run(t, script)` runs a shell script there as root and
+  `m.Hub()` gives clients for the Hub it serves. Its image is built from the
+  distribution's packages (`test/fixtures/machine`). Where those cannot be
+  downloaded, `OLLINONE_DEBIAN_MACHINE_IMAGE` and
+  `OLLINONE_UBUNTU_MACHINE_IMAGE` name a ready one.
+
 Rules, because several runs share one Docker host:
 
 - Give each test its own stack via `harness.Start`. Use `t.Parallel()` for

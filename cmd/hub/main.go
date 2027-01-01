@@ -76,6 +76,7 @@ func run(log *slog.Logger) error {
 		MaxAge:        cfg.BackupMaxAge,
 		TestEvery:     cfg.BackupTestEvery,
 		HostFolders:   cfg.BackupHostFolders,
+		UpdateReserve: cfg.UpdateReserve,
 	}
 	// A whole-Hub restore first-run setup started puts the Hub's state
 	// back now, before anything reads it; its Apps come back below.
@@ -230,6 +231,11 @@ func run(log *slog.Logger) error {
 	// runs as the Hub starts.
 	restart := make(chan struct{})
 	var restartOnce sync.Once
+	// In Scoped Host Mode SSH belongs to the machine's own administrator.
+	var repairKey *sshkey.Store
+	if !cfg.ScopedHost {
+		repairKey = sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow)
+	}
 	updateStatus := updates.Reader{Path: cfg.UpdateStatusFile}
 	handler := api.New(api.Deps{
 		Web:                 web.Dist(),
@@ -247,8 +253,9 @@ func run(log *slog.Logger) error {
 		AppUpdates:          appupdates.New(db, shop, apps, backups, data, log),
 		Home:                home,
 		Proxies:             homenet.ResolvingProxies(cfg.TrustedProxies, time.Minute),
+		CoreManagesDisk:     cfg.CoreManagesDisk,
 		DiskRecoveryKeyFile: cfg.DiskRecoveryKeyFile,
-		SSHKey:              sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow),
+		SSHKey:              repairKey,
 		Updates:             updateStatus,
 		UpdateRequests:      updates.NewRequester(cfg.UpdateRequestDir, updateStatus),
 		Tunnel:              tun,

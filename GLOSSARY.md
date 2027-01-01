@@ -8,6 +8,10 @@ OllinOne is a self-hosted hub for an all-in-one app suite. It holds no apps of i
 The OllinOne operating system, installed from a thumbstick onto a machine that then runs only OllinOne. Hosts the **Hub** and decides what an **App** may use.
 _Avoid_: OS, base image, host
 
+**Scoped Host Mode**:
+Running OllinOne on a Debian Stable or Ubuntu LTS machine that already has other services and its own administrator. OllinOne then manages only its own systemd units, folder and Docker objects. SSH, the firewall, disk encryption and everything else stay as they are, so there is no **Repair Key**. Otherwise the machine runs only OllinOne: appliance mode.
+_Avoid_: Shared mode, host install, agent mode
+
 **Hub**:
 The web app a **Core** serves, where **Users** sign in and an **Admin** manages **Apps**. One **Hub** serves one household or small team.
 _Avoid_: Dashboard, server, instance, tenant
@@ -85,6 +89,10 @@ _Avoid_: Docs app, manual, example app
 What an **App Author** publishes so a **Hub** can install an **App**: a manifest declaring what the **App** needs from the **Core**, its container image digests and assets, and a signed inventory of those files.
 _Avoid_: Bundle, manifest, recipe
 
+**Hold**:
+The time an **App** is shut to everyone while the **Hub** updates it or rolls it back. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; if an update neither finishes nor rolls back, it lasts until an **Admin** rolls the **App** back.
+_Avoid_: Maintenance mode, lock, downtime
+
 **Shop**:
 The **Hub** screen where an **Admin** browses and installs **Apps** from the **Official Source** and the **Community Source**.
 _Avoid_: Store, marketplace, catalog
@@ -112,7 +120,7 @@ Removing an **App** from a **Hub**. The **Hub** keeps its **App Data**, secrets,
 _Avoid_: Remove, delete
 
 **Recovery Kit**:
-The printed set of emergency keys an **Admin** keeps outside the **Hub**: a recovery code for regaining **Admin** access and for **Tunnel Repair**, the backup encryption key, and the disk's recovery key. Without it, backups of **App Data** cannot be restored.
+The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Tunnel Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored.
 _Avoid_: Backup key, recovery code, recovery sheet
 
 **Backup Destination**:

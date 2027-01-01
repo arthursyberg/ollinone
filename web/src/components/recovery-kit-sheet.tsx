@@ -3,35 +3,17 @@ import { Download, Printer } from "lucide-react";
 import type { RecoveryKit } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { download, recoveryKitText } from "@/lib/recovery-kit";
-
-/** The keys of a Recovery Kit, with what each is for. */
-const keys: { key: keyof RecoveryKit; label: string; use: string }[] = [
-  {
-    key: "recoveryCode",
-    label: "Emergency Admin recovery code",
-    use: "Signs you in when you lose your authenticator app, and opens Tunnel Repair if the Tunnel breaks. It works once for signing in: the Hub then shows a new one.",
-  },
-  {
-    key: "backupKey",
-    label: "Backup encryption key",
-    use: "Opens your backups, and brings your Hub back on a new machine. Without it nobody can read them, not even you.",
-  },
-  {
-    key: "diskRecoveryKey",
-    label: "Disk recovery key",
-    use: "Unlocks this machine's data disk if the machine cannot do it by itself.",
-  },
-];
+import { download, kitInstructions, kitKeys, recoveryKitText } from "@/lib/recovery-kit";
 
 /**
  * RecoveryKitSheet shows the keys of a Recovery Kit with buttons to print
- * and download them. Printing gives one page of its own: the rest of the
- * screen must be print:hidden. update says the kit holds only the keys that
- * change, to keep with an earlier one.
+ * and download them. Printing gives one page of its own, with instructions
+ * for someone who never ran the Hub: the rest of the screen must be
+ * print:hidden. update says the kit holds only the keys that change, to
+ * keep with an earlier one.
  */
 export function RecoveryKitSheet({ kit, update = false }: { kit: RecoveryKit; update?: boolean }) {
-  const shown = keys.flatMap((k) => (kit[k.key] ? [{ ...k, value: kit[k.key]! }] : []));
+  const shown = kitKeys(kit);
   return (
     <>
       <div className="flex flex-col gap-3 print:hidden">
@@ -50,9 +32,7 @@ export function RecoveryKitSheet({ kit, update = false }: { kit: RecoveryKit; up
           <Button
             type="button"
             variant="secondary"
-            onClick={() =>
-              download("ollinone-recovery-kit.txt", recoveryKitText(kit.recoveryCode ?? "", kit.diskRecoveryKey, kit.backupKey))
-            }
+            onClick={() => download("ollinone-recovery-kit.txt", recoveryKitText(kit, location.origin, new Date()))}
           >
             <Download aria-hidden="true" />
             Download
@@ -60,21 +40,37 @@ export function RecoveryKitSheet({ kit, update = false }: { kit: RecoveryKit; up
         </div>
       </div>
 
-      <section className="hidden break-inside-avoid print:block">
-        <p className="font-display text-lg font-extrabold">OllinOne</p>
-        <h1 className="font-display text-3xl font-extrabold">{update ? "Recovery Kit: new key" : "Recovery Kit"}</h1>
-        <p className="mt-2 text-sm">
-          For the Hub at <strong>{location.host}</strong>, printed {new Date().toLocaleDateString(undefined, { dateStyle: "long" })}.
+      <section data-recovery-kit-page className="hidden break-inside-avoid text-sm leading-snug [overflow-wrap:anywhere] print:block">
+        <p className="font-display text-base font-extrabold">OllinOne</p>
+        <h1 className="font-display text-2xl font-extrabold">{update ? "Recovery Kit: new key" : "Recovery Kit"}</h1>
+        <p className="mt-1">
+          For the Hub at <strong>{kit.hubUrls?.length ? kit.hubUrls.join(", ") : location.origin}</strong>
+          {kit.adminUsername && (
+            <>
+              , whose Admin signs in as <strong>{kit.adminUsername}</strong>
+            </>
+          )}
+          . Printed {new Date().toLocaleDateString(undefined, { dateStyle: "long" })}.
         </p>
-        <p className="mt-2 text-sm">
+        <p className="mt-1">
           Keep this page outside the Hub, somewhere safe. Anyone holding it can take over your Hub.
           {update && " It replaces only the key below: keep the rest of your earlier Recovery Kit with it."}
         </p>
         {shown.map((k) => (
-          <div key={k.key} className="mt-5 break-inside-avoid rounded-xl border-2 p-4">
-            <h2 className="font-display text-lg font-extrabold">{k.label}</h2>
-            <p className="my-2 font-mono text-xl tracking-wide [overflow-wrap:anywhere]">{k.value}</p>
-            <p className="text-sm">{k.use}</p>
+          <div key={k.key} className="mt-3 break-inside-avoid rounded-xl border-2 px-4 py-2.5">
+            <h2 className="font-display text-base font-extrabold">{k.label}</h2>
+            <p className="my-1 font-mono text-lg leading-snug tracking-wide">{k.value}</p>
+            <p>{k.use}</p>
+          </div>
+        ))}
+        {kitInstructions(kit, location.origin).map((part) => (
+          <div key={part.title} className="mt-3 break-inside-avoid">
+            <h2 className="font-display text-base font-extrabold">{part.title}</h2>
+            <ol className="mt-0.5 list-decimal pl-5">
+              {part.steps.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ol>
           </div>
         ))}
       </section>

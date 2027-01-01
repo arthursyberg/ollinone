@@ -231,7 +231,8 @@ func (n *Notices) Run(ctx context.Context, interval time.Duration, erase func(co
 // due, each App in turn of its own, so one App that does not answer holds
 // up no other.
 func (n *Notices) deliverDue(ctx context.Context) error {
-	due, err := n.pending(ctx, `a.state = 'installed' AND NOT a.stopped AND d.next_attempt_at <= now()`)
+	due, err := n.pending(ctx, `a.state = 'installed' AND NOT a.stopped
+		AND NOT EXISTS (SELECT 1 FROM app_holds h WHERE h.app_id = a.id) AND d.next_attempt_at <= now()`)
 	if err != nil {
 		return err
 	}

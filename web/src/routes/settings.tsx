@@ -284,7 +284,7 @@ function RecoveryKitTile() {
   const [data] = useLoad(() => api.recoveryKit());
   const outdated = data.state === "loaded" && !data.data.backupKeySaved && !!data.data.backupKey;
   return (
-    <Tile title="Recovery Kit" tone={outdated ? "bad" : "ok"} next={outdated ? { to: "/recovery-kit", label: "Add the backup key" } : undefined}>
+    <Tile title="Recovery Kit" tone={outdated ? "bad" : "ok"} next={{ to: "/recovery-kit", label: outdated ? "Add the backup key" : "Make a new one" }}>
       {told(data, () =>
         outdated
           ? "Yours has no backup key yet: without it, nobody can open your backups."
@@ -298,8 +298,10 @@ function SshTile() {
   const [data] = useLoad(() => api.repairKey());
   return (
     <Tile title="SSH" to="/settings/ssh">
-      {told(data, ({ key }) =>
-        key ? (
+      {told(data, ({ key, hostManaged }) =>
+        hostManaged ? (
+          "Managed on the machine itself. OllinOne leaves it alone."
+        ) : key ? (
           <span className="[overflow-wrap:anywhere]">
             One Repair Key may log in from home: {key.type}
             {key.comment && ` ${key.comment}`}.
