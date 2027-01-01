@@ -18,17 +18,20 @@ import (
 
 // Fixture App variants. FixtureOK is the working fixture App; FixtureCrash
 // is the same App built to write a note and exit at start, so its install
-// fails after its database, network and container exist.
+// fails after its database, network and container exist. FixtureMigrate
+// migrates its App Data to a schema FixtureOK cannot read, then runs on
+// without ever passing its health check.
 const (
-	FixtureOK    = "ok"
-	FixtureCrash = "crash"
+	FixtureOK      = "ok"
+	FixtureCrash   = "crash"
+	FixtureMigrate = "migrate"
 )
 
 // FixtureApp is a fixture App Package to put in a Source.
 type FixtureApp struct {
 	// Name is the folder under test/fixtures/apps (such as "notes").
 	Name string
-	// Variant is FixtureOK or FixtureCrash.
+	// Variant is FixtureOK, FixtureCrash or FixtureMigrate.
 	Variant string
 	// Edit, if set, changes the manifest text before it is served, for
 	// example to make the package fail the checker.
@@ -95,7 +98,7 @@ func buildFixtures() error {
 			return err
 		}
 		defer os.Remove(bin)
-		for _, variant := range []string{FixtureOK, FixtureCrash} {
+		for _, variant := range []string{FixtureOK, FixtureCrash, FixtureMigrate} {
 			repo := addr + "/ollinone-fixture-" + app.Name() + "-" + variant
 			tag := repo + ":" + randomHex(6)
 			if err := run(dir, nil, "docker", "build", "--quiet", "--build-arg", "FIXTURE_MODE="+variant, "--tag", tag, "."); err != nil {

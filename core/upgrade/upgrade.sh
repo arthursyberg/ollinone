@@ -22,6 +22,7 @@ hub_uid=10001 # the Hub container's user and group (core/installer/target.go)
 die() { echo "upgrade: $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run this as root"
+[ ! -e /var/lib/ollinone/scoped-host ] || die "OllinOne shares this machine with other services: run $here/scoped/install.sh instead"
 [ -f "$platform/compose.yaml" ] && [ -f "$platform/.env" ] || die "this machine is not an OllinOne Core: $platform is missing"
 case $(systemctl is-active ollinone-update.service || true) in
 active | activating | deactivating) die "an update is under way: try again when it is done" ;;

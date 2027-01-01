@@ -1,0 +1,21 @@
+# Moves the platform to the newest OllinOne Release and rolls it back if it
+# fails to start (core/updater), as on a Core. In Scoped Host Mode that is
+# all it updates: the machine's own packages are its administrator's.
+[Unit]
+Description=OllinOne update (the Hub and its services)
+Requires=docker.service
+After=docker.service ollinone.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/ollinone
+
+[Service]
+Type=oneshot
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+Environment="OLLINONE_COMPOSE=@COMPOSE@"
+Environment=OLLINONE_PLATFORM_DIR=/var/lib/ollinone/platform
+EnvironmentFile=/var/lib/ollinone/update.env
+ExecStart=/var/lib/ollinone/bin/ollinone-update
+TimeoutStartSec=1h
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/ollinone

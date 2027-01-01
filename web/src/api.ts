@@ -551,7 +551,8 @@ export const api = {
   repairTunnel: (recoveryCode: string, token: string, domain: string) =>
     call<{ change: TunnelChange }>("POST", "/tunnel-repair", { recoveryCode, token, domain }),
 
-  repairKey: () => call<{ key: RepairKey | null }>("GET", "/ssh-key"),
+  /** hostManaged: OllinOne shares this machine, and takes no Repair Key. */
+  repairKey: () => call<{ key: RepairKey | null; hostManaged?: boolean }>("GET", "/ssh-key"),
   setRepairKey: (key: string) => call<{ key: RepairKey }>("PUT", "/ssh-key", { key }),
   removeRepairKey: () => call<void>("DELETE", "/ssh-key"),
 
