@@ -61,9 +61,12 @@ type Deps struct {
 	RootCertificate     func(context.Context) (string, error)
 	Home                *homenet.Policy
 	Proxies             homenet.Proxies
+	// CoreManagesDisk says the Core encrypts the data disk itself; where
+	// the host's administrator does, the Recovery Kit never holds a disk
+	// key, whatever DiskRecoveryKeyFile names.
+	CoreManagesDisk bool
 	// DiskRecoveryKeyFile is where the Core installer leaves the data
-	// disk's recovery key. When the file exists, first-run setup adds the
-	// key to the Recovery Kit.
+	// disk's recovery key for the Recovery Kit.
 	DiskRecoveryKeyFile string
 	// Updates is the Core's update status.
 	Updates updates.Reader
@@ -92,6 +95,7 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+Prefix+"/health", s.health)
 	s.routesIdentity(mux)
+	s.routesRecoveryKit(mux)
 	s.routesApps(mux)
 	s.routesAppSignIn(mux)
 	s.routesRestrictions(mux)

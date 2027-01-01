@@ -112,7 +112,7 @@ Removing an **App** from a **Hub**. The **Hub** keeps its **App Data**, secrets,
 _Avoid_: Remove, delete
 
 **Recovery Kit**:
-The printed set of emergency keys an **Admin** keeps outside the **Hub**: a recovery code for regaining **Admin** access and for **Tunnel Repair**, the backup encryption key, and the disk's recovery key. Without it, backups of **App Data** cannot be restored.
+The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Tunnel Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored.
 _Avoid_: Backup key, recovery code, recovery sheet
 
 **Backup Destination**:

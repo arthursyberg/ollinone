@@ -153,14 +153,17 @@ func useRecoveryCode(ctx context.Context, tx pgx.Tx, u User, code string) (strin
 		return "", ErrBadSecondFactor
 	}
 	next := newRecoveryCode()
-	if _, err := tx.Exec(ctx, `UPDATE admin_recovery_code SET code_hash = $1, created_at = now()`,
-		tokenHash(normalizeRecoveryCode(next))); err != nil {
+	if err := replaceRecoveryCode(ctx, tx, tokenHash(normalizeRecoveryCode(next))); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, u.ID); err != nil {
-		return "", err
-	}
-	return next, nil
+	return next, removeSecondFactors(ctx, tx, u.ID)
+}
+
+// removeSecondFactors forgets every way but the password in which the
+// Recovery Kit's holder could be kept out by what the Admin lost.
+func removeSecondFactors(ctx context.Context, tx pgx.Tx, userID int64) error {
+	_, err := tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, userID)
+	return err
 }
 
 func verify(secret, code string, lastStep int64) (uint64, bool) {
