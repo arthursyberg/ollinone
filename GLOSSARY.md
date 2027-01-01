@@ -38,6 +38,10 @@ An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see 
 **Local access**:
 HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
 
+**Internet Outage**:
+A time when the **Hub** cannot reach the internet at all. Sign-in, **Apps** and backups at home go on; the **Shop**, the **Tunnel** and backups to a bucket pause, and catch up by themselves. It raises no **Alert**: the **Hub** shows every **User** a notice instead.
+_Avoid_: Offline mode, WAN loss
+
 **Tunnel Repair**:
 Giving a **Hub** a new tunnel token while its **Tunnel** is down and nobody can reach it, from a page at the **Core**'s own address that appears only then, only on the home network, and only for the recovery code from the **Recovery Kit**.
 _Avoid_: Recovery mode, reconnect, fallback access

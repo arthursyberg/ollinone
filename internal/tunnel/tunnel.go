@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
 )
 
@@ -102,6 +103,10 @@ type Config struct {
 	// RepairAfter is how long the Tunnel must be down before Tunnel
 	// Repair opens and an Alert is raised.
 	RepairAfter time.Duration
+	// Internet says whether the Core reaches the internet: an Internet
+	// Outage takes the Tunnel down too, and is no TunnelDown Alert. Nil
+	// means it always does.
+	Internet *internet.Monitor
 	// Trial serves the Hub at https://hub.<domain> through the Tunnel
 	// while a change to that domain waits for its link, so the link can
 	// prove the new routes work; "" stops.
@@ -134,6 +139,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.RepairAfter <= 0 {
 		cfg.RepairAfter = 5 * time.Minute
+	}
+	if cfg.Internet == nil {
+		cfg.Internet = internet.New(nil)
 	}
 	return &Service{cfg: cfg, outage: outage{threshold: cfg.RepairAfter}}
 }

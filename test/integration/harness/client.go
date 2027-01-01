@@ -225,3 +225,12 @@ func (h *Hub) Local(t testing.TB) *Client {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// AtHome is a client of a device at home that opens the Hub's own domain:
+// the home's DNS leads it to local HTTPS, without the Tunnel.
+func (h *Hub) AtHome(t testing.TB) *Client {
+	t.Helper()
+	c := h.Local(t)
+	c.base = h.URL
+	return c
+}

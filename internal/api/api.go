@@ -18,6 +18,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/homenet"
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
@@ -78,6 +79,8 @@ type Deps struct {
 	// SSHKey is the Repair Key that may log in to the Core over SSH; nil in
 	// Scoped Host Mode, where the API refuses one.
 	SSHKey *sshkey.Store
+	// Internet says whether the Core reaches the internet.
+	Internet *internet.Monitor
 	// Restart ends the Hub so Docker starts it again, as a whole-Hub
 	// restore needs. Nil means the Hub cannot restore a backup of a whole
 	// Hub.
@@ -109,6 +112,7 @@ func New(d Deps) http.Handler {
 	s.routesBackups(mux)
 	s.routesUserDeletion(mux)
 	s.routesSSHKey(mux)
+	s.routesInternet(mux)
 	mux.Handle(Prefix+"/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such API endpoint")
 	}))

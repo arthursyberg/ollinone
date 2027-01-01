@@ -9,10 +9,12 @@ package sources
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -91,13 +93,26 @@ var ErrNotListed = errors.New("sources: no Source lists this App")
 // ErrNoSuchFile means the App Package names no such icon or screenshot.
 var ErrNoSuchFile = errors.New("sources: the App Package names no such file")
 
+// ErrOffline means the Sources are not fetched during an Internet Outage.
+// What was fetched before it is still listed.
+var ErrOffline = errors.New("sources: the Hub has no internet connection")
+
 // Shop is the Shop's view of the Sources: the App Packages they list.
 type Shop struct {
 	sources  []Source
 	cacheDir string
 	log      *slog.Logger
+	// online says whether the internet is reachable; nil means always.
+	online func(context.Context) bool
+	// resume wakes Run to refresh now.
+	resume chan struct{}
+
+	// fetching is held while the Sources are fetched, which may take long;
+	// mu guards what they listed, so reading that never waits for a fetch.
+	fetching sync.Mutex
 
 	mu      sync.Mutex
+	adopted bool // looked for clones of an earlier run
 	loaded  bool
 	entries []Listing
 	// all holds every Source's listings, an App in both Sources twice.
@@ -109,34 +124,116 @@ type Shop struct {
 // New returns a Shop of sources, cached under cacheDir. Official Sources
 // should come first.
 func New(srcs []Source, cacheDir string, log *slog.Logger) *Shop {
-	return &Shop{sources: srcs, cacheDir: cacheDir, log: log, dirs: map[Name]string{}}
+	return &Shop{sources: srcs, cacheDir: cacheDir, log: log, dirs: map[Name]string{}, resume: make(chan struct{}, 1)}
 }
+
+// PauseOffline has the Shop fetch nothing while online answers false. Call
+// it before anything uses the Shop.
+func (c *Shop) PauseOffline(online func(context.Context) bool) { c.online = online }
+
+// Resume has Run refresh the Sources now, as after an Internet Outage.
+func (c *Shop) Resume() {
+	select {
+	case c.resume <- struct{}{}:
+	default:
+	}
+}
+
+// fetchTimeout bounds fetching one Source: a connection that dies without
+// a word would otherwise hold up the next refresh for long.
+const fetchTimeout = 5 * time.Minute
 
 // Refresh fetches every Source again and replaces the listings. A Source
 // that cannot be fetched keeps its previous listings and makes Refresh
-// return an error.
+// return an error. During an Internet Outage it returns ErrOffline.
 func (c *Shop) Refresh(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.refreshLocked(ctx)
+	c.fetching.Lock()
+	defer c.fetching.Unlock()
+	return c.refresh(ctx)
 }
 
-func (c *Shop) refreshLocked(ctx context.Context) error {
-	if !c.loaded {
-		// Clones left by an earlier run of the Hub.
-		_ = os.RemoveAll(c.cacheDir)
+// load fetches the Sources if they have never been fetched.
+func (c *Shop) load(ctx context.Context) error {
+	if c.isLoaded() {
+		return nil
+	}
+	c.fetching.Lock()
+	defer c.fetching.Unlock()
+	if c.isLoaded() {
+		return nil
+	}
+	err := c.refresh(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) > 0 {
+		return nil
+	}
+	return err
+}
+
+func (c *Shop) isLoaded() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loaded
+}
+
+// clonePrefix begins the name of every clone of src, and of no other URL.
+func clonePrefix(src Source) string {
+	return fmt.Sprintf("%s-%x-", src.Name, sha256.Sum256([]byte(src.URL)))[:len(src.Name)+18]
+}
+
+// adopt lists, once, what an earlier run of the Hub fetched, so that a Hub
+// that starts during an Internet Outage still has its Shop and its Apps'
+// icons. The signatures are checked as for a fresh clone. It removes the
+// other clones left behind.
+func (c *Shop) adopt() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.adopted {
+		return
+	}
+	c.adopted = true
+	for _, src := range c.sources {
+		left, _ := filepath.Glob(filepath.Join(c.cacheDir, clonePrefix(src)+"*"))
+		for _, dir := range left {
+			if listings, err := read(src, dir, c.log); err == nil {
+				c.dirs[src.Name] = dir
+				c.all = append(c.all, listings...)
+				break
+			}
+		}
+	}
+	all, _ := os.ReadDir(c.cacheDir)
+	for _, d := range all {
+		dir := filepath.Join(c.cacheDir, d.Name())
+		if !slices.Contains(slices.Collect(maps.Values(c.dirs)), dir) {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	c.entries = dedupe(c.all)
+}
+
+// refresh is Refresh with fetching held.
+func (c *Shop) refresh(ctx context.Context) error {
+	c.adopt()
+	if c.online != nil && !c.online(ctx) {
+		return ErrOffline
 	}
 	if err := os.MkdirAll(c.cacheDir, 0o700); err != nil {
 		return fmt.Errorf("sources: %w", err)
 	}
-	var (
-		entries []Listing
-		errs    []error
-	)
+	type fetched struct {
+		dir      string
+		listings []Listing
+	}
+	var errs []error
+	fresh := map[Name]fetched{}
 	for _, src := range c.sources {
-		dir, err := os.MkdirTemp(c.cacheDir, string(src.Name)+"-")
+		dir, err := os.MkdirTemp(c.cacheDir, clonePrefix(src))
 		if err == nil {
-			err = clone(ctx, src.URL, dir)
+			one, cancel := context.WithTimeout(ctx, fetchTimeout)
+			err = clone(one, src.URL, dir)
+			cancel()
 		}
 		var listings []Listing
 		if err == nil {
@@ -145,6 +242,17 @@ func (c *Shop) refreshLocked(ctx context.Context) error {
 		if err != nil {
 			os.RemoveAll(dir)
 			errs = append(errs, fmt.Errorf("sources: fetching the %s Source: %w", src.Name, err))
+			continue
+		}
+		fresh[src.Name] = fetched{dir, listings}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var entries []Listing
+	for _, src := range c.sources {
+		f, ok := fresh[src.Name]
+		if !ok {
 			for _, e := range c.all {
 				if e.Source == src.Name {
 					entries = append(entries, e)
@@ -155,8 +263,8 @@ func (c *Shop) refreshLocked(ctx context.Context) error {
 		if old, ok := c.dirs[src.Name]; ok {
 			os.RemoveAll(old)
 		}
-		c.dirs[src.Name] = dir
-		entries = append(entries, listings...)
+		c.dirs[src.Name] = f.dir
+		entries = append(entries, f.listings...)
 	}
 	c.all = entries
 	c.entries = dedupe(entries)
@@ -167,13 +275,11 @@ func (c *Shop) refreshLocked(ctx context.Context) error {
 // List returns every App the Sources list, fetching them first if they
 // have never been fetched.
 func (c *Shop) List(ctx context.Context) ([]Listing, error) {
+	if err := c.load(ctx); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.loaded {
-		if err := c.refreshLocked(ctx); err != nil && len(c.entries) == 0 {
-			return nil, err
-		}
-	}
 	return append([]Listing(nil), c.entries...), nil
 }
 
@@ -230,13 +336,13 @@ func (c *Shop) File(ctx context.Context, appID, name string) ([]byte, error) {
 const maxFile = 10 << 20
 
 // Run refreshes the Sources every interval until ctx ends, starting at
-// once, and calls after (if set) after each refresh, whether or not every
-// Source could be fetched.
+// once, and whenever Resume is called. It calls after (if set) after each
+// refresh, whether or not every Source could be fetched.
 func (c *Shop) Run(ctx context.Context, interval time.Duration, after func(context.Context)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if err := c.Refresh(ctx); err != nil && c.log != nil && ctx.Err() == nil {
+		if err := c.Refresh(ctx); err != nil && !errors.Is(err, ErrOffline) && c.log != nil && ctx.Err() == nil {
 			c.log.Warn("fetching Sources", "err", err)
 		}
 		if after != nil && ctx.Err() == nil {
@@ -245,6 +351,7 @@ func (c *Shop) Run(ctx context.Context, interval time.Duration, after func(conte
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.resume:
 		case <-t.C:
 		}
 	}
@@ -311,13 +418,11 @@ func (c *Shop) CheckIn(ctx context.Context, appID string, source Name) (Listing,
 }
 
 func (c *Shop) check(ctx context.Context, appID string, source Name) (Listing, []apppackage.Problem, error) {
+	if err := c.load(ctx); err != nil {
+		return Listing{}, nil, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.loaded {
-		if err := c.refreshLocked(ctx); err != nil && len(c.entries) == 0 {
-			return Listing{}, nil, err
-		}
-	}
 	entries := c.entries
 	if source != "" {
 		entries = c.all

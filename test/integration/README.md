@@ -104,6 +104,14 @@ What the harness gives you (`test/integration/harness`):
   cloudflared does, and never connects with a token whose secret is
   `refused` (`harness.TunnelToken("refused")`). Tests cannot reach Cloudflare
   itself.
+- `harness.StartInternet(t, source)` stands in for what a Hub reaches
+  outside the home: a Git server for its Official Source, Cloudflare's edge
+  for its Tunnel and, with `StartBucket`, a bucket. Pass it to a Hub with
+  `harness.WithInternet(t, internet)`. `hub.CutInternet(t, internet)` then
+  drops everything this stack's containers send outside, as a dead line
+  does, and `hub.RestoreInternet` reconnects; no other stack notices.
+  `hub.AtHome(t)` and `browser.AtHome()` open the Hub's own domain over local
+  HTTPS, without the Tunnel. Other test Hubs never look for the internet.
 - `hub.ComposeErr(args...)` runs a `docker compose` command and returns its
   error instead of failing the test.
 - `hub.Restart(t, services...)`
