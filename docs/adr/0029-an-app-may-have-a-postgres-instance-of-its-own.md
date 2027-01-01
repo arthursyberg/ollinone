@@ -20,3 +20,4 @@ An isolated instance is one more server the Hub runs, as it runs those of other 
 - An isolated instance costs the memory of a PostgreSQL server for each App that has one.
 - Supporting another extension, such as PostGIS, means an image that has it next to pgvector, with the same C library.
 - Isolated instances sort text by code point (`C.UTF-8`), as the shared servers' Alpine images do in effect, so a move does not change an App's order.
+- These images run PostgreSQL as another user than the shared server's image, which makes every file in the socket volume its own when it starts. An isolated instance therefore clears its socket folder before it starts.

@@ -302,12 +302,20 @@ printf '%s' "$OLLINONE_PG_HBA" > /etc/ollinone-pg_hba.conf
 unset OLLINONE_PG_HBA
 exec docker-entrypoint.sh "$@"`
 
-// trustExtensions lets a database's owner create isolatedExtensions, as
-// PostgreSQL's own trusted ones, so that App migrations and restores can.
-var trustExtensions = `for ext in ` + strings.Join(isolatedExtensions, " ") + `; do
+// isolatedScript runs before serverScript on an isolated instance.
+//
+// It lets a database's owner create isolatedExtensions, as PostgreSQL's own
+// trusted ones, so that App migrations and restores can.
+//
+// It also removes the socket and lock a stopped instance left. The shared
+// server makes every file in the socket volume its own user's when it
+// starts, which in these images is another user, so PostgreSQL could
+// neither remove its lock when it stopped nor open it to start again.
+var isolatedScript = `for ext in ` + strings.Join(isolatedExtensions, " ") + `; do
   control="$(pg_config --sharedir)/extension/$ext.control"
   grep -q '^trusted' "$control" || echo 'trusted = true' >> "$control"
 done
+rm -f "$0"/.s.PGSQL.*
 `
 
 func (d *DockerServers) container(ctx context.Context, s Server) (*container.Config, *container.HostConfig, error) {
@@ -353,7 +361,7 @@ func (d *DockerServers) container(ctx context.Context, s Server) (*container.Con
 	}
 	spec := fmt.Sprint(cfg.Image, cfg.Entrypoint, cfg.Cmd, cfg.Env, host.CapAdd, host.NetworkMode, host.Mounts)
 	if s.AppID != "" {
-		cfg.Entrypoint[2] = trustExtensions + serverScript
+		cfg.Entrypoint[2] = isolatedScript + serverScript
 		// Text sorts as on the shared servers, and no C library update
 		// reorders it under an index.
 		cfg.Env = append(cfg.Env, "POSTGRES_INITDB_ARGS=--locale=C.UTF-8")
