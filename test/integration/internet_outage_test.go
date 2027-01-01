@@ -314,17 +314,23 @@ func TestAnOutageDuringABackupPausesIt(t *testing.T) {
 	backup := make(chan *harness.Response, 1)
 	go func() { backup <- home.WithTimeout(10*time.Minute).Post("/api/v1/backups", nil) }()
 	watcher := signedInAgain(t, hub, home)
-	// The Hub's disk comes first, and then the bucket is locked.
-	eventually(t, 3*time.Minute, "the backup reaching the bucket", func() string {
+	// The Hub's disk comes first. In the bucket, the steps before the large
+	// file hold a lock of their own for a moment each; its upload holds one
+	// for most of a minute.
+	var lock string
+	var since time.Time
+	eventually(t, 3*time.Minute, "the backup uploading to the bucket", func() string {
 		if destinationOf(t, watcher, "hub-disk").LastSuccessAt == nil {
 			return "on the Hub's disk"
 		}
-		if len(outside.BucketFiles("home/locks")) == 0 {
-			return "not locked"
+		if now := strings.Join(outside.BucketFiles("home/locks"), " "); now != lock {
+			lock, since = now, time.Now()
+		}
+		if lock == "" || time.Since(since) < 3*time.Second {
+			return "not held by one step"
 		}
 		return ""
 	})
-	time.Sleep(3 * time.Second)
 	hub.CutInternet(t, outside)
 	select {
 	case r := <-backup:
