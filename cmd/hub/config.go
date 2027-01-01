@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aead.dev/minisign"
+	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
@@ -147,6 +148,9 @@ type config struct {
 	// separated) in which an Admin may pick a folder as a Backup
 	// Destination, such as where a drive or share is already mounted.
 	BackupHostFolders []string
+	// OLLINONE_UPDATE_RESERVE_MB: how much disk space, in MB, updating an
+	// App must leave free besides the App's recovery point; in bytes here.
+	UpdateReserve uint64
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -256,6 +260,14 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, errors.New("OLLINONE_BACKUP_TEST_EVERY is not a duration such as 168h")
 	}
 	c.BackupTestEvery = testEvery
+	c.UpdateReserve = backup.DefaultUpdateReserve
+	if v := get("OLLINONE_UPDATE_RESERVE_MB", ""); v != "" {
+		mb, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return c, errors.New("OLLINONE_UPDATE_RESERVE_MB is not a whole number of megabytes such as 512")
+		}
+		c.UpdateReserve = mb << 20
+	}
 	for _, f := range splitList(get("OLLINONE_BACKUP_HOST_FOLDERS", "/media,/mnt")) {
 		if !path.IsAbs(f) || path.Clean(f) != f || f == "/" {
 			return c, errors.New("OLLINONE_BACKUP_HOST_FOLDERS holds a folder that is not a full path, such as /mnt")

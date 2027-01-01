@@ -112,6 +112,10 @@ func (s *server) runningError(w http.ResponseWriter, r *http.Request, err error)
 		writeError(w, http.StatusNotFound, "not_installed", "no installed App has this id")
 		return
 	}
+	if errors.Is(err, lifecycle.ErrHeld) {
+		writeError(w, http.StatusConflict, "updating", "the App is being updated or rolled back")
+		return
+	}
 	s.internalError(w, r, err)
 }
 

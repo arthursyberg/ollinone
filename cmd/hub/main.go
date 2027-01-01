@@ -71,6 +71,7 @@ func run(log *slog.Logger) error {
 		MaxAge:        cfg.BackupMaxAge,
 		TestEvery:     cfg.BackupTestEvery,
 		HostFolders:   cfg.BackupHostFolders,
+		UpdateReserve: cfg.UpdateReserve,
 	}
 	// A whole-Hub restore first-run setup started puts the Hub's state
 	// back now, before anything reads it; its Apps come back below.
