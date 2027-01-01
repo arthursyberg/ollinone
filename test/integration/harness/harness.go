@@ -261,6 +261,10 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 	}
 	if h.legacySetup {
 		home = h.Client(t)
+	} else {
+		// Both routes serve this host. Use local TLS for setup and the issuer's
+		// origin for the browser’s host-only session and OIDC binding cookies.
+		home.base = h.URL
 	}
 	if r := home.Post("/api/v1/setup/claim", map[string]string{"token": u.Query().Get("token")}); r.StatusCode != http.StatusOK {
 		t.Fatalf("claiming setup: %s %s", r.Status, r.Body)
@@ -284,6 +288,7 @@ func (h *Hub) SetupClient(t testing.TB) *Client {
 		c = h.Client(t)
 	} else {
 		c = h.Local(t)
+		c.base = h.URL
 	}
 	c.SetCookies(h.claim)
 	return c

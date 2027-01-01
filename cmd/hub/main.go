@@ -91,12 +91,14 @@ func run(log *slog.Logger) error {
 	}
 	var tun *tunnel.Service
 	rt := router.New(router.Config{
-		Routes:      func(ctx context.Context) (string, string, bool, error) { return tun.Routes(ctx) },
-		LocalAccess: func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
-		CaddyAdmin:  cfg.CaddyAdmin,
-		HubHosts:    cfg.HubHosts,
-		HomeRanges:  home.Ranges(),
-		HubUpstream: cfg.HubUpstream,
+		Routes:        func(ctx context.Context) (string, string, bool, error) { return tun.Routes(ctx) },
+		LocalListener: "caddy:443",
+		LocalHost:     cfg.HubName,
+		LocalAccess:   func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
+		CaddyAdmin:    cfg.CaddyAdmin,
+		HubHosts:      cfg.HubHosts,
+		HomeRanges:    home.Ranges(),
+		HubUpstream:   cfg.HubUpstream,
 	})
 	var srcs []sources.Source
 	if cfg.OfficialSource != "" {

@@ -3,9 +3,11 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
 )
 
 // Users and Admins: invites, roles, password resets and the User list
@@ -46,10 +48,11 @@ type linkJSON struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-// toLinkJSON builds the link on the address the Admin reached the Hub at;
-// Caddy only routes the Hub's own host names here.
-func toLinkJSON(r *http.Request, page string, l identity.Link) linkJSON {
-	return linkJSON{ID: l.ID, Token: l.Token, URL: "https://" + r.Host + page + "#" + l.Token, ExpiresAt: l.ExpiresAt}
+// Share the public Hub origin used by OIDC, even if the Admin is still
+// signed in at the bootstrap hostname.
+func (s *server) toLinkJSON(page string, l identity.Link) linkJSON {
+	origin := strings.TrimSuffix(s.OIDC.Issuer(), oidcprovider.Path)
+	return linkJSON{ID: l.ID, Token: l.Token, URL: origin + page + "#" + l.Token, ExpiresAt: l.ExpiresAt}
 }
 
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +79,7 @@ func (s *server) createPasswordReset(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toLinkJSON(r, "/reset-password", l))
+	writeJSON(w, http.StatusCreated, s.toLinkJSON("/reset-password", l))
 }
 
 func (s *server) resetSecondFactor(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +115,7 @@ func (s *server) createInvite(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toLinkJSON(r, "/join", l))
+	writeJSON(w, http.StatusCreated, s.toLinkJSON("/join", l))
 }
 
 func (s *server) revokeInvite(w http.ResponseWriter, r *http.Request) {
