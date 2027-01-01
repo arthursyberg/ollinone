@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -63,6 +64,11 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("store: %w", err)
 	}
 	defer conn.Release()
+	return Migrate(ctx, conn.Conn())
+}
+
+// Migrate also prepares a staged Hub Restore before its database goes live.
+func Migrate(ctx context.Context, conn *pgx.Conn) error {
 
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLock); err != nil {
 		return fmt.Errorf("store: lock: %w", err)

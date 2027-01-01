@@ -443,7 +443,7 @@ export const api = {
   claimSetup: (token: string) => call<SetupStatus>("POST", "/setup/claim", { token }),
   setupRepairKey: (key: string) => call<{ key: RepairKey }>("POST", "/setup/ssh-key", { key }),
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
-  restoreHub: (body: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", body),
+  restoreHub: (body: Record<string, string>, review?: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", { ...body, review }),
   session: () => signInRead<{ user: User }>("/session"),
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
