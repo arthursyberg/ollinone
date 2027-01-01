@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"aead.dev/minisign"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
+
+	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
 // pkgFiles is one App Package: file path → contents.
@@ -236,6 +239,75 @@ func TestRunRefreshesTheSourcesOnItsOwn(t *testing.T) {
 		if _, err := shop.Get(ctx, "org.example.photos"); err == nil {
 			return
 		}
+	}
+}
+
+// A version a Source no longer lists is found in its history, where the
+// Source signed it and the caller knows it for the one it means.
+func TestReleasedFindsAnEarlierVersion(t *testing.T) {
+	const id = "org.example.notes"
+	pub, key, err := minisign.GenerateEdDSAKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	release := func(version, name string, signed bool) {
+		t.Helper()
+		pkg := filepath.Join(dir, "apps", "notes")
+		if err := os.RemoveAll(pkg); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(pkg, os.DirFS("../../pkg/apppackage/testdata/valid")); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(pkg, "ollinone.yaml")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := regexp.MustCompile(`(?m)^version: .*$`).ReplaceAllString(string(raw), "version: "+version)
+		edited = regexp.MustCompile(`(?m)^name: .*$`).ReplaceAllString(edited, "name: "+name)
+		if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if signed {
+			signSource(t, dir, Community, key)
+		}
+		commitSource(t, dir)
+	}
+	release("1.0.0", "First", true)
+	release("1.0.0", "Again", true)
+	release("1.1.0", "Second", true)
+	release("1.2.0", "Forged", false)
+	release("1.3.0", "Newest", true)
+	cache := t.TempDir()
+	shop := New([]Source{{Community, filepath.Join(dir, ".git"), pub}}, cache, nil)
+	find := func(version string, accept func(*apppackage.Manifest) bool) string {
+		t.Helper()
+		m, err := shop.Released(t.Context(), id, Community, version, accept)
+		if errors.Is(err, ErrNotListed) {
+			return "none"
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Name
+	}
+	any := func(*apppackage.Manifest) bool { return true }
+	for version, want := range map[string]string{"1.0.0": "Again", "1.1.0": "Second", "1.2.0": "none", "1.3.0": "Newest", "0.9.0": "none"} {
+		if got := find(version, any); got != want {
+			t.Errorf("version %s is %s, want %s", version, got, want)
+		}
+	}
+	if got := find("1.0.0", func(m *apppackage.Manifest) bool { return m.Name == "First" }); got != "First" {
+		t.Errorf("the 1.0.0 the caller means is %s, want First", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(cache, "history-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	shop.PauseOffline(func(context.Context) bool { return false })
+	if _, err := shop.Released(t.Context(), id, Community, "1.0.0", any); !errors.Is(err, ErrOffline) {
+		t.Errorf("without internet: %v, want ErrOffline", err)
 	}
 }
 

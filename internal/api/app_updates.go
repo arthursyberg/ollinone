@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -94,6 +95,7 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 	var badSettings *lifecycle.SettingsError
 	var tooNew *provisioner.DataTooNewError
 	var noRoom *backup.NoRoomError
+	var noWayBack *appupdates.NoWayBackError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"app": s.toAppJSON(app), "backup": snap.ID})
@@ -111,6 +113,15 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, appupdates.ErrVersionChanged):
 		writeError(w, http.StatusConflict, "version_changed",
 			"the App's Source now offers another version than the one approved; look at the updates again")
+	case errors.As(err, &noWayBack):
+		s.logError("App update refused", appID, err)
+		message := fmt.Sprintf("nothing was changed: if this update failed, the Hub could not go back, because it has no package of %s %s. ", noWayBack.Name, noWayBack.Version)
+		if errors.Is(err, sources.ErrNotListed) {
+			message += "The App's Source no longer has it either. To move to the new version all the same, back up now, then Uninstall the App and install it again: it keeps its data, but cannot go back to this version."
+		} else {
+			message += "Getting it from the App's Source failed; try again later."
+		}
+		writeError(w, http.StatusConflict, "no_way_back", message)
 	case errors.As(err, &noRoom):
 		writeError(w, http.StatusInsufficientStorage, "no_room", "nothing was changed: "+noRoom.Error())
 	case errors.Is(err, lifecycle.ErrHeld):

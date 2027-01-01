@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
@@ -31,6 +32,36 @@ func (l *Lifecycle) Manifest(ctx context.Context, appID string) (*apppackage.Man
 		return nil, err
 	}
 	return ParseManifest(*raw)
+}
+
+// IsRunning reports whether the App's containers are made from images m
+// names, so m may be the package of the version installed.
+func (l *Lifecycle) IsRunning(ctx context.Context, appID string, m *apppackage.Manifest) (bool, error) {
+	cs, err := l.docker.appContainers(ctx, appID)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range cs {
+		if !slices.ContainsFunc(m.Images, func(img apppackage.Image) bool { return img.Image == c.Image }) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// KeepManifest records the package of the version installed, for an App
+// installed before the Hub kept it, and with it the App Data's data version.
+func (l *Lifecycle) KeepManifest(ctx context.Context, appID string, m *apppackage.Manifest) error {
+	raw, err := FormatManifest(m)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, err := l.db.Exec(ctx, `UPDATE apps SET manifest = $2 WHERE id = $1 AND version = $3 AND manifest IS NULL`, appID, raw, m.Version); err != nil {
+		return err
+	}
+	return l.data.RaiseDataVersion(ctx, appID, m.DataVersion)
 }
 
 // FormatManifest writes a manifest as the Hub keeps it.

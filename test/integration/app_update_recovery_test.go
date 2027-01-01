@@ -489,3 +489,34 @@ func TestARollbackRemovesWhatTheUpdateAdded(t *testing.T) {
 	}
 	wantStarts("after the last update", 1)
 }
+
+// An App installed by a Hub that did not keep its package is updated only
+// once the Hub has that package from the App's Source, since it could not
+// go back otherwise.
+func TestAnAppWithoutItsPackageIsNotUpdatedWithoutAWayBack(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks, harness.WithEnv("OLLINONE_APP_START_TIMEOUT", "15s"))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
+	c := hub.Client(t)
+	writeNotesData(t, c, notesURL)
+	before, image := readNotesData(t, c, notesURL), notesImage(hub)
+	publishBrokenMigration(t, admin, source, "1.1.0", "2")
+
+	// As such a Hub left it, at a version its Source never had.
+	hubSQL(t, hub, `UPDATE apps SET manifest = NULL, version = '0.9.0'; DELETE FROM app_data_versions`)
+	r := updateApp(admin, notesID, "1.1.0")
+	wantError(t, "an update with no way back", r, http.StatusConflict, "no_way_back")
+	if !strings.Contains(string(r.Body), "Uninstall the App and install it again") {
+		t.Errorf("the answer does not say what to do: %s", r.Body)
+	}
+	if got := readNotesData(t, c, notesURL); !sameData(got, before) || notesImage(hub) != image {
+		t.Errorf("the refused update changed the App: %+v, want %+v", got, before)
+	}
+
+	// The Source's history has this one.
+	hubSQL(t, hub, `UPDATE apps SET version = '1.0.0'`)
+	wantError(t, "the broken update", updateApp(admin, notesID, "1.1.0"), http.StatusBadGateway, "update_failed")
+	wantNotesBack(t, hub, admin, "1.0.0", image, before)
+}

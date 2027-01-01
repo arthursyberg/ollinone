@@ -326,8 +326,10 @@ func (e *engine) remove(ctx context.Context, match func(map[string]string) bool)
 type containerState struct {
 	// Name is the container's name within its App: the package's image
 	// name.
-	Name       string
-	ID         string
+	Name string
+	ID   string
+	// Image is the image reference it was made from.
+	Image      string
 	Running    bool
 	Restarting bool
 	// Restarts counts how often Docker restarted it after it exited since
@@ -355,7 +357,7 @@ func (e *engine) appContainers(ctx context.Context, appID string) ([]containerSt
 		c := in.Container
 		s := containerState{ID: c.ID, Restarts: c.RestartCount}
 		if c.Config != nil {
-			s.Name = c.Config.Hostname
+			s.Name, s.Image = c.Config.Hostname, c.Config.Image
 		}
 		if c.State != nil {
 			s.Running, s.Restarting = c.State.Running, c.State.Restarting
