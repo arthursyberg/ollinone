@@ -18,6 +18,8 @@ type outage struct {
 	// downSince is when the Hub first saw the Tunnel down in this outage;
 	// zero while it is connected or before the Hub has looked.
 	downSince time.Time
+	// offlineAt is when the Hub last saw the internet gone too.
+	offlineAt time.Time
 }
 
 // observe records whether the Tunnel is connected at now.
@@ -34,6 +36,17 @@ func (o *outage) observe(connected bool, now time.Time) {
 // threshold.
 func (o *outage) repairOpen(now time.Time) bool {
 	return !o.downSince.IsZero() && now.Sub(o.downSince) >= o.threshold
+}
+
+// alertDue reports whether, at now, the Tunnel being down is a problem of
+// its own. During an Internet Outage it is not, nor just after one, while
+// cloudflared waits before it tries again.
+func (o *outage) alertDue(online bool, now time.Time) bool {
+	if !online {
+		o.offlineAt = now
+		return false
+	}
+	return o.repairOpen(now) && now.Sub(o.offlineAt) >= o.threshold
 }
 
 // Tunnel Repair.
@@ -79,7 +92,7 @@ func (s *Service) observe(connected bool) {
 
 // Watch checks the Tunnel every interval until ctx ends: it raises a
 // TunnelDown Alert while Tunnel Repair is open, clearing it once the
-// Tunnel is back.
+// Tunnel is back. An Internet Outage raises none.
 func (s *Service) Watch(ctx context.Context, interval time.Duration, al *alerts.Alerts) {
 	alerts.Every(ctx, interval, func() {
 		if err := s.watch(ctx, al); err != nil && ctx.Err() == nil {
@@ -96,8 +109,19 @@ func (s *Service) watch(ctx context.Context, al *alerts.Alerts) error {
 	if err != nil {
 		return err
 	}
+	online := s.cfg.Internet.Online(ctx)
+	if open && online {
+		// The last look may be older than what took the Tunnel down.
+		online = s.cfg.Internet.Check(ctx)
+	}
+	s.outageMu.Lock()
+	due := s.outage.alertDue(online, time.Now())
+	s.outageMu.Unlock()
 	if !open {
 		return al.Clear(ctx, alerts.TunnelDown, tunnelSubject)
+	}
+	if !due {
+		return nil // an Alert from before the outage stays as it is
 	}
 	return al.Raise(ctx, alerts.TunnelDown, tunnelSubject, fmt.Sprintf(
 		"The Tunnel has been disconnected from Cloudflare for over %s, so nobody can reach the Hub from away. "+

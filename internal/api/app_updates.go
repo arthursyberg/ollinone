@@ -10,6 +10,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
+	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
@@ -101,6 +102,8 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 		// below, but the update was applied and rolled back.
 		s.logError("App update failed", appID, err)
 		writeError(w, http.StatusBadGateway, "update_failed", err.Error())
+	case errors.Is(err, sources.ErrOffline):
+		writeOffline(w)
 	case errors.Is(err, lifecycle.ErrNotInstalled):
 		writeError(w, http.StatusNotFound, "not_installed", "no installed App has this id")
 	case errors.Is(err, appupdates.ErrNoUpdate):

@@ -111,6 +111,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_TUNNEL_CHECK_TIMEOUT` | `30s` | How long a new Cloudflare Tunnel may take to connect before the Hub gives up and saves nothing. |
 | `OLLINONE_SETUP_TOKEN_LIFETIME` | `10m` | How long the one-time link that carries the Admin's browser to the local HTTPS setup page works during first-run setup, and how long a change of token or domain, from settings or Tunnel Repair, waits for a browser to reach the Hub before everything goes back. |
 | `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Ingress Repair over local HTTPS, on the home network. |
+| `OLLINONE_INTERNET_CHECK` | `github.com:443,region1.v2.argotunnel.com:7844` | Comma-separated `host:port` addresses the Hub tries to connect to, sending nothing, to tell an Internet Outage from other problems: while none answers, the Shop and backups to a bucket pause without an Alert. `off` never looks. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup before it raises an Alert. |
 | `OLLINONE_NOTICE_RETRY_MIN` | `30s` | How long the Hub waits before sending an App a notice it did not acknowledge again; the wait doubles at each failure, up to an hour. |

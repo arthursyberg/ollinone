@@ -193,7 +193,7 @@ func (u *Updates) OfferFor(ctx context.Context, appID string) (*Offer, error) {
 
 func (u *Updates) offer(ctx context.Context, a lifecycle.App) (*Offer, error) {
 	l, _, err := u.shop.CheckIn(ctx, a.ID, a.Source)
-	if errors.Is(err, sources.ErrNotListed) {
+	if errors.Is(err, sources.ErrNotListed) || errors.Is(err, sources.ErrOffline) {
 		return nil, nil
 	}
 	if err != nil {
