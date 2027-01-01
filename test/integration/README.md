@@ -57,7 +57,7 @@ What the harness gives you (`test/integration/harness`):
 - `harness.Start(t, opts...)` starts `deploy/compose.yaml` as its own Compose
   project with a random name and random `127.0.0.1` ports (Caddy's Tunnel
   listener included, which a Core never publishes), waits until the Hub
-  answers, and selects both Home Network access and a Tunnel using the
+  answers, and selects both Local access and a Tunnel using the
   cloudflared stand-in at `harness.Domain`: the Hub then waits for its first
   Admin on local HTTPS. It removes containers,
   networks and volumes when the test ends. If the test failed, the stack's
@@ -142,7 +142,10 @@ Rules, because several runs share one Docker host:
   them with the project's random name and remove them in `t.Cleanup`.
 - Assert only on what an Admin, User or App could observe.
   `hub.Compose` is for setting up conditions (restarting, simulating a lost
-  volume), not for peeking at state.
+  volume), not for peeking at state. One exception: `recordAlerts` has a
+  trigger on the Hub's database copy every Alert. An Admin sees only open
+  Alerts, so no screen or API call can prove that none was raised and cleared
+  again between two looks.
 
 ## Fixture Apps and Sources
 

@@ -68,8 +68,8 @@ func asLibrary(m string) string {
 	return strings.Replace(m, "    - name: files\n", "    - name: files\n      class: media\n", 1)
 }
 
+// Sequential: it launches Chromium.
 func TestAMediaLibraryLeftOutOfBackupsKeepsItsCatalog(t *testing.T) {
-	t.Parallel()
 	folders := t.TempDir()
 	drive := filepath.Join(folders, "drive")
 	if err := os.Mkdir(drive, 0o777); err != nil {
@@ -263,8 +263,8 @@ func keptDays(snaps []resticSnapshot, path string) (days, months []string) {
 	return days, months
 }
 
+// Sequential: it launches Chromium.
 func TestEachDestinationKeepsAYearOfBackupsItsOwnWay(t *testing.T) {
-	t.Parallel()
 	folders := t.TempDir()
 	drive := filepath.Join(folders, "drive")
 	if err := os.Mkdir(drive, 0o777); err != nil {
