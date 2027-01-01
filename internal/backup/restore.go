@@ -129,7 +129,7 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 			if err != nil {
 				return err
 			}
-			err = b.data.RestorePostgres(ctx, appID, pg.Name, info.PostgresMajors[pg.Name], f)
+			err = b.data.RestorePostgres(ctx, appID, pg.Name, info.placement(pg.Name), f)
 			f.Close()
 			if err != nil {
 				return fmt.Errorf("backup: database %s: %w", pg.Name, err)

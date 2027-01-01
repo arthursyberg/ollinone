@@ -29,3 +29,14 @@ test("needsList names the PostgreSQL major an App declares", () => {
     "Redis database “cache”",
   ]);
 });
+
+test("needsList says what a database needs beyond a shared PostgreSQL", () => {
+  const databases = [
+    { name: "main", engine: "postgres", isolated: true, extensions: ["vector", "pg_trgm"] },
+    { name: "log", engine: "postgres", extensions: ["citext"] },
+  ];
+  assert.deepEqual(needsList({ databases, storage: [], secrets: [] }), [
+    "PostgreSQL database “main” on an instance of its own with vector, pg_trgm",
+    "PostgreSQL database “log” with citext",
+  ]);
+});

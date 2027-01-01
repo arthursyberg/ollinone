@@ -11,6 +11,8 @@
 //	GET  /notes/owners         every note with its owner and whether it is shared
 //	POST /ollinone/notices     Core notices, such as User Deletion (see notices.go)
 //	GET  /whoami               the database and role it is connected as, and the PostgreSQL major
+//	GET  /extensions           the PostgreSQL extensions its database has
+//	PUT  /vectors?name=x&at=[1,2,3]  keep a vector; GET /vectors?near=[1,2,3] names all, nearest first
 //	GET  /sandbox              its addresses, uid, capabilities, no_new_privs, and whether / is writable
 //	GET  /reach?addr=host:port whether it can open a TCP connection there
 //	GET  /connect?database=x   whether its credentials (or &user=&password=) open a database
@@ -246,6 +248,7 @@ func main() {
 		}
 		writeJSON(w, map[string]string{"database": database, "user": user, "postgresMajor": major, "appUrl": os.Getenv("OLLINONE_APP_URL")})
 	})
+	vectorRoutes(mux, db)
 	mux.HandleFunc("GET /sandbox", func(w http.ResponseWriter, _ *http.Request) {
 		status := procStatus()
 		f, err := os.CreateTemp("/", "probe")

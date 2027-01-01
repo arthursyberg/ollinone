@@ -528,8 +528,12 @@ func (b *Backup) stage(ctx context.Context, dir, appID string) (contents, []volu
 			}
 		}
 		majors := map[string]int{}
+		var isolated []string
 		for _, pg := range a.Postgres {
 			majors[pg.Name] = pg.Major
+			if pg.Isolated {
+				isolated = append(isolated, pg.Name)
+			}
 			if err := b.dumpPostgres(ctx, pg.Server, pg.Database, filepath.Join(data, "postgres", pg.Name+".dump")); err != nil {
 				return what, nil, fmt.Errorf("backup: %s database %s: %w", a.AppID, pg.Name, err)
 			}
@@ -554,7 +558,7 @@ func (b *Backup) stage(ctx context.Context, dir, appID string) (contents, []volu
 		if err := writeJSON(filepath.Join(data, "secrets.json"), kept); err != nil {
 			return what, nil, err
 		}
-		if err := writeJSON(filepath.Join(data, "data.json"), dataInfo{DataVersion: a.DataVersion, PostgresMajors: majors}); err != nil {
+		if err := writeJSON(filepath.Join(data, "data.json"), dataInfo{DataVersion: a.DataVersion, PostgresMajors: majors, PostgresIsolated: isolated}); err != nil {
 			return what, nil, err
 		}
 		for _, st := range a.Storage {
@@ -656,6 +660,14 @@ type dataInfo struct {
 	// PostgresMajors is the PostgreSQL major each database was dumped
 	// from, by name. Backups from before the Hub ran several have none.
 	PostgresMajors map[string]int `json:"postgresMajors,omitempty"`
+	// PostgresIsolated names the databases that were on an isolated
+	// instance, which has extensions other servers lack.
+	PostgresIsolated []string `json:"postgresIsolated,omitempty"`
+}
+
+// placement is the kind of server the database was dumped from.
+func (i dataInfo) placement(name string) provisioner.Placement {
+	return provisioner.Placement{Major: i.PostgresMajors[name], Isolated: slices.Contains(i.PostgresIsolated, name)}
 }
 
 // readInfo reads the data.json in dir. Backups from before data versions

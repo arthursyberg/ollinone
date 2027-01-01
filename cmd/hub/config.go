@@ -130,6 +130,9 @@ type config struct {
 	// the Hub runs for Apps that need another major version than the shared
 	// one, by major; pinned releases by default.
 	PostgresImages map[int]string
+	// OLLINONE_POSTGRES_<major>_ISOLATED_IMAGE: the images of Apps'
+	// isolated PostgreSQL instances, in the same way.
+	IsolatedPostgresImages map[int]string
 	// OLLINONE_TUNNEL_CHECK_TIMEOUT: how long a new tunnel may take to
 	// connect to Cloudflare (a Go duration such as 30s).
 	TunnelCheckTimeout time.Duration
@@ -184,33 +187,34 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return def
 	}
 	c := config{
-		DatabaseURL:         get("OLLINONE_DATABASE_URL", ""),
-		Listen:              get("OLLINONE_LISTEN", ":8080"),
-		HubHosts:            splitList(get("OLLINONE_HUB_HOSTS", "hub.home.arpa")),
-		CaddyAdmin:          get("OLLINONE_CADDY_ADMIN", "/run/caddy-admin/admin.sock"),
-		AppHoldsDir:         get("OLLINONE_APP_HOLDS_DIR", ""),
-		CaddyInternal:       get("OLLINONE_CADDY_INTERNAL", fmt.Sprintf("caddy:%d", router.InternalPort)),
-		Instance:            get("OLLINONE_INSTANCE", "ollinone"),
-		AppDomain:           get("OLLINONE_APP_DOMAIN", ""),
-		OfficialSource:      sourceURL(get("OLLINONE_OFFICIAL_SOURCE", sources.OfficialURL)),
-		CommunitySource:     sourceURL(get("OLLINONE_COMMUNITY_SOURCE", sources.CommunityURL)),
-		SourcesCache:        get("OLLINONE_SOURCES_CACHE", "/tmp/ollinone-sources"),
-		HomeNetworks:        get("OLLINONE_HOME_NETWORKS", ""),
-		TrustedProxies:      splitList(get("OLLINONE_TRUSTED_PROXIES", "caddy")),
-		DataDiskPath:        get("OLLINONE_DATA_DISK_PATH", "/var/lib/ollinone/backup"),
-		ValkeySocket:        get("OLLINONE_VALKEY_SOCKET", "/run/valkey-admin/valkey.sock"),
-		ValkeyPasswordFile:  get("OLLINONE_VALKEY_PASSWORD_FILE", "/run/valkey-admin/hub-password"),
-		SecretsKeyFile:      get("OLLINONE_SECRETS_KEY_FILE", "/var/lib/ollinone/hub/secrets.key"),
-		DiskRecoveryKeyFile: get("OLLINONE_DISK_RECOVERY_KEY_FILE", "/run/ollinone/core/disk-recovery-key"),
-		SSHKeyFile:          get("OLLINONE_SSH_KEY_FILE", "/run/ollinone/ssh/authorized_keys"),
-		UpdateStatusFile:    get("OLLINONE_UPDATE_STATUS_FILE", "/run/ollinone/core/updates.json"),
-		UpdateRequestDir:    get("OLLINONE_UPDATE_REQUEST_DIR", ""),
-		CloudflaredImage:    get("OLLINONE_CLOUDFLARED_IMAGE", tunnel.DefaultImage),
-		PostgresImages:      provisioner.PostgresImages(),
-		PlatformNetwork:     get("OLLINONE_PLATFORM_NETWORK", ""),
-		BackupKeyFile:       get("OLLINONE_BACKUP_KEY_FILE", "/var/lib/ollinone/hub/backup.key"),
-		BackupStagingDir:    get("OLLINONE_BACKUP_STAGING_DIR", "/var/lib/ollinone/backup"),
-		BackupAt:            get("OLLINONE_BACKUP_AT", "02:30"),
+		DatabaseURL:            get("OLLINONE_DATABASE_URL", ""),
+		Listen:                 get("OLLINONE_LISTEN", ":8080"),
+		HubHosts:               splitList(get("OLLINONE_HUB_HOSTS", "hub.home.arpa")),
+		CaddyAdmin:             get("OLLINONE_CADDY_ADMIN", "/run/caddy-admin/admin.sock"),
+		AppHoldsDir:            get("OLLINONE_APP_HOLDS_DIR", ""),
+		CaddyInternal:          get("OLLINONE_CADDY_INTERNAL", fmt.Sprintf("caddy:%d", router.InternalPort)),
+		Instance:               get("OLLINONE_INSTANCE", "ollinone"),
+		AppDomain:              get("OLLINONE_APP_DOMAIN", ""),
+		OfficialSource:         sourceURL(get("OLLINONE_OFFICIAL_SOURCE", sources.OfficialURL)),
+		CommunitySource:        sourceURL(get("OLLINONE_COMMUNITY_SOURCE", sources.CommunityURL)),
+		SourcesCache:           get("OLLINONE_SOURCES_CACHE", "/tmp/ollinone-sources"),
+		HomeNetworks:           get("OLLINONE_HOME_NETWORKS", ""),
+		TrustedProxies:         splitList(get("OLLINONE_TRUSTED_PROXIES", "caddy")),
+		DataDiskPath:           get("OLLINONE_DATA_DISK_PATH", "/var/lib/ollinone/backup"),
+		ValkeySocket:           get("OLLINONE_VALKEY_SOCKET", "/run/valkey-admin/valkey.sock"),
+		ValkeyPasswordFile:     get("OLLINONE_VALKEY_PASSWORD_FILE", "/run/valkey-admin/hub-password"),
+		SecretsKeyFile:         get("OLLINONE_SECRETS_KEY_FILE", "/var/lib/ollinone/hub/secrets.key"),
+		DiskRecoveryKeyFile:    get("OLLINONE_DISK_RECOVERY_KEY_FILE", "/run/ollinone/core/disk-recovery-key"),
+		SSHKeyFile:             get("OLLINONE_SSH_KEY_FILE", "/run/ollinone/ssh/authorized_keys"),
+		UpdateStatusFile:       get("OLLINONE_UPDATE_STATUS_FILE", "/run/ollinone/core/updates.json"),
+		UpdateRequestDir:       get("OLLINONE_UPDATE_REQUEST_DIR", ""),
+		CloudflaredImage:       get("OLLINONE_CLOUDFLARED_IMAGE", tunnel.DefaultImage),
+		PostgresImages:         provisioner.PostgresImages(),
+		IsolatedPostgresImages: provisioner.IsolatedPostgresImages(),
+		PlatformNetwork:        get("OLLINONE_PLATFORM_NETWORK", ""),
+		BackupKeyFile:          get("OLLINONE_BACKUP_KEY_FILE", "/var/lib/ollinone/hub/backup.key"),
+		BackupStagingDir:       get("OLLINONE_BACKUP_STAGING_DIR", "/var/lib/ollinone/backup"),
+		BackupAt:               get("OLLINONE_BACKUP_AT", "02:30"),
 	}
 	for name, key := range map[string]*minisign.PublicKey{
 		"OLLINONE_OFFICIAL_SOURCE_KEY":  &c.OfficialKey,
@@ -224,6 +228,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	for major, image := range c.PostgresImages {
 		c.PostgresImages[major] = get(fmt.Sprintf("OLLINONE_POSTGRES_%d_IMAGE", major), image)
+	}
+	for major, image := range c.IsolatedPostgresImages {
+		c.IsolatedPostgresImages[major] = get(fmt.Sprintf("OLLINONE_POSTGRES_%d_ISOLATED_IMAGE", major), image)
 	}
 	switch mode := get("OLLINONE_HOST_MODE", "appliance"); mode {
 	case "appliance":

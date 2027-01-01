@@ -63,7 +63,8 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	}
 	source := harness.FixtureSource(t,
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: onPostgres("16")},
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(thirdNotes, onMain("isolated: true", withExtensions("vector")))})
 	opts := []harness.Option{harness.WithOfficialSource(source),
 		harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders),
 		harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"),
@@ -71,8 +72,8 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s")}
 
 	// The Hub that dies: two Apps on different PostgreSQL majors, the one
-	// on the Core's Uninstalled with its App
-	// Data kept, a User, and a deleted User the App has not erased yet.
+	// on the Core's Uninstalled with its App Data kept, a third on an
+	// isolated instance, a User, and a deleted User the App has not erased yet.
 	old := harness.Start(t, opts...)
 	t.Cleanup(func() { onHost(t, old.Project(), folders, "rm -rf /dest/*") })
 	ana := setUpAdminWithSecondFactor(t, old, "ana")
@@ -81,6 +82,9 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	installNotes(t, admin, otherID)
 	writeNotesData(t, admin, notesURL)
 	writeNotesData(t, admin, otherURL)
+	installNotes(t, admin, thirdNotesID)
+	putVector(t, admin, thirdNotesURL, "far", 9, 9, 9)
+	putVector(t, admin, thirdNotesURL, "near", 1, 1, 1)
 	otherBefore := readNotesData(t, admin, otherURL)
 	wantStatus(t, "uninstalling the other App", uninstall(admin, otherID, nil), http.StatusNoContent)
 	personal := signedInClient(t, old, "personal", personalPassword)
@@ -142,7 +146,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	admin = fresh.Client(t)
 	r = signIn(admin, map[string]string{"username": "ana", "password": ana.password, "code": ana.auth.code()})
 	wantStatus(t, "signing in to the restored Hub", r, http.StatusOK)
-	if apps := installedApps(t, admin); len(apps) != 1 || apps[0].ID != notesID {
+	if apps := installedApps(t, admin); len(apps) != 2 || apps[0].ID != notesID || apps[1].ID != thirdNotesID {
 		t.Fatalf("installed Apps after the restore = %+v", apps)
 	}
 	wantAppState(t, admin, notesID, "running", "healthy")
@@ -157,6 +161,9 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	}
 
 	wantMajor(t, admin, notesURL, "16")
+	wantAppState(t, admin, thirdNotesID, "running", "healthy")
+	wantIsolated(t, fresh, thirdNotesID)
+	wantNearest(t, admin, thirdNotesURL, "near", "far")
 
 	// The deleted-User list was replayed: bo stays gone.
 	if slices.Contains(notesAfter.notes, "bo's diary") {
