@@ -15,7 +15,8 @@
 #   sh ollinone-core/scoped/install.sh --hub-image <image> [options]
 #
 # Run it again to bring those files up to date; settings and data are kept,
-# and --hub-image is then optional.
+# and --hub-image is then optional. Running it again also finishes an install
+# that was cut off, by a power failure for example.
 #
 #   --hub-image IMAGE  the Hub image to start with, best pinned by digest
 #   --address IPV4     serve OllinOne at this one address of the machine
@@ -59,7 +60,10 @@ case $wait in *[!0-9]*) die "--wait $wait is not a number of seconds" ;; esac
 [ "$(id -u)" = 0 ] || die "run this as root"
 first=yes
 [ ! -f $data/scoped-host ] || first=no
-[ -n "$image" ] || [ $first = no ] || die "name the Hub image to start with: --hub-image <image>"
+# has_env <name>: whether .env sets it. An install that was cut off may have
+# left any part of .env out, so what is missing is asked of .env itself.
+has_env() { grep -qs "^$1=." $platform/.env; }
+[ -n "$image" ] || has_env OLLINONE_HUB_IMAGE || die "name the Hub image to start with: --hub-image <image>"
 
 [ ! -e /opt/ollinone/compose.yaml ] || die "this machine is an OllinOne Core already, and runs only OllinOne"
 # os-release sets variables of its own, so read it apart from this script's.
@@ -98,7 +102,7 @@ if [ $first = yes ]; then
 	for f in $units/ollinone*; do
 		[ ! -e "$f" ] || die "$f exists, and this script did not put it there"
 	done
-	[ ! -e $data ] || [ -z "$(find $data -mindepth 1 ! -name lost+found | head -n 1)" ] ||
+	[ ! -e $data ] || [ -z "$(find $data -mindepth 1 ! -name lost+found ! -path $data/scoped-host.new | head -n 1)" ] ||
 		die "$data holds files this script did not put there"
 	for label in com.docker.compose.project ollinone.instance; do
 		[ -z "$(docker ps --all --quiet --filter "label=$label=ollinone")$(docker volume ls --quiet --filter "label=$label=ollinone")" ] ||
@@ -128,7 +132,7 @@ If this machine has a second address, keep that service to one of them and give 
 	done
 fi
 first_address=$address
-if [ $first = yes ] && [ -z "$address" ]; then
+if [ -z "$address" ] && ! has_env OLLINONE_HUB_HOSTS; then
 	first_address=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 	[ -n "$first_address" ] || die "cannot tell this machine's address; give it with --address"
 fi
@@ -148,9 +152,13 @@ if [ $first = yes ]; then
 		exit $status
 	}
 	made=no
-	[ -d $data ] || made=yes
+	# The .new is of an install cut off right here.
+	[ -d $data ] && ! grep -qsx made_folder=yes $data/scoped-host.new || made=yes
 	mkdir -p $data
-	printf '# OllinOne shares this machine (Scoped Host Mode); written by install.sh.\nmade_folder=%s\n' $made >$data/scoped-host
+	# Whole or not at all: this file says whose folder it is.
+	printf '# OllinOne shares this machine (Scoped Host Mode); written by install.sh.\nmade_folder=%s\n' $made >$data/scoped-host.new
+	sync $data/scoped-host.new
+	mv $data/scoped-host.new $data/scoped-host
 	trap undo EXIT
 	trap 'exit 130' INT TERM HUP
 fi
@@ -175,10 +183,14 @@ set_env() {
 	mv $platform/.env.new $platform/.env
 }
 [ -f $platform/.env ] || (umask 077 && : >$platform/.env)
-if [ $first = yes ]; then
+# PostgreSQL takes its password when its volume is made, and never again. With
+# a volume and no password here, compose.yaml's own is the one it has: another
+# would lock the Hub out. It opens nothing by itself, as the Hub's role signs
+# in over a socket only.
+if ! has_env OLLINONE_DB_PASSWORD && [ -z "$(docker volume ls --quiet --filter name='^ollinone_postgres$')" ]; then
 	set_env OLLINONE_DB_PASSWORD "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-	: "${hub_name:=hub.home.arpa}"
 fi
+has_env OLLINONE_HUB_HOSTS || : "${hub_name:=hub.home.arpa}"
 # Written every time: these make it Scoped Host Mode.
 set_env OLLINONE_HOST_MODE scoped
 # The disk's encryption is its administrator's: no key of it in the Kit.
@@ -194,10 +206,12 @@ if [ -n "$hub_name$address" ]; then
 fi
 # IPv4 only: Docker hands connections over IPv6 to Caddy as its own, and the
 # Hub would take one from the internet for the Home Network.
-if [ $first = yes ] || [ -n "$address" ]; then
-	set_env OLLINONE_HTTP_PUBLISH "${address:-0.0.0.0}:80:80"
-	set_env OLLINONE_HTTPS_PUBLISH "${address:-0.0.0.0}:443:443"
-fi
+for port in HTTP:80 HTTPS:443; do
+	[ -z "$address" ] && has_env OLLINONE_${port%:*}_PUBLISH ||
+		set_env OLLINONE_${port%:*}_PUBLISH "${address:-0.0.0.0}:${port#*:}:${port#*:}"
+done
+# On the disk before PostgreSQL makes its volume with that password.
+sync $platform/.env $platform
 
 run_compose config --quiet || die "Compose does not accept compose.yaml"
 echo "Downloading the Hub and its services"

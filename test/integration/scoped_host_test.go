@@ -427,3 +427,76 @@ func valkeyImage(t *testing.T) string {
 	t.Fatalf("no Valkey image in %s", out)
 	return ""
 }
+
+// An install that is cut off, as by a power failure, is finished by running
+// it again, wherever it stopped: with a password of its own for PostgreSQL,
+// and no port on IPv6.
+func TestAnInterruptedScopedHostInstallIsFinished(t *testing.T) {
+	m := harness.StartMachine(t, "debian")
+	hubImage := harness.CurrentImage(t)
+	m.LoadImages(t, hubImage, "postgres:17-alpine", "caddy:2.11.9-alpine", valkeyImage(t))
+	m.Copy(t, harness.CoreFiles(t), "/root/ollinone-core")
+	m.Run(t, `sed -i 's/^OLLINONE_RELEASE_KEY=.*/OLLINONE_RELEASE_KEY=/' /root/ollinone-core/update.env`)
+	const installer = "sh /root/ollinone-core/scoped/install.sh"
+	env := func(name string) string {
+		t.Helper()
+		return strings.TrimSpace(m.Run(t, "sed -n 's/^"+name+"=//p' /var/lib/ollinone/platform/.env"))
+	}
+	// finish runs the installer again and checks what it must leave.
+	finish := func(when string) {
+		t.Helper()
+		m.Run(t, installer+" --hub-image "+hubImage)
+		for name, want := range map[string]string{"OLLINONE_HTTP_PUBLISH": "0.0.0.0:80:80", "OLLINONE_HTTPS_PUBLISH": "0.0.0.0:443:443",
+			"OLLINONE_HUB_HOSTS": "hub.home.arpa," + m.Addr} {
+			if got := env(name); got != want {
+				t.Errorf("%s, %s is %q, want %q", when, name, got, want)
+			}
+		}
+		if at := m.Run(t, "ss -Hltn | awk '{print $4}' | grep -E ':(80|443)$' | sort"); at != "0.0.0.0:443\n0.0.0.0:80\n" {
+			t.Errorf("%s, ports 80 and 443 are served at:\n%s", when, at)
+		}
+		m.Hub().WaitReady(t)
+	}
+	remove := func() {
+		t.Helper()
+		m.Run(t, "sh /var/lib/ollinone/bin/rollback.sh --erase-data")
+		m.Run(t, "! test -e /var/lib/ollinone && ! ls -d /etc/systemd/system/ollinone* 2>/dev/null")
+	}
+	// The line of install.sh that it is killed before.
+	for _, at := range []string{
+		`mv $data/scoped-host.new $data/scoped-host`,
+		`echo "Installing OllinOne's files`,
+		`# Written every time`,
+		`run_compose config --quiet`,
+		`systemctl daemon-reload`,
+		`{ run_compose up`,
+	} {
+		script := "/root/ollinone-core/scoped/cut.sh"
+		m.Run(t, `awk -v at='`+strings.ReplaceAll(at, "'", `'\''`)+`' 'index($0, at) && !cut { print "kill -9 $$"; cut = 1 } { print } END { exit !cut }' \
+			/root/ollinone-core/scoped/install.sh >`+script)
+		if out, err := m.RunErr("sh " + script + " --hub-image " + hubImage); err == nil {
+			t.Fatalf("the install cut off at %q went on:\n%s", at, out)
+		}
+		password := ""
+		if m.Run(t, "test -e /var/lib/ollinone/platform/.env && echo yes || true") != "" {
+			password = env("OLLINONE_DB_PASSWORD")
+		}
+		finish("cut off before " + at)
+		now := env("OLLINONE_DB_PASSWORD")
+		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(now) || password != "" && now != password {
+			t.Errorf("cut off before %s, PostgreSQL's password was %q and is %q", at, password, now)
+		}
+		remove()
+	}
+
+	// An earlier install.sh went on without a password. PostgreSQL then has
+	// compose.yaml's, which must stay.
+	m.Run(t, `set -e; mkdir -p /var/lib/ollinone/platform; echo made_folder=yes >/var/lib/ollinone/scoped-host
+		cp -R /root/ollinone-core/platform/. /var/lib/ollinone/platform/; cd /var/lib/ollinone/platform
+		OLLINONE_HUB_IMAGE=`+hubImage+` $(docker compose version >/dev/null 2>&1 && echo docker compose || echo docker-compose) --project-name ollinone up --detach --no-build --wait postgres`)
+	finish("with PostgreSQL's volume made before")
+	if got := env("OLLINONE_DB_PASSWORD"); got != "" {
+		t.Errorf("the password is %q, which PostgreSQL does not have", got)
+	}
+	remove()
+}
