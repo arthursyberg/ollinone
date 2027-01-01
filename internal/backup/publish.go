@@ -39,7 +39,8 @@ func (b *Backup) publishDeletionLog(ctx context.Context, r repository) error {
 		if s.Region != "" {
 			args = append(args, "--s3-region="+s.Region)
 		}
-		res, err := b.docker.run(ctx, rcloneImage, "/usr/local/bin/rclone", r.env, mounts, r.network, args...)
+		res, err := b.docker.run(ctx, runSpec{Image: rcloneImage, Command: "/usr/local/bin/rclone", Args: args,
+			Env: r.env, Mounts: mounts, Network: r.network})
 		if err != nil {
 			return err
 		}
@@ -47,12 +48,12 @@ func (b *Backup) publishDeletionLog(ctx context.Context, r repository) error {
 	}
 	mounts = append(mounts, volumeMount{Volume: r.volume, Target: repoMount})
 	// Rename in place so interruption leaves the last complete log.
-	res, err := b.docker.run(ctx, ResticImage, "/bin/sh", nil, mounts, r.network,
-		"-ec", `cd "$1"
+	res, err := b.docker.run(ctx, runSpec{Image: ResticImage, Command: "/bin/sh", Mounts: mounts, Network: r.network,
+		Args: []string{"-ec", `cd "$1"
 tmp=$(mktemp .history.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat "/history/$2" > "$tmp"
-mv -fT "$tmp" "$2"`, "publish", r.location, DeletionLogFile)
+mv -fT "$tmp" "$2"`, "publish", r.location, DeletionLogFile}})
 	if err != nil {
 		return err
 	}

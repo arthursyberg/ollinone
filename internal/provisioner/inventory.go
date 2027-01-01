@@ -2,10 +2,12 @@ package provisioner
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"gopkg.in/yaml.v3"
 
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
@@ -47,6 +49,8 @@ type RedisDB struct {
 type StorageArea struct {
 	Name   string
 	Volume string
+	// Class is what the App Package says it holds, such as "database".
+	Class string
 }
 
 // Inventory lists the kept App Data of every App that has any, installed
@@ -95,12 +99,12 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return nil, err
 	}
 
-	rows, err = p.db.Query(ctx, `SELECT app_id, name, volume FROM app_storage WHERE NOT pending ORDER BY app_id, name`)
+	rows, err = p.db.Query(ctx, `SELECT app_id, name, volume, coalesce(class, 'data') FROM app_storage WHERE NOT pending ORDER BY app_id, name`)
 	if err != nil {
 		return nil, err
 	}
 	var st StorageArea
-	if _, err := pgx.ForEachRow(rows, []any{&appID, &st.Name, &st.Volume}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&appID, &st.Name, &st.Volume, &st.Class}, func() error {
 		a := get(appID)
 		a.Storage = append(a.Storage, st)
 		return nil
@@ -128,6 +132,43 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].AppID < out[j].AppID })
 	return out, nil
+}
+
+// LearnStorageClasses fills in the class of storage areas made before the
+// Hub kept it, from the manifests of installed Apps.
+func (p *Provisioner) LearnStorageClasses(ctx context.Context) error {
+	rows, err := p.db.Query(ctx, `SELECT id, manifest FROM apps WHERE manifest IS NOT NULL
+		AND id IN (SELECT app_id FROM app_storage WHERE class IS NULL)`)
+	if err != nil {
+		return err
+	}
+	manifests := map[string]string{}
+	var id, raw string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &raw}, func() error { manifests[id] = raw; return nil }); err != nil {
+		return err
+	}
+	for id, raw := range manifests {
+		var m apppackage.Manifest
+		if err := yaml.Unmarshal([]byte(raw), &m); err != nil {
+			return fmt.Errorf("provisioner: reading the kept manifest of %s: %w", id, err)
+		}
+		for _, s := range m.Needs.Storage {
+			if _, err := p.db.Exec(ctx, `UPDATE app_storage SET class = $3 WHERE app_id = $1 AND name = $2 AND class IS NULL`,
+				id, s.Name, storageClass(s)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// storageClass is the storage area's class: an App Package that names none
+// means "data".
+func storageClass(s apppackage.Storage) string {
+	if s.Class == "" {
+		return "data"
+	}
+	return s.Class
 }
 
 // Reopen provisions the App's kept App Data again, as at install, and

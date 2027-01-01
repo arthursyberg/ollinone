@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
@@ -49,21 +47,19 @@ func (b *Backup) BeforeUpdate(ctx context.Context, appID string, through func(ct
 		return err
 	}
 	return through(ctx, func(ctx context.Context) (Snapshot, error) {
-		stage := filepath.Join(b.cfg.StagingDir, "snapshot")
-		defer os.RemoveAll(stage)
-		what, mounts, err := b.prepare(ctx, stage, appID)
-		if err != nil {
+		if _, err := b.liveData(ctx, appID); err != nil {
 			return Snapshot{}, err
 		}
-		return b.backupTo(ctx, b.hubDisk(), PreUpdate, appID, what, mounts)
+		return b.backupTo(ctx, b.hubDisk(), PreUpdate, appID)
 	})
 }
 
 // checkRoom makes sure the recovery point, and going back to it, fit on
-// the disk. Staging, repository and databases all live on that one disk.
-// At the worst moment of a rollback it holds, on top of what is there now,
-// the databases three times (in the repository, as dumps, and loaded next
-// to the ones they replace) and every file the repository lacks.
+// the disk. Repository and databases live on that one disk. At the worst
+// moment of a rollback it holds, on top of what is there now, the databases
+// twice (in the repository, and loaded next to the ones they replace) and
+// every file the repository lacks. A SQLite database, which is copied
+// first, is checked for room again then.
 func (b *Backup) checkRoom(ctx context.Context, appID string) error {
 	databases, files, err := b.data.DataSizes(ctx, appID)
 	if err != nil {
@@ -73,7 +69,7 @@ func (b *Backup) checkRoom(ctx context.Context, appID string) error {
 	if err != nil {
 		return err
 	}
-	needed := func(files int64) uint64 { return uint64(3*databases+files) + b.cfg.UpdateReserve }
+	needed := func(files int64) uint64 { return uint64(2*databases+files) + b.cfg.UpdateReserve }
 	if disk.Free >= needed(files) {
 		return nil
 	}

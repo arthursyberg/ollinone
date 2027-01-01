@@ -154,8 +154,8 @@ type config struct {
 	// OLLINONE_BACKUP_KEY_FILE: the backup encryption key, made on first
 	// start next to the secrets key; it is in the Recovery Kit.
 	BackupKeyFile string
-	// OLLINONE_BACKUP_STAGING_DIR: a volume of the Hub's where database
-	// dumps wait for the nightly snapshot.
+	// OLLINONE_BACKUP_STAGING_DIR: a volume of the Hub's for backups'
+	// working space, such as a copy of a SQLite database.
 	BackupStagingDir string
 	// OLLINONE_BACKUP_AT: the time of day of the nightly backup (HH:MM,
 	// the Hub's local time).

@@ -13,7 +13,7 @@ The Hub now checks there is room on the disk, puts the App on **Hold**, stops it
 
 ## Room on the disk
 
-The check wants three times the App's databases, plus the files the backup repository does not have yet, plus a reserve (`OLLINONE_UPDATE_RESERVE_MB`). That covers the recovery point and restoring it. An App with more than 5 GB of App Data shows a warning before an Admin updates it.
+The check wants twice the App's databases, plus the files the backup repository does not have yet, plus a reserve (`OLLINONE_UPDATE_RESERVE_MB`). That covers the recovery point and restoring it. An App with more than 5 GB of App Data shows a warning before an Admin updates it.
 
 ## Consequences
 

@@ -13,6 +13,7 @@
 //	GET  /whoami               the database and role it is connected as, and the PostgreSQL major
 //	GET  /extensions           the PostgreSQL extensions its database has
 //	PUT  /vectors?name=x&at=[1,2,3]  keep a vector; GET /vectors?near=[1,2,3] names all, nearest first
+//	PUT  /grab                 leave code in its database that tries for superuser rights; GET /grab says whether it got them
 //	GET  /sandbox              its addresses, uid, capabilities, no_new_privs, and whether / is writable
 //	GET  /reach?addr=host:port whether it can open a TCP connection there
 //	GET  /connect?database=x   whether its credentials (or &user=&password=) open a database
@@ -22,6 +23,7 @@
 //	GET  /redis/select?db=n    whether its Redis user may switch to database n
 //	GET  /redis/cmd?arg=A&arg=B whether its Redis user may run the command A B
 //	PUT  /files?name=x         write the body to x in its storage area; GET reads it
+//	POST /ballast, GET /ballast fill its databases, and digest them (see ballast.go)
 //	POST /sick, POST /well     make /healthz fail, or pass again
 //	POST /crash                exit with an error, as a crashing App would
 //
@@ -131,6 +133,7 @@ func main() {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	newNotices(mux, db)
+	ballastRoutes(mux, db, rdb)
 	mux.HandleFunc("GET /request-info", func(w http.ResponseWriter, r *http.Request) {
 		headers := http.Header{}
 		for key, values := range r.Header {
@@ -249,6 +252,7 @@ func main() {
 		writeJSON(w, map[string]string{"database": database, "user": user, "postgresMajor": major, "appUrl": os.Getenv("OLLINONE_APP_URL")})
 	})
 	vectorRoutes(mux, db)
+	grabRoutes(mux, db)
 	mux.HandleFunc("GET /sandbox", func(w http.ResponseWriter, _ *http.Request) {
 		status := procStatus()
 		f, err := os.CreateTemp("/", "probe")

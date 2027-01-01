@@ -1,18 +1,18 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
+	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
 // Errors Restore returns before it changes anything.
@@ -66,103 +66,95 @@ func (b *Backup) RestoreThrough(ctx context.Context, backupID, appID string, thr
 // restoreFrom puts the App's App Data back as it was in snap, read from
 // the attached repository r, through through.
 func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, appID string, through RestoreFunc) error {
-	inventory, err := b.data.Inventory(ctx)
+	current, err := b.liveData(ctx, appID)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(inventory, func(a provisioner.AppData) bool { return a.AppID == appID })
-	if i < 0 {
-		return ErrNoAppData
+	what, err := b.contentsOf(ctx, r, snap)
+	if err != nil {
+		return err
 	}
-	current := inventory[i]
+	a, err := b.appIn(ctx, r, snap, what, appID)
+	if err != nil {
+		return err
+	}
+	saved, err := b.savedSecrets(ctx, r, snap, appID)
+	if err != nil {
+		return err
+	}
 
-	// The App's dumps and secrets come out of the backup first, before
-	// the App is stopped.
-	dir := filepath.Join(b.cfg.StagingDir, "restore")
-	defer os.RemoveAll(dir)
-	if err := resetDir(dir); err != nil {
-		return err
+	// Before the App is stopped, each of its databases comes out of the
+	// backup: PostgreSQL's into new databases beside the App's, and Redis's
+	// read to the end, so a backup that cannot be read changes nothing.
+	type loaded struct {
+		name string
+		*provisioner.StagedPostgres
 	}
-	stagingVolume, err := b.docker.hubVolume(ctx, b.cfg.StagingDir)
-	if err != nil {
-		return err
-	}
-	res, err := b.resticOn(ctx, r, []volumeMount{{Volume: stagingVolume, Subpath: "restore", Target: restoreMount}},
-		"restore", snap.ID+":"+root+"/apps/"+appID+"/data", "--target", restoreMount)
-	if err == nil {
-		err = res.err("restore")
-	}
-	if err != nil {
-		return err
-	}
-	saved, err := readSaved(dir)
-	if err != nil {
-		return err
-	}
-	backedUp, err := b.backedUpStorage(ctx, r, snap.ID, appID)
-	if err != nil {
-		return err
-	}
-	info, err := readInfo(dir)
-	if err != nil {
-		return err
-	}
+	var ready []loaded
+	defer func() {
+		for _, l := range ready {
+			if err := l.Discard(ctx); err != nil {
+				b.log.Error("removing a database left by a restore", "app", appID, "err", err)
+			}
+		}
+	}()
 	for _, pg := range current.Postgres {
-		if major := info.PostgresMajors[pg.Name]; major > pg.Major {
+		if major := a.PostgresMajors[pg.Name]; major > pg.Major {
 			return &provisioner.PostgresTooNewError{Backup: major, Current: pg.Major}
 		}
 	}
+	for _, pg := range current.Postgres {
+		if !slices.Contains(a.Postgres, pg.Name) {
+			continue // the App did not have it then
+		}
+		path := postgresPath(appID, pg.Name)
+		dump := b.open(ctx, r, what.holding(snap, path), path)
+		staged, err := b.data.StagePostgres(ctx, appID, pg.Name, a.placement(pg.Name), dump)
+		dump.Close()
+		if err != nil {
+			return fmt.Errorf("backup: database %s: %w", pg.Name, err)
+		}
+		ready = append(ready, loaded{pg.Name, staged})
+	}
+	var redisDBs []provisioner.RedisDB
+	for _, rd := range current.Redis {
+		if !slices.Contains(a.Redis, rd.Name) {
+			continue
+		}
+		if b.valkey == nil {
+			return fmt.Errorf("backup: the App has a Redis database, but the Hub has no Redis")
+		}
+		if err := b.readRedis(ctx, r, snap, what, appID, rd.Name, func(redisRecord) error { return nil }); err != nil {
+			return fmt.Errorf("backup: Redis database %s: %w", rd.Name, err)
+		}
+		redisDBs = append(redisDBs, rd)
+	}
 
-	return through(ctx, appID, info.DataVersion, func(ctx context.Context) error {
+	return through(ctx, appID, a.DataVersion, func(ctx context.Context) error {
 		if err := b.secrets.Restore(ctx, appID, saved); err != nil {
 			return err
 		}
-		if err := b.data.SetDataVersion(ctx, appID, info.DataVersion); err != nil {
+		if err := b.data.SetDataVersion(ctx, appID, a.DataVersion); err != nil {
 			return err
 		}
-		for _, pg := range current.Postgres {
-			dump := filepath.Join(dir, "postgres", pg.Name+".dump")
-			f, err := os.Open(dump)
-			if errors.Is(err, os.ErrNotExist) {
-				continue // the App did not have it then
-			}
-			if err != nil {
-				return err
-			}
-			err = b.data.RestorePostgres(ctx, appID, pg.Name, info.placement(pg.Name), f)
-			f.Close()
-			if err != nil {
-				return fmt.Errorf("backup: database %s: %w", pg.Name, err)
+		for _, l := range ready {
+			if err := l.Replace(ctx); err != nil {
+				return fmt.Errorf("backup: database %s: %w", l.name, err)
 			}
 		}
-		for _, rd := range current.Redis {
-			if b.valkey == nil {
-				return fmt.Errorf("backup: the App has a Redis database, but the Hub has no Redis")
-			}
-			file := filepath.Join(dir, "redis", rd.Name+".records")
-			f, err := os.Open(file)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			err = restoreRedis(ctx, b.valkey, rd.Index, f)
-			f.Close()
+		for _, rd := range redisDBs {
+			err := restoreRedis(ctx, b.valkey, rd.Index, func(each func(redisRecord) error) error {
+				return b.readRedis(ctx, r, snap, what, appID, rd.Name, each)
+			})
 			if err != nil {
 				return fmt.Errorf("backup: Redis database %s: %w", rd.Name, err)
 			}
 		}
 		for _, st := range current.Storage {
-			if !slices.Contains(backedUp, st.Name) {
+			if !slices.Contains(a.Storage, st.Name) {
 				continue
 			}
-			res, err := b.resticOn(ctx, r, []volumeMount{{Volume: st.Volume, Target: targetMount}},
-				"restore", snap.ID+":"+root+"/apps/"+appID+"/files/"+st.Name, "--target", targetMount, "--delete")
-			if err == nil {
-				err = res.err("restore")
-			}
-			if err != nil {
+			if err := b.restoreStorage(ctx, r, snap, what, a, st.Name, st.Volume); err != nil {
 				return fmt.Errorf("backup: storage %s: %w", st.Name, err)
 			}
 		}
@@ -192,46 +184,94 @@ func (b *Backup) find(ctx context.Context, id string) (Snapshot, error) {
 	return found[0], nil
 }
 
-func readSaved(dir string) ([]secrets.Sealed, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "secrets.json"))
+// savedSecrets reads the App's secrets, still sealed, from the backup.
+func (b *Backup) savedSecrets(ctx context.Context, r repository, snap Snapshot, appID string) ([]secrets.Sealed, error) {
+	res, err := b.resticOn(ctx, r, nil, "dump", snap.ID, root+"/apps/"+appID+"/data/secrets.json")
+	if err == nil {
+		err = res.err("dump")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("backup: the App's secrets: %w", err)
 	}
 	var saved []secrets.Sealed
-	if err := json.Unmarshal(b, &saved); err != nil {
+	if err := json.Unmarshal(res.Stdout, &saved); err != nil {
 		return nil, fmt.Errorf("backup: the App's secrets: %w", err)
 	}
 	return saved, nil
 }
 
-// backedUpStorage reads which storage areas of the App the backup holds,
-// from its backup.json.
-func (b *Backup) backedUpStorage(ctx context.Context, r repository, id, appID string) ([]string, error) {
-	res, err := b.resticOn(ctx, r, nil, "dump", id, root+"/backup.json")
+// readRedis streams one of the App's Redis databases out of the backup,
+// calling each for every record.
+func (b *Backup) readRedis(ctx context.Context, r repository, snap Snapshot, what contents, appID, name string, each func(redisRecord) error) error {
+	path := redisPath(appID, name)
+	records := b.open(ctx, r, what.holding(snap, path), path)
+	defer records.Close()
+	return readRedisRecords(records, each)
+}
+
+// appIn returns what the backup holds of the App. Backups from before parts
+// say some of it in a data.json next to the App's databases instead, and the
+// oldest not at all.
+func (b *Backup) appIn(ctx context.Context, r repository, snap Snapshot, what contents, appID string) (appContents, error) {
+	a, err := what.app(appID)
+	if err != nil || len(what.Parts) > 0 {
+		return a, err
+	}
+	dir := root + "/apps/" + appID + "/data"
+	res, err := b.resticOn(ctx, r, nil, "ls", "--json", snap.ID, dir)
+	if err == nil {
+		err = res.err("ls")
+	}
+	if err != nil {
+		return a, err
+	}
+	if !listed(res.Stdout, dir+"/data.json") {
+		return a, nil
+	}
+	res, err = b.resticOn(ctx, r, nil, "dump", snap.ID, dir+"/data.json")
 	if err == nil {
 		err = res.err("dump")
 	}
 	if err != nil {
-		return nil, err
+		return a, err
 	}
-	var what contents
-	if err := json.Unmarshal(res.Stdout, &what); err != nil {
-		return nil, fmt.Errorf("backup: reading what the backup holds: %w", err)
-	}
-	for _, a := range what.Apps {
-		if a.ID == appID {
-			return a.Storage, nil
-		}
-	}
-	return nil, ErrAppNotInBackup
+	return a, a.readDataJSON(res.Stdout)
 }
 
-// restoringName is the name of the database a dump is loaded into before
-// it replaces database: within PostgreSQL's 63-byte limit.
-func restoringName(database string) string {
-	const suffix = "_restoring"
-	if len(database) > 63-len(suffix) {
-		database = database[:63-len(suffix)]
+// readDataJSON takes the data version and PostgreSQL servers from the
+// data.json of a backup from before parts.
+func (a *appContents) readDataJSON(raw []byte) error {
+	var info struct {
+		DataVersion      apppackage.DataVersion `json:"dataVersion"`
+		PostgresMajors   map[string]int         `json:"postgresMajors"`
+		PostgresIsolated []string               `json:"postgresIsolated"`
 	}
-	return database + suffix
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return fmt.Errorf("backup: reading the backup's data.json: %w", err)
+	}
+	a.DataVersion, a.PostgresMajors, a.PostgresIsolated = info.DataVersion, info.PostgresMajors, info.PostgresIsolated
+	return nil
+}
+
+// listed reports whether restic ls, asked for JSON, named path.
+func listed(out []byte, path string) bool {
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		var node struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(line, &node) == nil && node.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// app returns what the backup's backup.json says of the App.
+func (w contents) app(appID string) (appContents, error) {
+	for _, a := range w.Apps {
+		if a.ID == appID {
+			return a, nil
+		}
+	}
+	return appContents{}, ErrAppNotInBackup
 }

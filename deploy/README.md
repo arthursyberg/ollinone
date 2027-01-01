@@ -52,11 +52,16 @@ All three options offer Hub Restore before creating accounts.
 - **Backups** are restic snapshots, encrypted with the backup encryption key from
   the Recovery Kit (kept next to the secrets key in the `hub-secrets` volume),
   written to the `<project>-backups` volume on the Hub's disk. Each night the
-  Hub dumps every App's PostgreSQL databases (with `pg_dump`, run inside the
-  container of the PostgreSQL server that holds each) and Redis databases into the `backup-staging` volume,
-  then runs restic in a short-lived container without network that also
-  mounts every App's file-storage volume, so databases, files and secrets are
-  one snapshot. The Hub's own database and secrets key go in it too.
+  Hub streams every App's PostgreSQL databases (with `pg_dump`, run inside the
+  container of the PostgreSQL server that holds each) and Redis databases into restic, which runs in
+  short-lived containers without network, then takes a snapshot of every
+  App's file-storage volume and secrets that names those databases. The Hub's
+  own database and secrets key go in it too. Each database is a restic
+  snapshot tagged `ollinone-part`, sharing its `set=` tag with the backup it
+  belongs to (see `docs/adr/0026-databases-stream-into-backups.md`). Only
+  SQLite databases, in storage of class `database`, take working space: the
+  `backup-staging` volume holds a copy of one at a time, and a backup fails
+  rather than take the last twentieth of that disk (at most 1 GiB).
   Retention keeps 7 daily, 4 weekly and 12 monthly snapshots. With the key, the
   repository opens with plain restic (`restic -r <path> snapshots`).
 - **Backup Destinations** off the machine are added in the Hub (Backups):
@@ -72,9 +77,9 @@ All three options offer Hub Restore before creating accounts.
   password and the bucket's secret key are sealed with the Hub's secrets key
   in its database. After the nightly backup, each destination not tested for
   `OLLINONE_BACKUP_TEST_EVERY` gets `restic check` and a test restore of a
-  sampled App from its latest backup: its dumps load into a scratch database,
+  sampled App from its latest backup: its dumps stream into a scratch database,
   its secrets open, and its files restore into a scratch volume that restic
-  verifies.
+  verifies and where its SQLite databases are checked.
 - **Restoring a whole Hub** onto a fresh Core is offered in first-run setup,
   in place of creating the first Admin: with the backup encryption key from
   the Recovery Kit and the drive, share or bucket the Hub backed up to, the

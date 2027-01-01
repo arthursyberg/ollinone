@@ -1,11 +1,14 @@
 package backup
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -19,9 +22,10 @@ import (
 
 // The backup runner: restic runs in a short-lived container per command,
 // started through the Docker engine the Hub owns. The container mounts the
-// repository, the staging area the Hub writes dumps to, and the volumes
-// holding Apps' files, which the Hub itself never mounts. It has no
-// network, unless its repository is a bucket it reaches over the Internet.
+// repository and the volumes holding Apps' files, which the Hub itself never
+// mounts. Databases pass through its standard input and output, never
+// through a file. It has no network, unless its repository is a bucket it
+// reaches over the Internet.
 
 // ResticImage is the restic release the Hub runs, pinned by digest.
 const ResticImage = "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
@@ -65,53 +69,138 @@ func (r resticResult) err(what string) error {
 	if i := strings.LastIndex(msg, "\n"); i >= 0 {
 		msg = msg[i+1:]
 	}
+	// With --json, restic complains in JSON too.
+	var said struct{ Message string }
+	if json.Unmarshal([]byte(msg), &said) == nil && said.Message != "" {
+		msg = said.Message
+	}
 	if r.Stopped {
 		return fmt.Errorf("backup: %s did not finish in time: %s", what, msg)
 	}
 	return fmt.Errorf("backup: %s failed (exit code %d): %s", what, r.Code, msg)
 }
 
-// run runs the backup command in a fresh container and returns how it
-// went; an error means the container could not be run at all. If ctx ends
-// first, restic is interrupted and the result says it was Stopped.
-// network is "none" or the Docker network to reach the repository on.
-func (d *docker) run(ctx context.Context, image, command string, env []string, mounts []volumeMount, network string, args ...string) (resticResult, error) {
+// runSpec is one command in a short-lived container.
+type runSpec struct {
+	Image   string
+	Command string
+	Args    []string
+	Env     []string
+	Mounts  []volumeMount
+	// Network is "none" or the Docker network to reach the repository on.
+	Network string
+	// Sandboxed runs the command as root with no capability but those that
+	// read, write and own files whoever owns them.
+	Sandboxed bool
+	// Stdin, if set, writes the command's input. The command is never told
+	// the input ended unless Stdin succeeds; see stdinFrames.
+	Stdin func(io.Writer) error
+	// Stdout, if set, receives the command's output as it comes, in place
+	// of resticResult.Stdout. Docker keeps no copy of it on disk.
+	Stdout io.Writer
+}
+
+// run runs a command in a container made for it and removed after. The
+// result says how it went; an error means the container could not be run at
+// all, or its input or output failed. If ctx ends first, the command is
+// killed and the result says it was Stopped.
+func (d *docker) run(ctx context.Context, s runSpec) (resticResult, error) {
 	var res resticResult
-	if err := d.ensureImage(ctx, image); err != nil {
+	if err := d.ensureImage(ctx, s.Image); err != nil {
 		return res, err
 	}
 	var ms []mount.Mount
-	for _, m := range mounts {
+	for _, m := range s.Mounts {
 		mt := mount.Mount{Type: mount.TypeVolume, Source: m.Volume, Target: m.Target, ReadOnly: m.ReadOnly,
 			VolumeOptions: &mount.VolumeOptions{NoCopy: true, Subpath: m.Subpath}}
 		ms = append(ms, mt)
 	}
-	c, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config: &container.Config{
-			Image:      image,
-			Entrypoint: []string{command},
-			Cmd:        args,
-			Env:        env,
-			Labels:     map[string]string{"ollinone.instance": d.instance, "ollinone.backup": "runner"},
-		},
-		HostConfig: &container.HostConfig{
-			NetworkMode:    container.NetworkMode(network),
-			SecurityOpt:    []string{"no-new-privileges:true"},
-			ReadonlyRootfs: true,
-			Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,size=256m"},
-			Mounts:         ms,
-			LogConfig:      container.LogConfig{Type: "local"},
-		},
-	})
+	streamed := s.Stdin != nil || s.Stdout != nil
+	cfg := &container.Config{
+		Image:      s.Image,
+		Entrypoint: []string{s.Command},
+		Cmd:        s.Args,
+		Env:        s.Env,
+		OpenStdin:  s.Stdin != nil,
+		StdinOnce:  s.Stdin != nil,
+		Labels:     map[string]string{"ollinone.instance": d.instance, "ollinone.backup": "runner"},
+	}
+	host := &container.HostConfig{
+		NetworkMode:    container.NetworkMode(s.Network),
+		SecurityOpt:    []string{"no-new-privileges:true"},
+		ReadonlyRootfs: true,
+		Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,size=256m"},
+		Mounts:         ms,
+		LogConfig:      container.LogConfig{Type: "local"},
+	}
+	if streamed {
+		host.LogConfig.Type = "none"
+	}
+	if s.Sandboxed {
+		cfg.User = "0:0"
+		host.CapDrop = []string{"ALL"}
+		host.CapAdd = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER"}
+	}
+	c, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: host})
 	if err != nil {
 		return res, fmt.Errorf("backup: creating the backup runner: %w", err)
 	}
 	stop := ctx
 	ctx = context.WithoutCancel(ctx)
 	defer d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
+	kill := func() error {
+		_, err := d.cli.ContainerKill(ctx, c.ID, client.ContainerKillOptions{Signal: "SIGKILL"})
+		if err != nil && !cerrdefs.IsNotFound(err) && !cerrdefs.IsConflict(err) {
+			return fmt.Errorf("backup: stopping the backup runner: %w", err)
+		}
+		return nil // killed, or ended by itself meanwhile
+	}
+
+	var stdout, stderr bytes.Buffer
+	tail := &tailBuffer{max: 1 << 20}
+	var inErr, outErr chan error
+	frames := &stdinFrames{}
+	var attached client.ContainerAttachResult
+	if streamed {
+		// Attached before it starts, so none of its output is missed.
+		attached, err = d.cli.ContainerAttach(ctx, c.ID, client.ContainerAttachOptions{
+			Stream: true, Stdin: s.Stdin != nil, Stdout: true, Stderr: true})
+		if err != nil {
+			return res, fmt.Errorf("backup: attaching to the backup runner: %w", err)
+		}
+		defer attached.Close()
+	}
 	wait := d.cli.ContainerWait(ctx, c.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
 	if _, err := d.cli.ContainerStart(ctx, c.ID, client.ContainerStartOptions{}); err != nil {
 		return res, fmt.Errorf("backup: starting the backup runner: %w", err)
+	}
+	if streamed {
+		outErr = make(chan error, 1)
+		out := s.Stdout
+		if out == nil {
+			out = tail
+		}
+		go func() {
+			_, err := stdcopy.StdCopy(out, &limitedBuffer{&stderr, 64 << 10}, attached.Reader)
+			outErr <- err
+		}()
+	}
+	if s.Stdin != nil {
+		inErr = make(chan error, 1)
+		frames.w = attached.Conn
+		go func() {
+			in := bufio.NewWriterSize(frames, frameSize)
+			err := s.Stdin(in)
+			if err == nil {
+				err = in.Flush()
+			}
+			if err == nil {
+				err = frames.end()
+			}
+			// Without the end, the command takes this as a failure.
+			attached.CloseWrite()
+			inErr <- err
+		}()
 	}
 	for done := false; !done; {
 		select {
@@ -120,26 +209,94 @@ func (d *docker) run(ctx context.Context, image, command string, env []string, m
 			done = true
 		case err := <-wait.Error:
 			return res, fmt.Errorf("backup: waiting for the backup runner: %w", err)
+		case err := <-outErr:
+			// Its output ended, or whoever reads it gave up.
+			outErr = nil
+			if err != nil {
+				return res, errors.Join(fmt.Errorf("backup: reading the backup runner's output: %w", err), kill())
+			}
 		case <-stop.Done():
 			res.Stopped = true
 			stop = context.Background()
-			if _, err := d.cli.ContainerKill(ctx, c.ID, client.ContainerKillOptions{Signal: "SIGKILL"}); err != nil {
-				return res, fmt.Errorf("backup: stopping the backup runner: %w", err)
+			if err := kill(); err != nil {
+				return res, err
 			}
 		}
+	}
+	if streamed {
+		if outErr != nil {
+			if err := <-outErr; err != nil {
+				return res, fmt.Errorf("backup: reading the backup runner's output: %w", err)
+			}
+		}
+		res.Stdout, res.Stderr = tail.b, stderr.Bytes()
+		if inErr != nil {
+			attached.Close() // a write still waiting on the gone container ends
+			if err := <-inErr; err != nil && frames.failed == nil {
+				return res, err
+			} else if err != nil && res.Code == 0 {
+				return res, fmt.Errorf("backup: feeding the backup runner: %w", err)
+			}
+		}
+		return res, nil
 	}
 	logs, err := d.cli.ContainerLogs(ctx, c.ID, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
 	if err != nil {
 		return res, fmt.Errorf("backup: reading the backup runner's output: %w", err)
 	}
 	defer logs.Close()
-	var stdout, stderr bytes.Buffer
 	if _, err := stdcopy.StdCopy(&stdout, &stderr, logs); err != nil {
 		return res, fmt.Errorf("backup: reading the backup runner's output: %w", err)
 	}
 	res.Stdout, res.Stderr = stdout.Bytes(), stderr.Bytes()
 	return res, nil
 }
+
+// stdinFrames writes a command's input in pieces, each after a line with
+// its length, and a line "0" at the very end. readFrames, in the runner,
+// undoes it and fails without that last line, so input cut short, by a
+// failed dump or a Hub that stopped, never passes for a whole one.
+type stdinFrames struct {
+	w io.Writer
+	// failed is why writing failed, as when the command ended first.
+	failed error
+}
+
+// frameSize is the longest piece; the runner holds one in memory.
+const frameSize = 1 << 20
+
+func (f *stdinFrames) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		piece := p[:min(len(p), frameSize)]
+		if err := f.put(append([]byte(strconv.Itoa(len(piece))+"\n"), piece...)); err != nil {
+			return n, err
+		}
+		n += len(piece)
+		p = p[len(piece):]
+	}
+	return n, nil
+}
+
+func (f *stdinFrames) end() error { return f.put([]byte("0\n")) }
+
+func (f *stdinFrames) put(b []byte) error {
+	if f.failed == nil {
+		_, f.failed = f.w.Write(b)
+	}
+	return f.failed
+}
+
+// readFrames is the shell command that undoes stdinFrames. restic runs it
+// (--stdin-from-command) and saves no snapshot if it fails. restic does not
+// pass its own input on, so the command opens it from its parent.
+const readFrames = `exec <"/proc/$PPID/fd/0"
+while read -r n; do
+	[ "$n" = 0 ] && exit 0
+	dd bs="$n" count=1 iflag=fullblock status=none || exit 1
+done
+echo "the data was cut short" >&2
+exit 1`
 
 // ensureImage pulls ref unless the engine has it.
 func (d *docker) ensureImage(ctx context.Context, ref string) error {
@@ -225,6 +382,35 @@ func (d *docker) execIn(ctx context.Context, service string, env, cmd []string, 
 		return fmt.Errorf("backup: %w", err)
 	}
 	return nil
+}
+
+// limitedBuffer keeps the first max bytes written to it and drops the
+// rest, so a chatty command cannot fill the Hub's memory.
+type limitedBuffer struct {
+	b   *bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.max - l.b.Len(); room > 0 {
+		l.b.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// tailBuffer keeps at least the last max bytes written to it: restic ends
+// its output, however long, with the summary.
+type tailBuffer struct {
+	b   []byte
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 2*t.max {
+		t.b = append(t.b[:0], t.b[len(t.b)-t.max:]...)
+	}
+	return len(p), nil
 }
 
 var errNoSnapshot = errors.New("backup: no such backup")

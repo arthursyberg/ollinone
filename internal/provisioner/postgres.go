@@ -2,6 +2,7 @@ package provisioner
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -236,11 +237,11 @@ func (p *Provisioner) existing(ctx context.Context, name string) (*pgServer, err
 	return p.server(ctx, name)
 }
 
-// withServer runs f on the server, listing and starting it if need be, and
-// keeps it from being removed meanwhile. The server goes after f if nothing
-// is on it.
-func (p *Provisioner) withServer(ctx context.Context, on Server, f func(*pgServer) error) error {
+// hold returns the server, listing and starting it if need be, and keeps it from being removed until release is called.
+// The server goes then if nothing is on it.
+func (p *Provisioner) hold(ctx context.Context, on Server) (s *pgServer, release func(), err error) {
 	name := on.Name
+	release = func() {}
 	if name != SharedServer {
 		if err := func() error {
 			p.mu.Lock()
@@ -251,20 +252,20 @@ func (p *Provisioner) withServer(ctx context.Context, on Server, f func(*pgServe
 			p.using[name]++
 			return nil
 		}(); err != nil {
-			return err
+			return nil, nil, err
 		}
-		defer func() {
+		release = func() {
 			p.mu.Lock()
 			p.using[name]--
 			p.mu.Unlock()
 			_ = p.prune(context.WithoutCancel(ctx), name) // EnsureServers tries again
-		}()
+		}
 	}
-	s, err := p.server(ctx, name)
-	if err != nil {
-		return err
+	if s, err = p.server(ctx, name); err != nil {
+		release()
+		return nil, nil, err
 	}
-	return f(s)
+	return s, release, nil
 }
 
 func (p *Provisioner) listLocked(ctx context.Context, s Server) error {
@@ -311,14 +312,15 @@ func (p *Provisioner) EnsureServers(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	type key struct{ appID, name string }
-	moved, err := pgx.CollectRows(rows, pgx.RowToStructByPos[key])
+	moved, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (k databaseKey, err error) {
+		return k, r.Scan(&k.appID, &k.name)
+	})
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, k := range moved {
-		errs = append(errs, p.dropOtherCopy(ctx, k.appID, k.name))
+		errs = append(errs, p.dropLeftover(ctx, k))
 	}
 	rows, err = p.db.Query(ctx, `SELECT name FROM postgres_servers ORDER BY name`)
 	if err != nil {
@@ -484,24 +486,24 @@ func (s *pgServer) dropDatabase(ctx context.Context, database string) error {
 // dropApp removes the database, anything a stopped load left beside it,
 // and its role.
 func (s *pgServer) dropApp(ctx context.Context, database, role string) error {
-	for _, db := range []string{database, restoringName(database)} {
-		if err := s.dropDatabase(ctx, db); err != nil {
-			return err
-		}
+	if err := s.dropDatabase(ctx, database); err != nil {
+		return err
+	}
+	if err := s.unload(ctx, RestoringName(database)); err != nil {
+		return err
 	}
 	_, err := s.db.Exec(ctx, fmt.Sprintf(`DROP ROLE IF EXISTS %s`, ident(role)))
 	return err
 }
 
-// pgClient runs one of PostgreSQL's client programs where the server runs,
-// so it is always of the server's own version.
-func (p *Provisioner) pgClient(ctx context.Context, server string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+// pgClient runs one of PostgreSQL's client programs, signed in as role,
+// where the server runs, so it is always of the server's own version.
+func (p *Provisioner) pgClient(ctx context.Context, server, role, password string, cmd []string, stdin io.Reader, stdout io.Writer) error {
 	if p.cfg.Servers == nil {
 		return errors.New("provisioner: this Hub cannot run PostgreSQL's programs")
 	}
-	cc := p.db.Config().ConnConfig
-	full := append([]string{cmd[0], "--username", cc.User}, cmd[1:]...)
-	return p.cfg.Servers.Exec(ctx, server, []string{"PGPASSWORD=" + cc.Password}, full, stdin, stdout)
+	full := append([]string{cmd[0], "--username", role}, cmd[1:]...)
+	return p.cfg.Servers.Exec(ctx, server, []string{"PGPASSWORD=" + password}, full, stdin, stdout)
 }
 
 // DumpPostgres writes a logical dump (pg_dump's custom format) of a
@@ -510,29 +512,142 @@ func (p *Provisioner) DumpPostgres(ctx context.Context, server, database string,
 	if _, err := p.server(ctx, server); err != nil {
 		return err
 	}
-	return p.pgClient(ctx, server, []string{"pg_dump", "--dbname", database, "--format", "custom", "--no-owner", "--no-acl"}, nil, out)
+	cc := p.db.Config().ConnConfig
+	return p.pgClient(ctx, server, cc.User, cc.Password,
+		[]string{"pg_dump", "--dbname", database, "--format", "custom", "--no-owner", "--no-acl"}, nil, out)
 }
 
-func (p *Provisioner) load(ctx context.Context, s *pgServer, database string, dump io.Reader, extra ...string) error {
-	return p.pgClient(ctx, s.name, append([]string{"pg_restore", "--dbname", database,
-		"--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"}, extra...), dump, nil)
+// load makes the database anew and fills it from the dump. Everything in it
+// is owner's, or the loader's own if owner is empty.
+//
+// Loading runs code the App put in its database: checks and generated
+// columns for every row, index expressions as the index is built. So it
+// never happens on a connection of the Hub's role, not even one that took
+// the App's role with SET ROLE, which that code could undo. It is a role
+// made for this load alone that signs in, with no rights but owner's. What
+// extensions a dump may create are the trusted ones and those the Hub made
+// so (see isolatedExtensions), for which the App's own role suffices too.
+//
+// If it fails, unload removes what is left.
+func (p *Provisioner) load(ctx context.Context, s *pgServer, database, owner string, dump io.Reader) error {
+	if err := s.unload(ctx, database); err != nil {
+		return err
+	}
+	secret := make([]byte, 24)
+	rand.Read(secret)
+	loader, password := loaderRole(database), hex.EncodeToString(secret)
+	create := fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+		ident(loader), literal(password))
+	cmd := []string{"pg_restore", "--dbname", database, "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"}
+	if owner == "" {
+		owner = loader
+	} else {
+		create += ` IN ROLE ` + ident(owner)
+		cmd = append(cmd, "--role", owner)
+	}
+	if _, err := s.db.Exec(ctx, create); err != nil {
+		return err
+	}
+	if err := s.createDatabase(ctx, database, owner); err != nil {
+		return err
+	}
+	return p.pgClient(ctx, s.name, loader, password, cmd, dump, nil)
 }
 
-// RestorePostgres puts the dump in place of the App's database called
-// name, on a server of the placement it was taken on (Major 0 if unknown:
-// where the database is now). It is loaded into a new database first, as the App's
-// role, so a failed load leaves the App's database as it was. Provision
-// must open the App's databases again before the App may use them.
-func (p *Provisioner) RestorePostgres(ctx context.Context, appID, name string, taken Placement, dump io.Reader) error {
+// loaderRole is the role that loads a dump into the database.
+func loaderRole(database string) string { return database }
+
+// dropLoader removes the role that loaded the database. It fails if the
+// App's code made anything as that role.
+func (s *pgServer) dropLoader(ctx context.Context, database string) error {
+	_, err := s.db.Exec(ctx, `DROP ROLE IF EXISTS `+ident(loaderRole(database)))
+	return err
+}
+
+// unload removes a database load made, and its loader.
+func (s *pgServer) unload(ctx context.Context, database string) error {
+	if err := s.dropDatabase(ctx, database); err != nil {
+		return err
+	}
+	return s.dropLoader(ctx, database)
+}
+
+// databaseKey names one of an App's databases.
+type databaseKey struct{ appID, name string }
+
+// ErrDatabaseBusy means a dump is being put in place of the App's database
+// already.
+var ErrDatabaseBusy = errors.New("provisioner: the database is being restored or moved already; try again once that is done")
+
+// claim makes the caller the only one to load a dump for the database, and
+// keeps EnsureServers from taking the copy it loads for what an interrupted
+// move left.
+func (p *Provisioner) claim(k databaseKey) error {
+	p.loads.Lock()
+	defer p.loads.Unlock()
+	if p.loading[k] {
+		return ErrDatabaseBusy
+	}
+	p.loading[k] = true
+	return nil
+}
+
+func (p *Provisioner) unclaim(k databaseKey) {
+	p.loads.Lock()
+	defer p.loads.Unlock()
+	delete(p.loading, k)
+}
+
+// dropLeftover is dropOtherCopy, unless that copy is one being loaded now.
+func (p *Provisioner) dropLeftover(ctx context.Context, k databaseKey) error {
+	p.loads.Lock()
+	defer p.loads.Unlock()
+	if p.loading[k] {
+		return nil
+	}
+	return p.dropOtherCopy(ctx, k.appID, k.name)
+}
+
+// StagedPostgres is a dump loaded next to the App's database it is to
+// replace, perhaps on another server. Until Discard is called no other
+// dump can be loaded for that database.
+type StagedPostgres struct {
+	p              *Provisioner
+	key            databaseKey
+	database, role string
+	// current is the server of the App's database, target the one with the
+	// loaded copy.
+	current string
+	target  *pgServer
+	release func()
+	done    bool
+}
+
+// StagePostgres loads the dump next to the App's database called name, as
+// the App's role, on a server of the placement it was taken on (Major 0 if
+// unknown: where the database is now). The App's database stays as it is, and the
+// App may use it, until Replace. The caller must call Discard in the end.
+func (p *Provisioner) StagePostgres(ctx context.Context, appID, name string, taken Placement, dump io.Reader) (*StagedPostgres, error) {
+	st := &StagedPostgres{p: p, key: databaseKey{appID, name}}
+	if err := p.claim(st.key); err != nil {
+		return nil, err
+	}
+	if err := st.load(ctx, taken, dump); err != nil {
+		return nil, errors.Join(err, st.Discard(ctx))
+	}
+	return st, nil
+}
+
+func (st *StagedPostgres) load(ctx context.Context, taken Placement, dump io.Reader) error {
+	p, appID, name := st.p, st.key.appID, st.key.name
 	if err := p.dropOtherCopy(ctx, appID, name); err != nil {
 		return err
 	}
-	var current, database, role string
 	if err := p.db.QueryRow(ctx, `SELECT server, database, role FROM app_databases
-		WHERE app_id = $1 AND name = $2 AND NOT pending`, appID, name).Scan(&current, &database, &role); err != nil {
+		WHERE app_id = $1 AND name = $2 AND NOT pending`, appID, name).Scan(&st.current, &st.database, &st.role); err != nil {
 		return err
 	}
-	on, err := p.serverNamed(ctx, current)
+	on, err := p.serverNamed(ctx, st.current)
 	if err != nil {
 		return err
 	}
@@ -541,42 +656,99 @@ func (p *Provisioner) RestorePostgres(ctx context.Context, appID, name string, t
 			return err
 		}
 	}
-	target := on.Name
-	return p.withServer(ctx, on, func(s *pgServer) error {
-		if target != current {
-			// Recorded first, so that whatever stops this, the copy that is
-			// not the App's goes. Should removing it fail here, EnsureServers
-			// tries again.
-			if _, err := p.db.Exec(ctx, `UPDATE app_databases SET other_server = $3 WHERE app_id = $1 AND name = $2`,
-				appID, name, target); err != nil {
-				return err
-			}
-			defer func() { _ = p.dropOtherCopy(context.WithoutCancel(ctx), appID, name) }()
-		}
-		staging := restoringName(database)
-		if err := errors.Join(s.createRole(ctx, role), s.dropDatabase(ctx, staging)); err != nil {
+	if st.target, st.release, err = p.hold(ctx, on); err != nil {
+		return err
+	}
+	if on.Name != st.current {
+		// Recorded first, so that whatever stops this, the copy that is not
+		// the App's goes: EnsureServers sees to it once this Hub is gone.
+		if _, err := p.db.Exec(ctx, `UPDATE app_databases SET other_server = $3 WHERE app_id = $1 AND name = $2`,
+			appID, name, on.Name); err != nil {
 			return err
 		}
-		err := s.createDatabase(ctx, staging, role)
-		if err == nil {
-			err = p.load(ctx, s, staging, dump, "--role", role)
+	}
+	staging := RestoringName(st.database)
+	if err := st.target.createRole(ctx, st.role); err != nil {
+		return err
+	}
+	if err := p.load(ctx, st.target, staging, st.role, dump); err != nil {
+		return err
+	}
+	return st.target.dropLoader(ctx, staging)
+}
+
+// Replace puts the loaded copy in place of the App's database, which
+// nothing may use meanwhile. Provision must open the App's databases again
+// before the App may use them.
+func (st *StagedPostgres) Replace(ctx context.Context) error {
+	p, staging := st.p, RestoringName(st.database)
+	// A Purge may have taken everything away since.
+	var ready bool
+	if err := st.target.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, staging).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("provisioner: the App's database was removed while its backup was loading")
+	}
+	if err := st.target.dropDatabase(ctx, st.database); err != nil {
+		return err
+	}
+	if _, err := st.target.db.Exec(ctx, fmt.Sprintf(`ALTER DATABASE %s RENAME TO %s`, ident(staging), ident(st.database))); err != nil {
+		if st.target.name == st.current {
+			// The only copy left. The next load, or a Purge, clears it.
+			st.end()
+		}
+		return err
+	}
+	if st.target.name != st.current {
+		tag, err := p.db.Exec(ctx, `UPDATE app_databases SET server = $3, other_server = server
+			WHERE app_id = $1 AND name = $2 AND server = $4`, st.key.appID, st.key.name, st.target.name, st.current)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = errors.New("provisioner: the App's database was removed while its backup was loading")
 		}
 		if err != nil {
-			return errors.Join(err, s.dropDatabase(context.WithoutCancel(ctx), staging))
-		}
-		if err := s.dropDatabase(ctx, database); err != nil {
 			return err
 		}
-		if _, err := s.db.Exec(ctx, fmt.Sprintf(`ALTER DATABASE %s RENAME TO %s`, ident(staging), ident(database))); err != nil {
-			return err
-		}
-		if target == current {
-			return nil
-		}
-		_, err = p.db.Exec(ctx, `UPDATE app_databases SET server = $3, other_server = server
-			WHERE app_id = $1 AND name = $2`, appID, name, target)
+		// Should removing it fail here, EnsureServers tries again.
+		_ = p.dropOtherCopy(context.WithoutCancel(ctx), st.key.appID, st.key.name)
+	}
+	st.end()
+	return nil
+}
+
+// Discard removes the loaded copy, unless Replace has put it in place. It
+// is safe to repeat.
+func (st *StagedPostgres) Discard(ctx context.Context) error {
+	if st.done {
+		return nil
+	}
+	defer st.end()
+	if st.target == nil {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	var exists bool
+	if err := st.p.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_databases WHERE app_id = $1 AND name = $2)`,
+		st.key.appID, st.key.name).Scan(&exists); err != nil {
 		return err
-	})
+	}
+	if !exists {
+		// Purged meanwhile: nothing of the App may stay.
+		return st.target.dropApp(ctx, st.database, st.role)
+	}
+	return errors.Join(st.target.unload(ctx, RestoringName(st.database)),
+		st.p.dropOtherCopy(ctx, st.key.appID, st.key.name))
+}
+
+func (st *StagedPostgres) end() {
+	if st.done {
+		return
+	}
+	st.done = true
+	st.p.unclaim(st.key)
+	if st.release != nil {
+		st.release()
+	}
 }
 
 // movePostgres moves the App's database from the server called from to one
@@ -588,10 +760,13 @@ func (p *Provisioner) movePostgres(ctx context.Context, appID, name, from, datab
 		defer close(dumped)
 		in.CloseWithError(p.DumpPostgres(ctx, from, database, in))
 	}()
-	err := p.RestorePostgres(ctx, appID, name, to, out)
+	st, err := p.StagePostgres(ctx, appID, name, to, out)
 	out.Close() // ends a dump nobody reads any more
 	<-dumped
-	return err
+	if err != nil {
+		return err
+	}
+	return errors.Join(st.Replace(ctx), st.Discard(ctx))
 }
 
 // dropOtherCopy removes what a move of the database, done or interrupted,
@@ -619,7 +794,8 @@ func (p *Provisioner) dropOtherCopy(ctx context.Context, appID, name string) err
 	return p.prune(ctx, *old)
 }
 
-// scratchDatabase is the database TestLoad loads dumps into.
+// scratchDatabase is the database TestLoad loads dumps into. Only the role
+// that loads it owns it or may open it.
 const scratchDatabase = "ollinone_test_restore"
 
 // TestLoad loads the App's dump into a scratch database on a server of the
@@ -631,24 +807,22 @@ func (p *Provisioner) TestLoad(ctx context.Context, appID string, taken Placemen
 	if err != nil {
 		return err
 	}
-	return p.withServer(ctx, on, func(s *pgServer) error {
-		if err := s.dropDatabase(ctx, scratchDatabase); err != nil {
-			return err
-		}
-		if _, err := s.db.Exec(ctx, `CREATE DATABASE `+ident(scratchDatabase)); err != nil {
-			return err
-		}
-		err := p.load(ctx, s, scratchDatabase, dump)
-		return errors.Join(err, s.dropDatabase(context.WithoutCancel(ctx), scratchDatabase))
-	})
+	s, release, err := p.hold(ctx, on)
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = p.load(ctx, s, scratchDatabase, "", dump)
+	return errors.Join(err, s.unload(context.WithoutCancel(ctx), scratchDatabase))
 }
 
-// restoringName is the name of the database a dump is loaded into before
-// it replaces database: within PostgreSQL's 63-byte limit.
-func restoringName(database string) string {
+// RestoringName is the name of the database a dump is loaded into before
+// it replaces database, within PostgreSQL's 63-byte limit. A long name
+// loses its start: its end is what sets an App's databases apart.
+func RestoringName(database string) string {
 	const suffix = "_restoring"
-	if len(database) > maxIdent-len(suffix) {
-		database = database[:maxIdent-len(suffix)]
+	if cut := len(database) - (maxIdent - len(suffix)); cut > 0 {
+		database = database[cut:]
 	}
 	return database + suffix
 }
