@@ -15,6 +15,18 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 )
 
+const (
+	isolatedNotesID  = "org.ollinone.fixture.isolated"
+	isolatedNotesURL = "https://isolated." + harness.Domain
+)
+
+// isolatedNotes is the notes App on a PostgreSQL instance of its own.
+func isolatedNotes(m string) string {
+	m = strings.Replace(m, "id: "+notesID, "id: "+isolatedNotesID, 1)
+	m = strings.Replace(m, "address: notes", "address: isolated", 1)
+	return onMain("isolated: true", withExtensions("vector"))(m)
+}
+
 func rotate(c *harness.Client, appID string) *harness.Response {
 	return c.WithTimeout(5*time.Minute).Post("/api/v1/apps/"+appID+"/rotate-credentials", nil)
 }
@@ -87,19 +99,20 @@ func wantNotesData(t *testing.T, c *harness.Client, url, when string, want notes
 	}
 }
 
-// Rotation gives Apps on any PostgreSQL major, and on Valkey, new passwords
+// Rotation gives Apps on any PostgreSQL server, shared or isolated, and on Valkey, new passwords
 // on the data they have; they reconnect after every kind of restart.
 func TestNewPasswordsRetireTheOldOnesAndKeepTheData(t *testing.T) {
 	t.Parallel()
 	source := harness.FixtureSource(t,
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(otherNotes, onPostgres("16"))},
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(thirdNotes, onPostgres("16"))})
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(thirdNotes, onPostgres("16"))},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: isolatedNotes})
 	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks)
 	admin := signedInAdmin(t, hub)
 	bo := invite(t, hub, admin, "bo", "bo's long password")
 	c := hub.Client(t)
-	ids := map[string]string{notesURL: notesID, otherURL: otherID, thirdNotesURL: thirdNotesID}
+	ids := map[string]string{notesURL: notesID, otherURL: otherID, thirdNotesURL: thirdNotesID, isolatedNotesURL: isolatedNotesID}
 	data := map[string]notesApp{}
 	creds := map[string]credentials{}
 	for url, id := range ids {
@@ -109,6 +122,9 @@ func TestNewPasswordsRetireTheOldOnesAndKeepTheData(t *testing.T) {
 		data[url] = readNotesData(t, c, url)
 		creds[url] = credentialsOf(t, c, url)
 	}
+	instance := wantIsolated(t, hub, isolatedNotesID)
+	putVector(t, c, isolatedNotesURL, "far", 9, 9, 9)
+	putVector(t, c, isolatedNotesURL, "near", 1, 1, 1)
 	who := continueToApp(t, bo, openApp(t, bo))
 
 	wantStatus(t, "a User rotating", rotate(bo, notesID), http.StatusForbidden)
@@ -117,7 +133,7 @@ func TestNewPasswordsRetireTheOldOnesAndKeepTheData(t *testing.T) {
 	// thirdNotes shares PostgreSQL 16 and Valkey with otherNotes, and is
 	// left alone.
 	neighbour := appObjects(t, hub, "container", thirdNotesID)
-	for _, url := range []string{notesURL, otherURL} {
+	for _, url := range []string{notesURL, otherURL, isolatedNotesURL} {
 		wantStatus(t, "rotating", rotate(admin, ids[url]), http.StatusOK)
 		wantNotesData(t, c, url, "the rotation", data[url])
 		creds[url] = wantRotated(t, c, url, creds[url])
@@ -125,6 +141,10 @@ func TestNewPasswordsRetireTheOldOnesAndKeepTheData(t *testing.T) {
 	}
 	wantMajor(t, c, notesURL, "17")
 	wantMajor(t, c, otherURL, "16")
+	if got := wantIsolated(t, hub, isolatedNotesID); got != instance {
+		t.Errorf("the rotation moved the App from instance %s to %s", instance, got)
+	}
+	wantNearest(t, c, isolatedNotesURL, "near", "far")
 	wantNotesData(t, c, thirdNotesURL, "its neighbours' rotations", data[thirdNotesURL])
 	if got := appObjects(t, hub, "container", thirdNotesID); !slices.Equal(got, neighbour) {
 		t.Error("rotating one App's passwords replaced another's containers")
@@ -168,6 +188,9 @@ func TestNewPasswordsRetireTheOldOnesAndKeepTheData(t *testing.T) {
 	all("restarting Valkey")
 	run(t, "docker", "restart", hub.Project()+"-postgres16")
 	all("restarting PostgreSQL 16")
+	run(t, "docker", "restart", instance)
+	all("restarting the isolated instance")
+	wantNearest(t, c, isolatedNotesURL, "near", "far")
 	for url := range ids {
 		if got := credentialsOf(t, c, url); got.postgres["PASSWORD"] != creds[url].postgres["PASSWORD"] {
 			t.Errorf("a restart changed the password of %s", url)
@@ -189,11 +212,12 @@ func TestAHubThatStopsDuringARotationFinishesIt(t *testing.T) {
 	t.Parallel()
 	source := harness.FixtureSource(t,
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(otherNotes, onPostgres("16"))})
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(otherNotes, onPostgres("16"))},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: isolatedNotes})
 	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks)
 	admin := signedInAdmin(t, hub)
 	c := hub.Client(t)
-	ids := map[string]string{notesURL: notesID, otherURL: otherID}
+	ids := map[string]string{notesURL: notesID, otherURL: otherID, isolatedNotesURL: isolatedNotesID}
 	data := map[string]notesApp{}
 	creds := map[string]credentials{}
 	for url, id := range ids {

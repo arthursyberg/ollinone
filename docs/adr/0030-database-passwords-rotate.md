@@ -2,7 +2,7 @@
 
 An App signs in to its databases, and to the Hub's sign-in, with credentials the Hub made. They used to stay the same for as long as its App Data did, so one that leaked worked forever, and restoring an old backup brought old ones back.
 
-The Hub now gives an installed App new database passwords and a new sign-in secret with every update, rollback and restore, which stop the App anyway, and when an Admin asks. The same steps serve the shared PostgreSQL server, each server of another major ([ADR 0023](0023-apps-run-on-the-postgres-major-they-declare.md)) and Valkey:
+The Hub now gives an installed App new database passwords and a new sign-in secret with every update, rollback and restore, which stop the App anyway, and when an Admin asks. The same steps serve the shared PostgreSQL server, each server of another major ([ADR 0023](0023-apps-run-on-the-postgres-major-they-declare.md)), isolated instances ([ADR 0029](0029-an-app-may-have-a-postgres-instance-of-its-own.md)) and Valkey:
 
 1. The App is put on Hold ([ADR 0025](0025-an-app-is-held-while-it-is-updated.md)), and the Hold is marked as a rotation.
 2. Its containers stop, and its database users are shut and their connections closed.
