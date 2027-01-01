@@ -2,6 +2,8 @@ package provisioner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,13 +23,16 @@ import (
 // database. An App whose package declares another major gets its database
 // on a server of that major, which the Hub starts when the first App needs
 // it, shares between the Apps that do, and removes with its data once none
-// has App Data there. app_databases.server names the server of each
+// has App Data there. An App that asks for an isolated instance, or for an
+// extension the servers Apps share lack, gets a server of its own in the
+// same way. app_databases.server names the server of each
 // database: everything that touches one goes through it, and only target
 // decides where a database belongs.
 //
 // A server's name is also its service name (platform.Container) and the
 // name Apps reach it by on their own network. See
-// docs/adr/0023-apps-run-on-the-postgres-major-they-declare.md.
+// docs/adr/0023-apps-run-on-the-postgres-major-they-declare.md and
+// docs/adr/0029-an-app-may-have-a-postgres-instance-of-its-own.md.
 
 // SharedServer is the name of the platform's shared PostgreSQL server.
 const SharedServer = "postgres"
@@ -48,14 +53,32 @@ func (e *PostgresTooNewError) Error() string {
 
 // pgServer is a PostgreSQL server that answers.
 type pgServer struct {
-	name  string
-	major int
+	name string
 	// db is signed in as the Hub's role.
 	db *pgxpool.Pool
 }
 
+// Server is a PostgreSQL server Apps' databases are on.
+type Server struct {
+	Name  string
+	Major int
+	// AppID is the App whose isolated instance it is, or "" for a server
+	// Apps share.
+	AppID string
+}
+
+func (s Server) placement() Placement { return Placement{Major: s.Major, Isolated: s.AppID != ""} }
+
 // versionServer names the server the Hub runs for a major.
 func versionServer(major int) string { return SharedServer + strconv.Itoa(major) }
+
+// isolatedServer names the App's own server of a major. It names a folder
+// for a socket too, whose path may have 107 characters at most, so it has a
+// hash of the App's id, not the id.
+func isolatedServer(appID string, major int) string {
+	sum := sha256.Sum256([]byte(appID))
+	return versionServer(major) + "-" + hex.EncodeToString(sum[:6])
+}
 
 func (p *Provisioner) sharedMajor(ctx context.Context) (int, error) {
 	var major int
@@ -63,65 +86,74 @@ func (p *Provisioner) sharedMajor(ctx context.Context) (int, error) {
 	return major, err
 }
 
-// serverFor returns the name of the server Apps share for a major.
-func (p *Provisioner) serverFor(ctx context.Context, major int) (string, error) {
+// serverFor returns the App's server of this placement: one Apps share, or
+// its own. Major 0 means the shared server's.
+func (p *Provisioner) serverFor(ctx context.Context, appID string, at Placement) (Server, error) {
 	shared, err := p.sharedMajor(ctx)
 	if err != nil {
-		return "", err
+		return Server{}, err
 	}
-	if major == shared {
-		return SharedServer, nil
+	if at.Major == 0 {
+		at.Major = shared
 	}
-	if p.cfg.Servers == nil || p.cfg.Servers.Image(major) == "" {
-		return "", fmt.Errorf("%w: PostgreSQL %d is not available", ErrUnsupported, major)
+	if at.Major == shared && !at.Isolated {
+		return Server{Name: SharedServer, Major: shared}, nil
 	}
-	return versionServer(major), nil
+	if p.cfg.Servers == nil || p.cfg.Servers.Image(at) == "" {
+		if at.Isolated {
+			return Server{}, fmt.Errorf("%w: an isolated PostgreSQL %d is not available", ErrUnsupported, at.Major)
+		}
+		return Server{}, fmt.Errorf("%w: PostgreSQL %d is not available", ErrUnsupported, at.Major)
+	}
+	if at.Isolated {
+		return Server{Name: isolatedServer(appID, at.Major), Major: at.Major, AppID: appID}, nil
+	}
+	return Server{Name: versionServer(at.Major), Major: at.Major}, nil
 }
 
-// majorOf returns the major of the server called name.
-func (p *Provisioner) majorOf(ctx context.Context, name string) (int, error) {
+// serverNamed returns the listed server called name.
+func (p *Provisioner) serverNamed(ctx context.Context, name string) (Server, error) {
+	s := Server{Name: name}
+	var err error
 	if name == SharedServer {
-		return p.sharedMajor(ctx)
+		s.Major, err = p.sharedMajor(ctx)
+		return s, err
 	}
-	var major int
-	err := p.db.QueryRow(ctx, `SELECT major FROM postgres_servers WHERE name = $1`, name).Scan(&major)
+	err = p.db.QueryRow(ctx, `SELECT major, coalesce(app_id, '') FROM postgres_servers WHERE name = $1`, name).Scan(&s.Major, &s.AppID)
 	if err != nil {
-		return 0, fmt.Errorf("provisioner: PostgreSQL server %s: %w", name, err)
+		return s, fmt.Errorf("provisioner: PostgreSQL server %s: %w", name, err)
 	}
-	return major, nil
+	return s, nil
 }
 
-// target returns where the App's database d belongs: its server and that
-// server's major. New databases go to a server of the declared major, or
-// the shared one when none is declared. One the App has already moves only
-// up, to a newer major its package declares: PostgreSQL cannot be relied
-// on to load a dump into an older one.
-func (p *Provisioner) target(ctx context.Context, appID string, d apppackage.Database) (string, int, error) {
-	want := 0
-	if d.Version != "" {
-		var err error
-		if want, err = strconv.Atoi(d.Version); err != nil {
-			return "", 0, fmt.Errorf("%w: PostgreSQL %q", ErrUnsupported, d.Version)
-		}
+// target returns the server the App's database d belongs on. A new one goes
+// where its package asks. One the App has already moves only up, to a newer
+// major its package declares, since PostgreSQL cannot be relied on to load a
+// dump into an older one; and it moves to an isolated instance but not back,
+// since the shared servers may lack what it came to use there.
+func (p *Provisioner) target(ctx context.Context, appID string, d apppackage.Database) (Server, error) {
+	want, err := declaredPlacement(d)
+	if err != nil {
+		return Server{}, err
 	}
-	var current string
-	err := p.db.QueryRow(ctx, `SELECT server FROM app_databases WHERE app_id = $1 AND name = $2`, appID, d.Name).Scan(&current)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		if want == 0 {
-			current = SharedServer
-		}
-	case err != nil:
-		return "", 0, err
+	var name string
+	err = p.db.QueryRow(ctx, `SELECT server FROM app_databases WHERE app_id = $1 AND name = $2`, appID, d.Name).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p.serverFor(ctx, appID, want)
 	}
-	if current != "" {
-		major, err := p.majorOf(ctx, current)
-		if err != nil || want <= major {
-			return current, major, err
-		}
+	if err != nil {
+		return Server{}, err
 	}
-	name, err := p.serverFor(ctx, want)
-	return name, want, err
+	current, err := p.serverNamed(ctx, name)
+	if err != nil {
+		return Server{}, err
+	}
+	have := current.placement()
+	want = Placement{Major: max(want.Major, have.Major), Isolated: want.Isolated || have.Isolated}
+	if want == have {
+		return current, nil
+	}
+	return p.serverFor(ctx, appID, want)
 }
 
 // PullServers fetches the images of the PostgreSQL servers the App's needs
@@ -131,12 +163,12 @@ func (p *Provisioner) PullServers(ctx context.Context, appID string, needs apppa
 		if d.Engine != "postgres" {
 			continue
 		}
-		name, major, err := p.target(ctx, appID, d)
+		s, err := p.target(ctx, appID, d)
 		if err != nil {
 			return err
 		}
-		if name != SharedServer {
-			if err := p.cfg.Servers.Pull(ctx, major); err != nil {
+		if s.Name != SharedServer {
+			if err := p.cfg.Servers.Pull(ctx, s.placement()); err != nil {
 				return err
 			}
 		}
@@ -147,8 +179,7 @@ func (p *Provisioner) PullServers(ctx context.Context, appID string, needs apppa
 // server returns the server called name, starting it if it is not running.
 func (p *Provisioner) server(ctx context.Context, name string) (*pgServer, error) {
 	if name == SharedServer {
-		major, err := p.sharedMajor(ctx)
-		return &pgServer{name: name, major: major, db: p.db}, err
+		return &pgServer{name: name, db: p.db}, nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -164,11 +195,11 @@ func (p *Provisioner) startLocked(ctx context.Context, name string) (*pgServer, 
 	if p.cfg.Servers == nil {
 		return nil, fmt.Errorf("%w: this Hub runs only its shared one", ErrServerDown)
 	}
-	major, err := p.majorOf(ctx, name)
+	listed, err := p.serverNamed(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.cfg.Servers.Start(ctx, name, major); err != nil {
+	if err := p.cfg.Servers.Start(ctx, listed); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrServerDown, err)
 	}
 	if s := p.servers[name]; s != nil {
@@ -189,7 +220,7 @@ func (p *Provisioner) startLocked(ctx context.Context, name string) (*pgServer, 
 		db.Close()
 		return nil, fmt.Errorf("%w: %w", ErrServerDown, err)
 	}
-	s := &pgServer{name: name, major: major, db: db}
+	s := &pgServer{name: name, db: db}
 	p.servers[name] = s
 	return s, nil
 }
@@ -205,15 +236,16 @@ func (p *Provisioner) existing(ctx context.Context, name string) (*pgServer, err
 	return p.server(ctx, name)
 }
 
-// withServer runs f on the server called name, of this major, listing and
-// starting it if need be, and keeps it from being removed meanwhile. The
-// server goes after f if nothing is on it.
-func (p *Provisioner) withServer(ctx context.Context, name string, major int, f func(*pgServer) error) error {
+// withServer runs f on the server, listing and starting it if need be, and
+// keeps it from being removed meanwhile. The server goes after f if nothing
+// is on it.
+func (p *Provisioner) withServer(ctx context.Context, on Server, f func(*pgServer) error) error {
+	name := on.Name
 	if name != SharedServer {
 		if err := func() error {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			if err := p.listLocked(ctx, name, major); err != nil {
+			if err := p.listLocked(ctx, on); err != nil {
 				return err
 			}
 			p.using[name]++
@@ -235,11 +267,12 @@ func (p *Provisioner) withServer(ctx context.Context, name string, major int, f 
 	return f(s)
 }
 
-func (p *Provisioner) listLocked(ctx context.Context, name string, major int) error {
-	if name == SharedServer {
+func (p *Provisioner) listLocked(ctx context.Context, s Server) error {
+	if s.Name == SharedServer {
 		return nil
 	}
-	_, err := p.db.Exec(ctx, `INSERT INTO postgres_servers (name, major) VALUES ($1, $2) ON CONFLICT DO NOTHING`, name, major)
+	_, err := p.db.Exec(ctx, `INSERT INTO postgres_servers (name, major, app_id) VALUES ($1, $2, nullif($3, '')) ON CONFLICT DO NOTHING`,
+		s.Name, s.Major, s.AppID)
 	return err
 }
 
@@ -322,6 +355,9 @@ func (p *Provisioner) provisionPostgres(ctx context.Context, appID string, d app
 	if err != nil {
 		return nil, ServerLink{}, err
 	}
+	if err := p.createExtensions(ctx, server.Name, database, role, password, d.Extensions); err != nil {
+		return nil, ServerLink{}, err
+	}
 	link := p.postgresLink(server)
 	u := url.URL{
 		Scheme:   "postgres",
@@ -333,11 +369,37 @@ func (p *Provisioner) provisionPostgres(ctx context.Context, appID string, d app
 	return connectionEnv("OLLINONE_POSTGRES_"+envName(d.Name)+"_", u, database, role, password), link, nil
 }
 
-// createPostgres returns the name of the server the database is on.
-func (p *Provisioner) createPostgres(ctx context.Context, appID string, d apppackage.Database, database, role, password string) (string, error) {
-	target, major, err := p.target(ctx, appID, d)
+// createExtensions adds the extensions the App's package declares to its
+// database. It signs in as the App does: the database is the App's to
+// shape, so the Hub's own role runs nothing in it.
+func (p *Provisioner) createExtensions(ctx context.Context, server, database, role, password string, extensions []string) error {
+	if len(extensions) == 0 {
+		return nil
+	}
+	s, err := p.server(ctx, server)
 	if err != nil {
-		return "", err
+		return err
+	}
+	cc := s.db.Config().ConnConfig
+	cc.Database, cc.User, cc.Password = database, role, password
+	conn, err := pgx.ConnectConfig(ctx, cc)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	for _, ext := range extensions {
+		if _, err := conn.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS `+ident(ext)); err != nil {
+			return fmt.Errorf("extension %s: %w", ext, err)
+		}
+	}
+	return nil
+}
+
+// createPostgres returns the server the database is on.
+func (p *Provisioner) createPostgres(ctx context.Context, appID string, d apppackage.Database, database, role, password string) (Server, error) {
+	target, err := p.target(ctx, appID, d)
+	if err != nil {
+		return Server{}, err
 	}
 	var pending bool
 	var current string
@@ -345,14 +407,14 @@ func (p *Provisioner) createPostgres(ctx context.Context, appID string, d apppac
 		appID, d.Name).Scan(&pending, &current)
 	switch {
 	case err == nil && !pending:
-		if target != current {
-			if err := p.movePostgres(ctx, appID, d.Name, current, database, major); err != nil {
-				return "", fmt.Errorf("moving it to PostgreSQL %d: %w", major, err)
+		if target.Name != current {
+			if err := p.movePostgres(ctx, appID, d.Name, current, database, target.placement()); err != nil {
+				return Server{}, fmt.Errorf("moving it to PostgreSQL server %s: %w", target.Name, err)
 			}
 		}
-		s, err := p.server(ctx, target)
+		s, err := p.server(ctx, target.Name)
 		if err != nil {
-			return "", err
+			return Server{}, err
 		}
 		// Kept App Data: let the role sign in again (Release stopped it)
 		// with the password the Secrets module holds, which is the role's
@@ -360,30 +422,30 @@ func (p *Provisioner) createPostgres(ctx context.Context, appID string, d apppac
 		_, err = s.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s LOGIN PASSWORD %s`, ident(role), literal(password)))
 		return target, err
 	case err == nil:
-		return "", errUnfinished
+		return Server{}, errUnfinished
 	case !errors.Is(err, pgx.ErrNoRows):
-		return "", err
+		return Server{}, err
 	}
 	// Record it first, so a failure halfway still leaves a pending row for
 	// DropPending to find, and its server is not removed as unused.
 	if err := func() error {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if err := p.listLocked(ctx, target, major); err != nil {
+		if err := p.listLocked(ctx, target); err != nil {
 			return err
 		}
 		_, err := p.db.Exec(ctx, `INSERT INTO app_databases (app_id, name, engine, database, role, pending, server)
-			VALUES ($1, $2, 'postgres', $3, $4, true, $5)`, appID, d.Name, database, role, target)
+			VALUES ($1, $2, 'postgres', $3, $4, true, $5)`, appID, d.Name, database, role, target.Name)
 		return err
 	}(); err != nil {
-		return "", err
+		return Server{}, err
 	}
-	s, err := p.server(ctx, target)
+	s, err := p.server(ctx, target.Name)
 	if err != nil {
-		return "", err
+		return Server{}, err
 	}
 	if _, err := s.db.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD %s`, ident(role), literal(password))); err != nil {
-		return "", err
+		return Server{}, err
 	}
 	return target, s.createDatabase(ctx, database, role)
 }
@@ -457,11 +519,11 @@ func (p *Provisioner) load(ctx context.Context, s *pgServer, database string, du
 }
 
 // RestorePostgres puts the dump in place of the App's database called
-// name, on a server of the major it was taken on (0 if unknown: where the
-// database is now). It is loaded into a new database first, as the App's
+// name, on a server of the placement it was taken on (Major 0 if unknown:
+// where the database is now). It is loaded into a new database first, as the App's
 // role, so a failed load leaves the App's database as it was. Provision
 // must open the App's databases again before the App may use them.
-func (p *Provisioner) RestorePostgres(ctx context.Context, appID, name string, major int, dump io.Reader) error {
+func (p *Provisioner) RestorePostgres(ctx context.Context, appID, name string, taken Placement, dump io.Reader) error {
 	if err := p.dropOtherCopy(ctx, appID, name); err != nil {
 		return err
 	}
@@ -470,17 +532,17 @@ func (p *Provisioner) RestorePostgres(ctx context.Context, appID, name string, m
 		WHERE app_id = $1 AND name = $2 AND NOT pending`, appID, name).Scan(&current, &database, &role); err != nil {
 		return err
 	}
-	target := current
-	now, err := p.majorOf(ctx, current)
+	on, err := p.serverNamed(ctx, current)
 	if err != nil {
 		return err
 	}
-	if major == 0 || major == now {
-		major = now
-	} else if target, err = p.serverFor(ctx, major); err != nil {
-		return err
+	if taken.Major != 0 && taken != on.placement() {
+		if on, err = p.serverFor(ctx, appID, taken); err != nil {
+			return err
+		}
 	}
-	return p.withServer(ctx, target, major, func(s *pgServer) error {
+	target := on.Name
+	return p.withServer(ctx, on, func(s *pgServer) error {
 		if target != current {
 			// Recorded first, so that whatever stops this, the copy that is
 			// not the App's goes. Should removing it fail here, EnsureServers
@@ -518,15 +580,15 @@ func (p *Provisioner) RestorePostgres(ctx context.Context, appID, name string, m
 }
 
 // movePostgres moves the App's database from the server called from to one
-// of a newer major.
-func (p *Provisioner) movePostgres(ctx context.Context, appID, name, from, database string, major int) error {
+// of another placement.
+func (p *Provisioner) movePostgres(ctx context.Context, appID, name, from, database string, to Placement) error {
 	out, in := io.Pipe()
 	dumped := make(chan struct{})
 	go func() {
 		defer close(dumped)
 		in.CloseWithError(p.DumpPostgres(ctx, from, database, in))
 	}()
-	err := p.RestorePostgres(ctx, appID, name, major, out)
+	err := p.RestorePostgres(ctx, appID, name, to, out)
 	out.Close() // ends a dump nobody reads any more
 	<-dumped
 	return err
@@ -560,17 +622,16 @@ func (p *Provisioner) dropOtherCopy(ctx context.Context, appID, name string) err
 // scratchDatabase is the database TestLoad loads dumps into.
 const scratchDatabase = "ollinone_test_restore"
 
-// TestLoad loads the dump into a scratch database on a server of the major
-// it was taken on (0 if unknown: the shared server), then drops it.
-func (p *Provisioner) TestLoad(ctx context.Context, major int, dump io.Reader) error {
-	name := SharedServer
-	if major != 0 {
-		var err error
-		if name, err = p.serverFor(ctx, major); err != nil {
-			return err
-		}
+// TestLoad loads the App's dump into a scratch database on a server of the
+// placement it was taken on (Major 0 if unknown: the shared server), then
+// drops it. A dump from an isolated instance goes to the App's own, never
+// one that holds other Apps' data.
+func (p *Provisioner) TestLoad(ctx context.Context, appID string, taken Placement, dump io.Reader) error {
+	on, err := p.serverFor(ctx, appID, taken)
+	if err != nil {
+		return err
 	}
-	return p.withServer(ctx, name, major, func(s *pgServer) error {
+	return p.withServer(ctx, on, func(s *pgServer) error {
 		if err := s.dropDatabase(ctx, scratchDatabase); err != nil {
 			return err
 		}
@@ -600,11 +661,16 @@ type ServerLink struct {
 	Alias string
 }
 
-func (p *Provisioner) postgresLink(server string) ServerLink {
-	if server == SharedServer {
-		return ServerLink{Service: server, Alias: p.cfg.PostgresHost}
+func (p *Provisioner) postgresLink(s Server) ServerLink {
+	link := ServerLink{Service: s.Name, Alias: s.Name}
+	switch {
+	case s.Name == SharedServer:
+		link.Alias = p.cfg.PostgresHost
+	case s.AppID != "":
+		// App Packages may not give an image this name (pkg/apppackage).
+		link.Alias = versionServer(s.Major) + "-isolated"
 	}
-	return ServerLink{Service: server, Alias: server}
+	return link
 }
 
 func (p *Provisioner) redisLink() ServerLink {
@@ -615,13 +681,16 @@ func (p *Provisioner) redisLink() ServerLink {
 // database on, by App id.
 func (p *Provisioner) Links(ctx context.Context) (map[string][]ServerLink, error) {
 	out := map[string][]ServerLink{}
-	rows, err := p.db.Query(ctx, `SELECT DISTINCT app_id, server FROM app_databases WHERE NOT pending ORDER BY 1, 2`)
+	rows, err := p.db.Query(ctx, `SELECT DISTINCT d.app_id, d.server, coalesce(s.major, 0), coalesce(s.app_id, '')
+		FROM app_databases d LEFT JOIN postgres_servers s ON s.name = d.server
+		WHERE NOT d.pending ORDER BY 1, 2`)
 	if err != nil {
 		return nil, err
 	}
-	var appID, server string
-	if _, err := pgx.ForEachRow(rows, []any{&appID, &server}, func() error {
-		out[appID] = append(out[appID], p.postgresLink(server))
+	var appID string
+	var on Server
+	if _, err := pgx.ForEachRow(rows, []any{&appID, &on.Name, &on.Major, &on.AppID}, func() error {
+		out[appID] = append(out[appID], p.postgresLink(on))
 		return nil
 	}); err != nil {
 		return nil, err

@@ -42,7 +42,8 @@ type Config struct {
 	PostgresHost string
 	PostgresPort int
 
-	// Servers runs PostgreSQL servers of other majors than the shared one.
+	// Servers runs PostgreSQL servers of other majors than the shared one,
+	// and isolated instances.
 	// Nil means the Hub has none, and Apps that need one are refused.
 	Servers PostgresServers
 
@@ -117,12 +118,12 @@ func (p *Provisioner) Check(ctx context.Context, needs apppackage.Needs) error {
 			return fmt.Errorf("%w: this Hub has no Redis server", ErrUnsupported)
 		case d.Engine != "postgres" && d.Engine != "redis":
 			return fmt.Errorf("%w: %s databases are not available", ErrUnsupported, d.Engine)
-		case d.Engine == "postgres" && d.Version != "":
-			major, err := strconv.Atoi(d.Version)
+		case d.Engine == "postgres":
+			want, err := declaredPlacement(d)
 			if err != nil {
-				return fmt.Errorf("%w: PostgreSQL %q", ErrUnsupported, d.Version)
+				return err
 			}
-			if _, err := p.serverFor(ctx, major); err != nil {
+			if _, err := p.serverFor(ctx, "", want); err != nil {
 				return err
 			}
 		}

@@ -44,6 +44,11 @@ All three options offer Hub Restore before creating accounts.
   `<project>-postgres<major>` (container and volume, labelled
   `ollinone.platform=postgres<major>`) while any App has App Data there. See
   `docs/adr/0023-apps-run-on-the-postgres-major-they-declare.md`.
+  An App that asks for an isolated instance, or for an extension the other
+  servers lack, gets a server of its own,
+  `<project>-postgres<major>-<hash of the App's id>`. The label
+  `ollinone.isolated-for` on its container and volume names the App. See
+  `docs/adr/0029-an-app-may-have-a-postgres-instance-of-its-own.md`.
 - **Backups** are restic snapshots, encrypted with the backup encryption key from
   the Recovery Kit (kept next to the secrets key in the `hub-secrets` volume),
   written to the `<project>-backups` volume on the Hub's disk. Each night the
@@ -93,6 +98,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
 | `OLLINONE_POSTGRES_16_IMAGE` / `OLLINONE_POSTGRES_17_IMAGE` | pinned in the Hub | The image the Hub runs a PostgreSQL server of that major from, when an App needs it and the shared server is another major. |
+| `OLLINONE_POSTGRES_16_ISOLATED_IMAGE` / `OLLINONE_POSTGRES_17_ISOLATED_IMAGE` | pinned in the Hub | The image of Apps' isolated PostgreSQL instances of that major. It must have pgvector, and the C library of the image before it: PostgreSQL's data does not move between Alpine and Debian images. |
 | `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; also used locally unless a Tunnel domain is selected. |
 | `OLLINONE_OFFICIAL_SOURCE_KEY` / `OLLINONE_COMMUNITY_SOURCE_KEY` | unset | Trusted Minisign Ed25519 public key for each Source, base64 line only. Obtain independently from the maintainer. An unset key prevents that Source from listing Apps. [Sign and migrate packages](../docs/app-package.md#publishing-a-signed-package) before upgrading. |
 | `OLLINONE_OFFICIAL_SOURCE` / `OLLINONE_COMMUNITY_SOURCE` | OllinOne's fixed addresses (see `internal/sources`) | Git URLs of the Sources the Shop lists; `off` leaves one out. A path on the Hub's disk must be a bare repository. |

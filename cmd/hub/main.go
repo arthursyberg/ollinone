@@ -127,7 +127,8 @@ func run(log *slog.Logger) error {
 	hubRole := db.Config().ConnConfig
 	servers, err := provisioner.NewDockerServers(provisioner.ServersConfig{
 		Instance: cfg.Instance, Network: cfg.PlatformNetwork, SocketDir: hubRole.Host,
-		User: hubRole.User, Password: hubRole.Password, Images: cfg.PostgresImages, Log: log,
+		User: hubRole.User, Password: hubRole.Password, Log: log,
+		Images: cfg.PostgresImages, IsolatedImages: cfg.IsolatedPostgresImages,
 	})
 	if err != nil {
 		return err
