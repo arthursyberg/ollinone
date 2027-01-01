@@ -90,6 +90,11 @@ type config struct {
 	// OLLINONE_DISK_RECOVERY_KEY_FILE: the data disk's recovery key, left by
 	// the Core installer for the Recovery Kit; absent off a Core.
 	DiskRecoveryKeyFile string
+	// OLLINONE_DISK_ENCRYPTION: who manages the encryption of the data disk.
+	// "core" (the default, as a Core installed before this setting says
+	// nothing) puts its recovery key in the Recovery Kit; "host", where the
+	// machine's own administrator does, never does.
+	CoreManagesDisk bool
 	// OLLINONE_SSH_KEY_FILE: where the Hub writes the SSH key for repairs,
 	// in the Core directory its sshd reads; off a Core, a volume nothing
 	// reads.
@@ -192,6 +197,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 				return c, fmt.Errorf("%s must be a Minisign Ed25519 public key", name)
 			}
 		}
+	}
+	switch v := get("OLLINONE_DISK_ENCRYPTION", "core"); v {
+	case "core", "host":
+		c.CoreManagesDisk = v == "core"
+	default:
+		return c, errors.New("OLLINONE_DISK_ENCRYPTION is neither core nor host")
 	}
 	if c.PlatformNetwork == "" {
 		c.PlatformNetwork = c.Instance + "_hub"
