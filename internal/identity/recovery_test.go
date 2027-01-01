@@ -46,7 +46,7 @@ func household(t *testing.T) (*identity.Service, *pgxpool.Pool, identity.Session
 	if err := s.ConfirmSecondFactor(t.Context(), session.User, totp.Code(secret, time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	return s, db, session, p.RecoveryKit.RecoveryCode
+	return s, db, session.Session, p.RecoveryKit.RecoveryCode
 }
 
 func wantErr(t *testing.T, what string, got, want error) {
@@ -76,7 +76,7 @@ func TestThePrintedCodeAloneResetsTheSoleAdmin(t *testing.T) {
 	}
 	// Until the new code is typed back nothing changed: an interrupted
 	// recovery leaves the page in the household's hands working.
-	if _, err := s.SessionUser(ctx, old.Token); err != nil {
+	if _, err := s.SessionUser(ctx, old.Token, ""); err != nil {
 		t.Fatalf("the Admin was signed out by an unfinished recovery: %v", err)
 	}
 	_, err = s.SignIn(ctx, identity.Credentials{Username: "operator", Password: newPassword})
@@ -96,10 +96,10 @@ func TestThePrintedCodeAloneResetsTheSoleAdmin(t *testing.T) {
 	if session.User.ID != old.User.ID || session.User.Role != identity.RoleAdmin || session.User.SecondFactor {
 		t.Fatalf("recovery signed in %+v, want the same Admin without a second factor", session.User)
 	}
-	if u, err := s.SessionUser(ctx, session.Token); err != nil || u.SecondFactor {
+	if u, err := s.SessionUser(ctx, session.Token, ""); err != nil || u.SecondFactor {
 		t.Fatalf("recovered session: %+v %v", u, err)
 	}
-	_, err = s.SessionUser(ctx, old.Token)
+	_, err = s.SessionUser(ctx, old.Token, "")
 	wantErr(t, "a session from before", err, identity.ErrNoSession)
 	_, err = s.SignIn(ctx, identity.Credentials{Username: "operator", Password: adminPassword})
 	wantErr(t, "the old password", err, identity.ErrBadCredentials)
@@ -110,7 +110,7 @@ func TestThePrintedCodeAloneResetsTheSoleAdmin(t *testing.T) {
 	if err := s.CheckRecoveryCode(ctx, p.RecoveryCode); err != nil {
 		t.Fatalf("the new code: %v", err)
 	}
-	users, err := s.ListUsers(ctx)
+	users, err := s.ListUsers(ctx, "")
 	if err != nil || len(users) != 2 {
 		t.Fatalf("recovery changed who is on the Hub: %+v %v", users, err)
 	}
@@ -154,7 +154,7 @@ func TestTheAdminMakesANewRecoveryKit(t *testing.T) {
 	if err := s.CheckRecoveryCode(ctx, p.RecoveryCode); err != nil {
 		t.Fatalf("the new Kit: %v", err)
 	}
-	if _, err := s.SessionUser(ctx, admin.Token); err != nil {
+	if _, err := s.SessionUser(ctx, admin.Token, ""); err != nil {
 		t.Fatalf("a new Kit signed the Admin out: %v", err)
 	}
 }

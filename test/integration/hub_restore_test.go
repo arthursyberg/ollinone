@@ -278,7 +278,7 @@ func TestAHubRestoredOntoANewDomainBringsItsAppsBackThere(t *testing.T) {
 		t.Fatalf("personal arrives at the App as %+v, want %+v", got, personalInApp)
 	}
 	bo := fresh.Client(t)
-	wantStatus(t, "bo signing in", signIn(bo, map[string]string{"username": "bo", "password": "bo's long password"}), http.StatusOK)
+	wantStatus(t, "bo signing in", signInAs(t, bo, "bo", "bo's long password"), http.StatusOK)
 	if got := continueToAppAt(t, bo, newDomain, openAppAt(t, bo, newDomain)); got.Username != "bo" {
 		t.Fatalf("bo arrives at the App as %+v", got)
 	}

@@ -22,7 +22,7 @@ const pollEvery = 60_000;
 export function AlertsProvider({ children }: { children: React.ReactNode }) {
   const user = useUser();
   // Admin screens, Alerts included, open only with a second factor.
-  const canSee = user.role === "admin" && user.secondFactor;
+  const canSee = user.role === "admin" && user.enrolled;
   const [alerts, setAlerts] = React.useState<Alert[] | null>(null);
   const reload = React.useCallback(async () => {
     if (!canSee) return setAlerts(null);

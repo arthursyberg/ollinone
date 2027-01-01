@@ -200,7 +200,7 @@ func TestAUserNotSignedInIsSentToTheHubAndBack(t *testing.T) {
 	// nobody in.
 	wantError(t, "finishing another browser's sign-in", admin.Post("/api/v1/app-sign-in", map[string]string{"request": request}),
 		http.StatusNotFound, "sign_in_request_invalid")
-	wantStatus(t, "sign in as bo", signIn(browser, map[string]string{"username": "bo", "password": password}), http.StatusOK)
+	wantStatus(t, "sign in as bo", signInAs(t, browser, "bo", password), http.StatusOK)
 	if who := continueToApp(t, browser, request); who.Username != "bo" || who.UserinfoUsername != "bo" {
 		t.Fatalf("the App sees %+v, want bo", who)
 	}

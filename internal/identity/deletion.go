@@ -83,6 +83,8 @@ func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID int64) error {
 		`DELETE FROM oidc_refresh_tokens WHERE user_id = $1`,
 		`DELETE FROM oidc_auth_requests WHERE user_id = $1`,
 		`DELETE FROM password_resets WHERE user_id = $1`,
+		`DELETE FROM sign_in_links WHERE user_id = $1`,
+		`DELETE FROM passkey_challenges WHERE user_id = $1`,
 	} {
 		if _, err := tx.Exec(ctx, q, userID); err != nil {
 			return err
@@ -91,8 +93,9 @@ func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID int64) error {
 	return nil
 }
 
-// UndoDeletion brings a deleted User back while the undo window is open. They sign in again as before.
-func (s *Service) UndoDeletion(ctx context.Context, userID int64) (UserInfo, error) {
+// UndoDeletion brings a deleted User back while the undo window is open.
+// They sign in again as before. domain is as in ListUsers.
+func (s *Service) UndoDeletion(ctx context.Context, userID int64, domain string) (UserInfo, error) {
 	var u UserInfo
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var open bool
@@ -111,8 +114,9 @@ func (s *Service) UndoDeletion(ctx context.Context, userID int64) (UserInfo, err
 			return err
 		}
 		return tx.QueryRow(ctx, `UPDATE users SET deleted_at = NULL, role = 'user' WHERE id = $1
-			RETURNING username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at`,
-			userID).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
+			RETURNING username, role, totp_secret IS NOT NULL,
+				EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = users.id AND p.domain = $2), created_at, last_sign_in_at`,
+			userID, domain).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.Passkey, &u.CreatedAt, &u.LastSignInAt)
 	})
 	return u, err
 }

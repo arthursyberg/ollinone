@@ -2,7 +2,7 @@ import "./index.css";
 
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
 
 import { AppShell } from "@/components/app-shell";
 import { Loading } from "@/components/flow-screen";
@@ -22,6 +22,7 @@ const AlertsPage = lazyScreen(() => import("@/routes/alerts-page"), "AlertsPage"
 const AppPage = lazyScreen(() => import("@/routes/apps"), "AppPage");
 const AppsPage = lazyScreen(() => import("@/routes/apps"), "AppsPage");
 const BackupsPage = lazyScreen(() => import("@/routes/backups-page"), "BackupsPage");
+const EnrollPage = lazyScreen(() => import("@/routes/enroll"), "EnrollPage");
 const JoinPage = lazyScreen(() => import("@/routes/join"), "JoinPage");
 const RecoverPage = lazyScreen(() => import("@/routes/recover"), "RecoverPage");
 const RecoveryKitPage = lazyScreen(() => import("@/routes/recovery-kit"), "RecoveryKitPage");
@@ -39,7 +40,10 @@ const UsersPage = lazyScreen(() => import("@/routes/users"), "UsersPage");
 
 function App() {
   const { session } = useSession();
+  const { pathname } = useLocation();
   if (session.state === "signed-in" && session.user.legacyAdmin) return <AdminMigration />;
+  // First-run setup has its own last steps before the Admin gets here.
+  if (session.state === "signed-in" && !session.user.enrolled && pathname !== "/setup") return <EnrollPage />;
   return (
     <Routes>
       {/* Full-screen flows. */}

@@ -52,6 +52,14 @@ _Avoid_: Account, member
 The one operator login that manages a configured **Hub** and its **Apps**. It can open App configuration under `/admin`. Personal records and exports require a separate **User** login. On upgrade, the chosen former Admin verifies the **Recovery Kit** and creates that separate operator login. All former Admin logins become personal **Users**.
 _Avoid_: Owner, superuser
 
+**Passkey**:
+A sign-in kept on a **User**'s device and unlocked with its PIN, fingerprint or face, with no password to type. It works only at the **Hub** address where it was registered. The fallback is a password plus a code from an authenticator app; a password alone never signs anyone in.
+_Avoid_: Security key, biometric login, WebAuthn credential
+
+**Sign-in Link**:
+A one-time link an **Admin** hands to a **User** who has neither a **Passkey** nor an authenticator app, or lost them. With the **User**'s password it lets them in once, to set up a new one.
+_Avoid_: Magic link, enrollment link, recovery link
+
 **Restriction**:
 An **Admin**'s choice that only the **Users** they name may open an **App**. Every other **User** doesn't see the **App** on their home screen and is refused when signing in to it. Without one, every **User** may open every **App**. Kept with the **App Data**, so it holds again if the **App** is **Uninstalled** and installed again, and goes with a **Purge**.
 _Avoid_: Permission, ACL, allow list

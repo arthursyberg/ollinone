@@ -120,11 +120,6 @@ func (s *Service) CompleteNewKit(ctx context.Context, u User, token, typed strin
 	})
 }
 
-type querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // soleAdminWithCode returns the Hub's one Admin if code is the Recovery
 // Kit's. lock is " FOR UPDATE" to hold both rows, the User's first as
 // everywhere else.
