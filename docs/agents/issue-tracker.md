@@ -24,8 +24,8 @@ More than one AI builds tickets here, all signed in to GitHub as the same person
 
 | Label | Meaning |
 | --- | --- |
-| `in-progress:claude` | Claude is building it |
-| `in-progress:chatgpt` | ChatGPT is building it |
+| `in-progress:claude` | The Claude session working on `claude/kind-pascal-rhr0yw` is building it |
+| `in-progress:other-ai` | The other AI is building it |
 | `built` | Merged on the integration branch; the issue closes when its pull request merges |
 
 - **What is free**: open, `ready-for-agent`, none of these three labels, and every blocker closed or `built`. A blocker that is only `built` still counts as open in GitHub's own numbers.
