@@ -38,7 +38,7 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `changes` | No | What is new in this version; see [Updates](#updates) |
 | `dataVersion` | Yes | A whole number, 1 or more; see [Data version](#data-version). An App that stores nothing writes `1`. |
 | `images` | Yes | At least one, with exactly one marked `web: true` |
-| `images[].name` | Yes | Lower-case letters, digits and hyphens, at most 63, starting with a letter; each name once. Not `postgres` or `redis` if `needs.databases` asks for that engine: the App reaches its databases at that name. |
+| `images[].name` | Yes | Lower-case letters, digits and hyphens, at most 63, starting with a letter; each name once. Not `postgres` or `redis` if `needs.databases` asks for that engine, nor `postgres16` if it asks for PostgreSQL 16 (and so on): the App reaches its databases at that name. |
 | `images[].image` | Yes | Pinned by digest, as `name@sha256:<64 hex digits>`; see [Images](#images) |
 | `images[].web` | On one image | `true` on the image that answers at the App's address |
 | `images[].mounts` | No | List of `storage`, the name of an area in `needs.storage`, and `path`, an absolute path in the container; see [File storage](#file-storage) |
@@ -46,7 +46,7 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `web.port` | Yes | The port the web image listens on, 1 to 65535 |
 | `web.healthCheck` | Yes | A path starting with `/` |
 | `needs.databases` | No | List of `name` and `engine`, which is `postgres` or `redis`; see [Databases](#databases) |
-| `needs.databases[].version` | No | Major version. Use `16` or `17` for PostgreSQL and `9` for Valkey (engine `redis`). Omit to use the Core default. |
+| `needs.databases[].version` | No | Major version. Use `16` or `17` for PostgreSQL and `9` for Valkey (engine `redis`). Omit to use the Core default. See [Databases](#databases). |
 | `needs.databases[].isolated` | No | Set to `true` to request a separate PostgreSQL instance. |
 | `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names. Availability depends on the database image. |
 | `needs.storage`, `needs.secrets` | No | Lists of named areas and keys respectively |
@@ -163,6 +163,8 @@ After Uninstall, an Admin can separately confirm Purge by typing the App’s nam
 ### Databases
 
 The App's credentials open only its own databases. It owns its PostgreSQL databases and may create any tables it likes.
+
+A PostgreSQL database runs on the major version `needs.databases[].version` declares, or on the Core's own if it declares none. Take the host and port from the environment: a major other than the Core's has a host name of its own, such as `postgres16`. To move to a newer major, declare it in an update. The Hub moves the database while it updates the App, and rolling the update back returns it to the earlier major. A database never moves to an older major, so an App that already has one keeps it on its current major if a later version declares an older one.
 
 Redis databases are served by Valkey 9 (see [ADR 0008](adr/0008-valkey-serves-apps-redis-databases.md)), which works with any Redis client. Each is a numbered logical database on a server Apps share, and the App's user may use that database and no other, so:
 

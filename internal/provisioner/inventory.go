@@ -33,6 +33,10 @@ type PostgresDB struct {
 	Name     string
 	Database string
 	Role     string
+	// Server is the PostgreSQL server it is on (SharedServer or one the
+	// Hub runs itself), and Major that server's major version.
+	Server string
+	Major  int
 }
 
 // RedisDB is one of an App's Redis databases on the shared Valkey server.
@@ -68,13 +72,13 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return byID[id]
 	}
 
-	rows, err := p.db.Query(ctx, `SELECT app_id, name, database, role FROM app_databases WHERE NOT pending ORDER BY app_id, name`)
+	rows, err := p.db.Query(ctx, `SELECT app_id, name, database, role, server FROM app_databases WHERE NOT pending ORDER BY app_id, name`)
 	if err != nil {
 		return nil, err
 	}
 	var appID string
 	var pg PostgresDB
-	if _, err := pgx.ForEachRow(rows, []any{&appID, &pg.Name, &pg.Database, &pg.Role}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&appID, &pg.Name, &pg.Database, &pg.Role, &pg.Server}, func() error {
 		a := get(appID)
 		a.Postgres = append(a.Postgres, pg)
 		return nil
@@ -108,8 +112,17 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return nil, err
 	}
 
+	majors := map[string]int{}
 	out := make([]AppData, 0, len(byID))
 	for _, a := range byID {
+		for i, pg := range a.Postgres {
+			if majors[pg.Server] == 0 {
+				if majors[pg.Server], err = p.majorOf(ctx, pg.Server); err != nil {
+					return nil, err
+				}
+			}
+			a.Postgres[i].Major = majors[pg.Server]
+		}
 		if a.DataVersion, err = p.DataVersion(ctx, a.AppID); err != nil {
 			return nil, err
 		}
@@ -156,58 +169,44 @@ func storageClass(s apppackage.Storage) string {
 	return s.Class
 }
 
-// Engines returns the database engines each App with kept App Data has a
-// database on, as App Packages name them, by App id.
-func (p *Provisioner) Engines(ctx context.Context) (map[string][]string, error) {
-	rows, err := p.db.Query(ctx, `SELECT app_id, 'postgres' FROM app_databases WHERE NOT pending
-		UNION SELECT app_id, 'redis' FROM app_redis_databases WHERE NOT pending
-		ORDER BY 1, 2`)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string][]string{}
-	var appID, engine string
-	_, err = pgx.ForEachRow(rows, []any{&appID, &engine}, func() error {
-		out[appID] = append(out[appID], engine)
-		return nil
-	})
-	return out, err
-}
-
 // Reopen provisions the App's kept App Data again, as at install, and
-// returns the environment variables its containers receive from it. After
+// returns what its containers receive from it, storage areas aside. After
 // a restore has put back older secrets, this sets the App's database
-// passwords to match them and hands the App the restored ones.
-func (p *Provisioner) Reopen(ctx context.Context, appID string) ([]string, error) {
+// passwords to match them and hands the App the restored ones. declared is
+// what the App's package needs (empty if unknown): a database restored on
+// an older PostgreSQL major than it declares moves up again.
+func (p *Provisioner) Reopen(ctx context.Context, appID string, declared apppackage.Needs) (Provisioned, error) {
 	var needs apppackage.Needs
 	rows, err := p.db.Query(ctx, `SELECT name, 'postgres' FROM app_databases WHERE app_id = $1 AND NOT pending
 		UNION ALL SELECT name, 'redis' FROM app_redis_databases WHERE app_id = $1 AND NOT pending
 		ORDER BY 2, 1`, appID)
 	if err != nil {
-		return nil, err
+		return Provisioned{}, err
 	}
 	var name, engine string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &engine}, func() error {
-		needs.Databases = append(needs.Databases, apppackage.Database{Name: name, Engine: engine})
+		d := apppackage.Database{Name: name, Engine: engine}
+		for _, x := range declared.Databases {
+			if x.Name == name && x.Engine == engine {
+				d.Version = x.Version
+			}
+		}
+		needs.Databases = append(needs.Databases, d)
 		return nil
 	}); err != nil {
-		return nil, err
+		return Provisioned{}, err
 	}
 	rows, err = p.db.Query(ctx, `SELECT name FROM app_secrets WHERE app_id = $1 AND NOT pending AND name LIKE 'secret:%' ORDER BY name`, appID)
 	if err != nil {
-		return nil, err
+		return Provisioned{}, err
 	}
 	if _, err := pgx.ForEachRow(rows, []any{&name}, func() error {
 		needs.Secrets = append(needs.Secrets, apppackage.Secret{Name: strings.TrimPrefix(name, "secret:")})
 		return nil
 	}); err != nil {
-		return nil, err
+		return Provisioned{}, err
 	}
 	// Storage areas are only found again, never changed: their volumes
 	// are mounted as they were.
-	got, err := p.Provision(ctx, appID, needs)
-	if err != nil {
-		return nil, err
-	}
-	return got.Env, nil
+	return p.Provision(ctx, appID, needs)
 }

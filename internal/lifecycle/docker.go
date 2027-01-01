@@ -19,6 +19,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/arthursyberg/OllinOne/internal/platform"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
@@ -27,14 +28,6 @@ const (
 	labelInstance = platform.LabelInstance
 	labelApp      = platform.LabelApp
 )
-
-// databaseServers are the platform's database servers, by the engine an App
-// Package asks for: each one's Compose service, and the name Apps reach it
-// by on their own network.
-var databaseServers = map[string]struct{ service, alias string }{
-	"postgres": {"postgres", "postgres"},
-	"redis":    {"valkey", "redis"},
-}
 
 // appOOMScoreAdj makes App processes the kernel's first choice to kill
 // when the machine runs out of memory (the range is -1000 to 1000).
@@ -161,26 +154,18 @@ func (e *engine) platformContainer(ctx context.Context, service string) (string,
 }
 
 // createApp creates the App's network, joins Caddy and the database
-// servers the App needs to it, and creates and starts the App's
+// servers its App Data is on to it, and creates and starts the App's
 // containers, with each storage area mounted from the volume volumes names
 // for it. On the App's network Caddy answers to caddyAliases. The caller
 // undoes a failure with removeApp.
-func (e *engine) createApp(ctx context.Context, m *apppackage.Manifest, env []string, volumes map[string]string, caddyAliases []string) error {
+func (e *engine) createApp(ctx context.Context, m *apppackage.Manifest, env []string, volumes map[string]string, servers []provisioner.ServerLink, caddyAliases []string) error {
 	caddy, err := e.platformContainer(ctx, "caddy")
 	if err != nil {
 		return err
 	}
-	// Each database server the App needs, by Compose service, with the
-	// name the App reaches it by.
-	servers := map[string]string{}
-	for _, d := range m.Needs.Databases {
-		if s, ok := databaseServers[d.Engine]; ok {
-			servers[s.service] = s.alias
-		}
-	}
 	serverIDs := map[string]string{}
-	for service := range servers {
-		if serverIDs[service], err = e.platformContainer(ctx, service); err != nil {
+	for _, s := range servers {
+		if serverIDs[s.Service], err = e.platformContainer(ctx, s.Service); err != nil {
 			return err
 		}
 	}
@@ -197,8 +182,8 @@ func (e *engine) createApp(ctx context.Context, m *apppackage.Manifest, env []st
 	if err := e.join(ctx, nw.ID, "caddy", caddy, caddyAliases); err != nil {
 		return err
 	}
-	for service, alias := range servers {
-		if err := e.join(ctx, nw.ID, service, serverIDs[service], []string{alias}); err != nil {
+	for _, s := range servers {
+		if err := e.join(ctx, nw.ID, s.Service, serverIDs[s.Service], []string{s.Alias}); err != nil {
 			return err
 		}
 	}

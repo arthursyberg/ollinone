@@ -343,5 +343,9 @@ func TestBackupsFromBeforePartsStayRestorable(t *testing.T) {
 		if got := readNotesData(t, admin, notesURL); !sameData(got, want.data) {
 			t.Fatalf("restored to %s the App finds %+v, want %+v", want.id, got, want.data)
 		}
+		if got := hub.Compose(t, "exec", "-T", "--env", "PGPASSWORD=hub", "postgres", "psql", "--username", "hub", "--tuples-only", "--no-align",
+			"--command", "SELECT data_version FROM app_data_versions WHERE app_id = '"+notesID+"'", "hub"); strings.TrimSpace(got) != "1" {
+			t.Errorf("restored to %s the App Data has data version %q, want 1", want.id, got)
+		}
 	}
 }

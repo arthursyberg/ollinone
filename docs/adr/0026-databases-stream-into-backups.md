@@ -21,4 +21,4 @@ SQLite databases are files an App may be writing to. In storage of class `databa
 - Backups from before this have no map in `backup.json`. Their databases are files in the one snapshot, read from it the same way. An earlier Hub cannot restore a newer backup's databases.
 - An App's PostgreSQL databases are loaded beside the live ones before the App stops, and its Valkey records are read to the end once first. A backup that cannot be read leaves the App running on its data.
 - Copying a SQLite database that does not use a write-ahead log holds up its App's writes until the copy is done.
-- Every database goes through `postgresOf` to reach its server, so Apps need not share the Hub's.
+- `backup.json` records the PostgreSQL major of each database, and a dump is loaded on that major (ADR 0023). That may be on another server than the App's, where the loaded copy waits until the App stops: the server stays, and the clean-up of interrupted moves passes that copy by, until the restore puts it in place or gives up.

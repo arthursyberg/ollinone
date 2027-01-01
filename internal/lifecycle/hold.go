@@ -145,9 +145,10 @@ func (l *Lifecycle) release(ctx context.Context, appID string, done func(context
 // opens the gate even if the App does not answer: the App is then no worse
 // than before, and Watch raises an Alert for it.
 func (l *Lifecycle) resume(ctx context.Context, a installedApp) error {
-	env, err := l.data.Reopen(ctx, a.ID)
+	// With nothing declared, its databases stay on the servers they are on.
+	data, err := l.data.Reopen(ctx, a.ID, apppackage.Needs{})
 	if err == nil {
-		err = l.docker.applyEnv(ctx, a.ID, env)
+		err = l.docker.applyEnv(ctx, a.ID, data.Env)
 	}
 	if err == nil && !a.stopped {
 		if err = l.docker.startApp(ctx, a.ID); err == nil {

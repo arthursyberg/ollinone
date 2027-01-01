@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
+	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
 // Errors Restore returns before it changes anything.
@@ -72,7 +74,7 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 	if err != nil {
 		return err
 	}
-	a, err := what.app(appID)
+	a, err := b.appIn(ctx, r, snap, what, appID)
 	if err != nil {
 		return err
 	}
@@ -85,32 +87,34 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 	// backup: PostgreSQL's into new databases beside the App's, and Redis's
 	// read to the end, so a backup that cannot be read changes nothing.
 	type loaded struct {
-		server pgServer
-		db     provisioner.PostgresDB
+		name string
+		*provisioner.StagedPostgres
 	}
 	var ready []loaded
 	defer func() {
 		for _, l := range ready {
-			if err := l.server.drop(ctx, restoringName(l.db.Database)); err != nil {
+			if err := l.Discard(ctx); err != nil {
 				b.log.Error("removing a database left by a restore", "app", appID, "err", err)
 			}
 		}
 	}()
 	for _, pg := range current.Postgres {
+		if major := a.PostgresMajors[pg.Name]; major > pg.Major {
+			return &provisioner.PostgresTooNewError{Backup: major, Current: pg.Major}
+		}
+	}
+	for _, pg := range current.Postgres {
 		if !slices.Contains(a.Postgres, pg.Name) {
 			continue // the App did not have it then
 		}
-		server, err := b.postgresOf(ctx, appID, pg)
-		if err == nil {
-			path := postgresPath(appID, pg.Name)
-			dump := b.open(ctx, r, what.holding(snap, path), path)
-			err = server.load(ctx, b.docker, restoringName(pg.Database), pg.Role, dump)
-			dump.Close()
-		}
+		path := postgresPath(appID, pg.Name)
+		dump := b.open(ctx, r, what.holding(snap, path), path)
+		staged, err := b.data.StagePostgres(ctx, appID, pg.Name, a.PostgresMajors[pg.Name], dump)
+		dump.Close()
 		if err != nil {
 			return fmt.Errorf("backup: database %s: %w", pg.Name, err)
 		}
-		ready = append(ready, loaded{server, pg})
+		ready = append(ready, loaded{pg.Name, staged})
 	}
 	var redisDBs []provisioner.RedisDB
 	for _, rd := range current.Redis {
@@ -134,8 +138,8 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 			return err
 		}
 		for _, l := range ready {
-			if err := l.server.replace(ctx, l.db.Database, restoringName(l.db.Database)); err != nil {
-				return fmt.Errorf("backup: database %s: %w", l.db.Name, err)
+			if err := l.Replace(ctx); err != nil {
+				return fmt.Errorf("backup: database %s: %w", l.name, err)
 			}
 		}
 		for _, rd := range redisDBs {
@@ -205,7 +209,63 @@ func (b *Backup) readRedis(ctx context.Context, r repository, snap Snapshot, wha
 	return readRedisRecords(records, each)
 }
 
-// app returns what the backup holds of the App.
+// appIn returns what the backup holds of the App. Backups from before parts
+// say some of it in a data.json next to the App's databases instead, and the
+// oldest not at all.
+func (b *Backup) appIn(ctx context.Context, r repository, snap Snapshot, what contents, appID string) (appContents, error) {
+	a, err := what.app(appID)
+	if err != nil || len(what.Parts) > 0 {
+		return a, err
+	}
+	dir := root + "/apps/" + appID + "/data"
+	res, err := b.resticOn(ctx, r, nil, "ls", "--json", snap.ID, dir)
+	if err == nil {
+		err = res.err("ls")
+	}
+	if err != nil {
+		return a, err
+	}
+	if !listed(res.Stdout, dir+"/data.json") {
+		return a, nil
+	}
+	res, err = b.resticOn(ctx, r, nil, "dump", snap.ID, dir+"/data.json")
+	if err == nil {
+		err = res.err("dump")
+	}
+	if err != nil {
+		return a, err
+	}
+	return a, a.readDataJSON(res.Stdout)
+}
+
+// readDataJSON takes the data version and PostgreSQL majors from the
+// data.json of a backup from before parts.
+func (a *appContents) readDataJSON(raw []byte) error {
+	var info struct {
+		DataVersion    apppackage.DataVersion `json:"dataVersion"`
+		PostgresMajors map[string]int         `json:"postgresMajors"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return fmt.Errorf("backup: reading the backup's data.json: %w", err)
+	}
+	a.DataVersion, a.PostgresMajors = info.DataVersion, info.PostgresMajors
+	return nil
+}
+
+// listed reports whether restic ls, asked for JSON, named path.
+func listed(out []byte, path string) bool {
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		var node struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(line, &node) == nil && node.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// app returns what the backup's backup.json says of the App.
 func (w contents) app(appID string) (appContents, error) {
 	for _, a := range w.Apps {
 		if a.ID == appID {

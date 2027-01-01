@@ -26,9 +26,6 @@ import (
 // own state, for a backup that holds no App.
 const HubState = "hub"
 
-// scratchDatabase is the database a test restore loads dumps into.
-const scratchDatabase = "ollinone_test_restore"
-
 // TestResult is how the test of one destination went.
 type TestResult struct {
 	// Destination is its name.
@@ -161,7 +158,7 @@ func (b *Backup) testRestoreOne(ctx context.Context, r repository, snap Snapshot
 	if app == HubState {
 		return b.checkHubState(ctx, r, snap, what)
 	}
-	a, err := what.app(app)
+	a, err := b.appIn(ctx, r, snap, what, app)
 	if err != nil {
 		return err
 	}
@@ -170,22 +167,8 @@ func (b *Backup) testRestoreOne(ctx context.Context, r repository, snap Snapshot
 
 // checkApp checks an App's databases, secrets and files in the backup.
 func (b *Backup) checkApp(ctx context.Context, r repository, snap Snapshot, what contents, a appContents) error {
-	// A dump loads on the server the App's database is on. An App Purged
-	// since has none, and the Hub's will do.
-	live, err := b.liveData(ctx, a.ID)
-	if err != nil && !errors.Is(err, ErrNoAppData) {
-		return err
-	}
 	for _, name := range a.Postgres {
-		server := b.hubPostgres()
-		for _, pg := range live.Postgres {
-			if pg.Name == name {
-				if server, err = b.postgresOf(ctx, a.ID, pg); err != nil {
-					return err
-				}
-			}
-		}
-		if err := b.loadScratch(ctx, server, r, snap, what, postgresPath(a.ID, name)); err != nil {
+		if err := b.loadScratch(ctx, a.PostgresMajors[name], r, snap, what, postgresPath(a.ID, name)); err != nil {
 			return fmt.Errorf("database %s: %w", name, err)
 		}
 	}
@@ -232,7 +215,7 @@ func (b *Backup) restoreScratchFiles(ctx context.Context, r repository, snap Sna
 // checkHubState checks the Hub's state in the backup: its database loads
 // and the keys folder (the key that seals secrets) is there.
 func (b *Backup) checkHubState(ctx context.Context, r repository, snap Snapshot, what contents) error {
-	if err := b.loadScratch(ctx, b.hubPostgres(), r, snap, what, hubDump); err != nil {
+	if err := b.loadScratch(ctx, 0, r, snap, what, hubDump); err != nil {
 		return fmt.Errorf("the Hub's database: %w", err)
 	}
 	dir := filepath.Join(b.cfg.StagingDir, "test-restore")
@@ -260,12 +243,10 @@ func (b *Backup) checkHubState(ctx context.Context, r repository, snap Snapshot,
 }
 
 // loadScratch streams the dump at path in the backup into a scratch
-// database on server, then drops it.
-func (b *Backup) loadScratch(ctx context.Context, server pgServer, r repository, snap Snapshot, what contents, path string) error {
+// database on the PostgreSQL major it was taken on (0 for the shared
+// server's), then drops it.
+func (b *Backup) loadScratch(ctx context.Context, major int, r repository, snap Snapshot, what contents, path string) error {
 	dump := b.open(ctx, r, what.holding(snap, path), path)
 	defer dump.Close()
-	if err := server.load(ctx, b.docker, scratchDatabase, "", dump); err != nil {
-		return err
-	}
-	return server.drop(ctx, scratchDatabase)
+	return b.data.TestLoad(ctx, major, dump)
 }

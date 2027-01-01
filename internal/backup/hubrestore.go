@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
@@ -464,7 +465,7 @@ func (b *Backup) loadHubDatabase(ctx context.Context, databaseURL string, r repo
 		return err
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	staging := restoringName(hubDB)
+	staging := provisioner.RestoringName(hubDB)
 	tmp, db := pgx.Identifier{staging}.Sanitize(), pgx.Identifier{hubDB}.Sanitize()
 	drop := func() error {
 		_, err := conn.Exec(context.WithoutCancel(ctx), `DROP DATABASE IF EXISTS `+tmp+` WITH (FORCE)`)

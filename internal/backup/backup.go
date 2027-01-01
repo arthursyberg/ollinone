@@ -227,9 +227,12 @@ type appContents struct {
 	ID string `json:"id"`
 	// DataVersion is the shape of the App Data, 0 if unknown.
 	DataVersion apppackage.DataVersion `json:"dataVersion,omitempty"`
-	Postgres    []string               `json:"postgres"`
-	Redis       []string               `json:"redis"`
-	Storage     []string               `json:"storage"`
+	// PostgresMajors is the PostgreSQL major each database was dumped
+	// from, by name; one it does not name came from the shared server.
+	PostgresMajors map[string]int `json:"postgresMajors,omitempty"`
+	Postgres       []string       `json:"postgres"`
+	Redis          []string       `json:"redis"`
+	Storage        []string       `json:"storage"`
 	// SQLite lists the SQLite databases held as parts, not among the
 	// files of their storage area.
 	SQLite []sqliteFile `json:"sqlite,omitempty"`
@@ -507,9 +510,8 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 		return fail(err)
 	}
 	if appID == "" {
-		hub := b.hubPostgres()
 		if err := c.add(ctx, "", hubDump, func(w io.Writer) error {
-			return hub.dump(ctx, b.docker, b.db.Config().ConnConfig.Database, w)
+			return b.data.DumpPostgres(ctx, provisioner.SharedServer, b.db.Config().ConnConfig.Database, w)
 		}); err != nil {
 			return fail(fmt.Errorf("backup: the Hub's database: %w", err))
 		}
@@ -524,18 +526,15 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 		if appID != "" && a.AppID != appID {
 			continue
 		}
-		app := appContents{ID: a.AppID, DataVersion: a.DataVersion, Postgres: []string{}, Redis: []string{}, Storage: []string{}}
+		app := appContents{ID: a.AppID, DataVersion: a.DataVersion, PostgresMajors: map[string]int{}, Postgres: []string{}, Redis: []string{}, Storage: []string{}}
 		for _, pg := range a.Postgres {
-			server, err := b.postgresOf(ctx, a.AppID, pg)
-			if err == nil {
-				err = c.add(ctx, a.AppID, postgresPath(a.AppID, pg.Name), func(w io.Writer) error {
-					return server.dump(ctx, b.docker, pg.Database, w)
-				})
-			}
-			if err != nil {
+			if err := c.add(ctx, a.AppID, postgresPath(a.AppID, pg.Name), func(w io.Writer) error {
+				return b.data.DumpPostgres(ctx, pg.Server, pg.Database, w)
+			}); err != nil {
 				return fail(fmt.Errorf("backup: %s database %s: %w", a.AppID, pg.Name, err))
 			}
 			app.Postgres = append(app.Postgres, pg.Name)
+			app.PostgresMajors[pg.Name] = pg.Major
 		}
 		for _, rd := range a.Redis {
 			if b.valkey == nil {

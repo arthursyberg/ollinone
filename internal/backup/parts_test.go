@@ -84,6 +84,24 @@ func TestABackupFromBeforePartsHoldsItsOwnDatabases(t *testing.T) {
 	}
 }
 
+// Such a backup says in a data.json what the App Data was.
+func TestABackupFromBeforePartsKeepsItsDataVersionAndMajors(t *testing.T) {
+	ls := []byte(`{"struct_type":"snapshot","paths":["/ollinone"]}
+{"struct_type":"node","path":"/ollinone/apps/x/data/secrets.json"}
+{"struct_type":"node","path":"/ollinone/apps/x/data/data.json"}
+`)
+	if !listed(ls, "/ollinone/apps/x/data/data.json") || listed(ls, "/ollinone/apps/x/data") {
+		t.Error("misread restic's listing")
+	}
+	a := appContents{ID: "x"}
+	if err := a.readDataJSON([]byte(`{"dataVersion":3,"postgresMajors":{"main":16}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if a.DataVersion != 3 || a.PostgresMajors["main"] != 16 {
+		t.Errorf("read %+v", a)
+	}
+}
+
 func TestBackupsLeaveAReserveOfFreeSpace(t *testing.T) {
 	const mb, gb = 1 << 20, 1 << 30
 	for _, c := range []struct{ total, free, want int64 }{
@@ -157,18 +175,5 @@ func TestAFailedCommandSaysWhyInWords(t *testing.T) {
 		if want := "backup: backup failed (exit code 1): Fatal: no space left on device"; err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
 		}
-	}
-}
-
-// An App's databases are all loaded before any is put in place, so those
-// whose long names differ only at the end must not share one.
-func TestDatabasesBeingRestoredKeepApart(t *testing.T) {
-	long := "app_org_example_an_app_with_quite_a_long_identifier_ma_"
-	a, b := restoringName(long+"aaaaaaaa"), restoringName(long+"bbbbbbbb")
-	if a == b || len(a) > 63 || len(b) > 63 {
-		t.Fatalf("restoring into %q and %q", a, b)
-	}
-	if got := restoringName("hub"); got != "hub_restoring" {
-		t.Fatalf("restoring the Hub into %q", got)
 	}
 }
