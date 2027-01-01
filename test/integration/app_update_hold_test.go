@@ -231,7 +231,12 @@ func TestAnUpdateWhoseRecoveryPointFailsBringsTheAppBack(t *testing.T) {
 	holder := dockerRun(t, "run", "--detach", "--label", "ollinone.instance="+hub.Project(),
 		"--volume", volume+":/repo", "alpine:3.22", "sleep", "600")
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", holder).Run() })
-	_ = exec.Command("docker", "exec", holder, "dd", "if=/dev/zero", "of=/repo/full", "bs=1k").Run()
+	// dd always fails, as it only ends once the disk is full: that is what
+	// has to be checked.
+	filled, _ := exec.Command("docker", "exec", holder, "dd", "if=/dev/zero", "of=/repo/full", "bs=1k").CombinedOutput()
+	if left := dockerRun(t, "exec", holder, "stat", "-f", "-c", "%T %a", "/repo"); left != "tmpfs 0" {
+		t.Fatalf("the disk of the backups is not full, its type and free blocks are %q; dd said:\n%s", left, filled)
+	}
 
 	// The Hub stops the App, fails, and starts it again.
 	wait := startUpdate(admin, notesID, "1.1.0")
