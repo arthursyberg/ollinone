@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aead.dev/minisign"
+	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/sources"
@@ -91,6 +92,11 @@ type config struct {
 	// OLLINONE_DISK_RECOVERY_KEY_FILE: the data disk's recovery key, left by
 	// the Core installer for the Recovery Kit; absent off a Core.
 	DiskRecoveryKeyFile string
+	// OLLINONE_DISK_ENCRYPTION: who manages the encryption of the data disk.
+	// "core" (the default, as a Core installed before this setting says
+	// nothing) puts its recovery key in the Recovery Kit; "host", where the
+	// machine's own administrator does, never does.
+	CoreManagesDisk bool
 	// OLLINONE_SSH_KEY_FILE: where the Hub writes the SSH key for repairs,
 	// in the Core directory its sshd reads; off a Core, a volume nothing
 	// reads.
@@ -152,6 +158,9 @@ type config struct {
 	// separated) in which an Admin may pick a folder as a Backup
 	// Destination, such as where a drive or share is already mounted.
 	BackupHostFolders []string
+	// OLLINONE_UPDATE_RESERVE_MB: how much disk space, in MB, updating an
+	// App must leave free besides the App's recovery point; in bytes here.
+	UpdateReserve uint64
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -201,6 +210,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	for major, image := range c.PostgresImages {
 		c.PostgresImages[major] = get(fmt.Sprintf("OLLINONE_POSTGRES_%d_IMAGE", major), image)
+	}
+	switch v := get("OLLINONE_DISK_ENCRYPTION", "core"); v {
+	case "core", "host":
+		c.CoreManagesDisk = v == "core"
+	default:
+		return c, errors.New("OLLINONE_DISK_ENCRYPTION is neither core nor host")
 	}
 	if c.PlatformNetwork == "" {
 		c.PlatformNetwork = c.Instance + "_hub"
@@ -265,6 +280,14 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, errors.New("OLLINONE_BACKUP_TEST_EVERY is not a duration such as 168h")
 	}
 	c.BackupTestEvery = testEvery
+	c.UpdateReserve = backup.DefaultUpdateReserve
+	if v := get("OLLINONE_UPDATE_RESERVE_MB", ""); v != "" {
+		mb, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return c, errors.New("OLLINONE_UPDATE_RESERVE_MB is not a whole number of megabytes such as 512")
+		}
+		c.UpdateReserve = mb << 20
+	}
 	for _, f := range splitList(get("OLLINONE_BACKUP_HOST_FOLDERS", "/media,/mnt")) {
 		if !path.IsAbs(f) || path.Clean(f) != f || f == "/" {
 			return c, errors.New("OLLINONE_BACKUP_HOST_FOLDERS holds a folder that is not a full path, such as /mnt")

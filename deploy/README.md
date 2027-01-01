@@ -40,7 +40,7 @@ All three options offer Hub Restore before creating accounts.
   databases on a server of that major, which the Hub runs itself as
   `<project>-postgres<major>` (container and volume, labelled
   `ollinone.platform=postgres<major>`) while any App has App Data there. See
-  `docs/adr/0019-apps-run-on-the-postgres-major-they-declare.md`.
+  `docs/adr/0023-apps-run-on-the-postgres-major-they-declare.md`.
 - **Backups** are restic snapshots, encrypted with the backup encryption key from
   the Recovery Kit (kept next to the secrets key in the `hub-secrets` volume),
   written to the `<project>-backups` volume on the Hub's disk. Each night the
@@ -109,8 +109,10 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup to a destination before it raises an Alert. |
 | `OLLINONE_BACKUP_TEST_EVERY` | `168h` | How often each Backup Destination is checked and test-restored from, after the nightly backup. |
 | `OLLINONE_BACKUP_HOST_FOLDERS` | `/media,/mnt` | Comma-separated folders of the machine in which an Admin may pick a folder (where a drive or share is already mounted) as a Backup Destination. |
+| `OLLINONE_UPDATE_RESERVE_MB` | `512` | Disk space, in MB, that updating an App must leave free besides the App's recovery point. With less, the update is refused and the App runs on. |
 | `TZ` | *(UTC)* | The Hub's time zone, such as `America/Chicago`, for the nightly backup's time. |
-| `OLLINONE_CORE_DIR` | *(empty volume)* | Folder the Core installer leaves files in for the Hub, mounted read-only. If it holds `disk-recovery-key`, first-run setup adds that key to the Recovery Kit. A Core sets it to `/var/lib/ollinone/core`. |
+| `OLLINONE_CORE_DIR` | *(empty volume)* | Folder the Core installer leaves files in for the Hub, mounted read-only. If it holds `disk-recovery-key`, the Recovery Kit includes that key, unless `OLLINONE_DISK_ENCRYPTION` is `host`. A Core sets it to `/var/lib/ollinone/core`. |
+| `OLLINONE_DISK_ENCRYPTION` | `core` | Who manages encryption of the data disk: `core` puts its recovery key in the Recovery Kit, `host` (the machine's own administrator) never does. |
 | `OLLINONE_SSH_DIR` | *(empty volume)* | One of the two Core folders the Hub may write: it keeps the SSH key for repairs there as `authorized_keys`, which the Core's sshd reads. A Core sets it to `/var/lib/ollinone/ssh`; elsewhere nothing reads it. |
 | `OLLINONE_UPDATE_REQUEST_DIR` | *(empty volume, not used)* | The other Core folder the Hub may write: it leaves an Admin's request to update now there, which the Core takes. A Core sets it to `/var/lib/ollinone/update-request`; where it is not set, the Hub does not offer to update now. |
 | `OLLINONE_SSH_SETUP_WINDOW` | `1h` | How long after the first Admin is created first-run setup still offers its optional SSH key step, which needs no second factor. Afterwards the key is set in settings. |

@@ -44,6 +44,7 @@ services:
       OLLINONE_SOURCES_REFRESH_INTERVAL: ${OLLINONE_SOURCES_REFRESH_INTERVAL:-1h}
       OLLINONE_TRUSTED_PROXIES: caddy
       OLLINONE_DISK_RECOVERY_KEY_FILE: /run/ollinone/core/disk-recovery-key
+      OLLINONE_DISK_ENCRYPTION: ${OLLINONE_DISK_ENCRYPTION:-core}
       OLLINONE_SSH_KEY_FILE: /run/ollinone/ssh/authorized_keys
       OLLINONE_SSH_SETUP_WINDOW: ${OLLINONE_SSH_SETUP_WINDOW:-1h}
       # Empty unless a Core takes the Hub's requests to update now.
@@ -68,6 +69,7 @@ services:
       OLLINONE_BACKUP_MAX_AGE: ${OLLINONE_BACKUP_MAX_AGE:-24h}
       OLLINONE_NOTICE_RETRY_MIN: ${OLLINONE_NOTICE_RETRY_MIN:-30s}
       OLLINONE_BACKUP_TEST_EVERY: ${OLLINONE_BACKUP_TEST_EVERY:-168h}
+      OLLINONE_UPDATE_RESERVE_MB: ${OLLINONE_UPDATE_RESERVE_MB:-512}
       OLLINONE_BACKUP_HOST_FOLDERS: ${OLLINONE_BACKUP_HOST_FOLDERS:-/media,/mnt}
       TZ: ${TZ:-}
     # The Hub owns the Docker engine: it alone starts App containers.

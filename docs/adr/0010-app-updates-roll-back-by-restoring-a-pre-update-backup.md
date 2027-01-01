@@ -8,6 +8,6 @@ Each App's App Data has a recorded data version (the highest `dataVersion` that 
 
 ## Consequences
 
-- Rolling back loses what the App wrote since the update, and anything written during the few seconds between the backup and the App being stopped for the update.
+- Rolling back loses what the App wrote since the update. Nothing is written between the backup and the update: the App is held first ([ADR 0025](0025-an-app-is-held-while-it-is-updated.md)).
 - A rollback is only offered for the last update, and goes with the App's record when it is Uninstalled.
 - Apps installed before the Hub kept manifests and data versions can be updated, but their first update cannot be rolled back, and no data version guards them until then.

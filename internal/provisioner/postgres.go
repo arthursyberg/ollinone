@@ -27,7 +27,7 @@ import (
 //
 // A server's name is also its service name (platform.Container) and the
 // name Apps reach it by on their own network. See
-// docs/adr/0019-apps-run-on-the-postgres-major-they-declare.md.
+// docs/adr/0023-apps-run-on-the-postgres-major-they-declare.md.
 
 // SharedServer is the name of the platform's shared PostgreSQL server.
 const SharedServer = "postgres"

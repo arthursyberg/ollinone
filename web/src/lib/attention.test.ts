@@ -16,6 +16,7 @@ test("an App's tone", () => {
   assert.equal(appTone(status("a", "running", "unhealthy")), "bad");
   assert.equal(appTone(status("a", "restarting", "unknown")), "bad");
   assert.equal(appTone(status("a", "stopped", "unknown")), "off");
+  assert.equal(appTone(status("a", "updating", "unknown")), "off");
 });
 
 test("Alerts the Hub can do something about say what", () => {

@@ -81,6 +81,9 @@ type Config struct {
 	// HostFolders are the folders of the Core in which a folder
 	// destination (a drive or share already mounted there) may be.
 	HostFolders []string
+	// UpdateReserve is how many bytes an App update must leave free on
+	// the disk besides its recovery point.
+	UpdateReserve uint64
 }
 
 // Kinds of backup, kept as snapshot tags.
@@ -253,24 +256,6 @@ func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
 		}
 	}
 	return snap, errors.Join(failed...)
-}
-
-// TakeBeforeUpdate backs up one App's App Data now, as a PreUpdate
-// backup, to the Hub's disk only: it is the App's rollback point, not
-// part of the history kept off the machine. Retention leaves PreUpdate
-// backups alone (see ForgetBeforeUpdate), and a failure is no Alert: the
-// update it was for does not go ahead.
-func (b *Backup) TakeBeforeUpdate(ctx context.Context, appID string) (Snapshot, error) {
-	ctx = context.WithoutCancel(ctx)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	stage := filepath.Join(b.cfg.StagingDir, "snapshot")
-	defer os.RemoveAll(stage)
-	what, mounts, err := b.prepare(ctx, stage, appID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return b.backupTo(ctx, b.hubDisk(), PreUpdate, appID, what, mounts)
 }
 
 // record keeps the outcome of a backup to r and raises or clears its

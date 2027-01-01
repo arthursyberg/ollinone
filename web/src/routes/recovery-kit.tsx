@@ -1,8 +1,11 @@
 import { ShieldCheck } from "lucide-react";
+import * as React from "react";
 import { Link, Navigate, useNavigate } from "react-router";
 
-import { api } from "@/api";
+import { api, type NewKit } from "@/api";
+import { ConfirmNewCode } from "@/components/confirm-new-code";
 import { FlowScreen, Loading } from "@/components/flow-screen";
+import { FormFooter } from "@/components/form-footer";
 import { RecoveryKitSheet } from "@/components/recovery-kit-sheet";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -15,7 +18,8 @@ import { useUser } from "@/session";
 /**
  * RecoveryKitPage is /recovery-kit: it asks an Admin to add the backup key
  * to their Recovery Kit, which a Hub set up before backups existed did not
- * include, and to type it back once saved.
+ * include, and to type it back once saved. With nothing to add, it offers
+ * a whole new Kit for one that was lost or seen.
  */
 export function RecoveryKitPage() {
   const user = useUser();
@@ -42,9 +46,7 @@ function RecoveryKitPrompt() {
   const backupKey = kit.data.backupKey;
   if (kit.data.backupKeySaved || !backupKey)
     return (
-      <FlowScreen icon={ShieldCheck} title="Your Recovery Kit is up to date" lede="It holds everything needed to restore your backups.">
-        <BackHome />
-      </FlowScreen>
+      <UpToDate />
     );
 
   return (
@@ -76,6 +78,77 @@ function RecoveryKitPrompt() {
           </Button>
         </div>
       </form>
+    </FlowScreen>
+  );
+}
+
+/** UpToDate offers a whole new Kit, which takes the Admin's password. */
+function UpToDate() {
+  const [step, setStep] = React.useState<"start" | "password" | "done" | NewKit>("start");
+  const make = useAction(async (password: string) => setStep(await api.newRecoveryKit(password)));
+  if (step === "done")
+    return (
+      <FlowScreen
+        icon={ShieldCheck}
+        kicker="All set"
+        title="Your new Recovery Kit is in force"
+        lede="The recovery code on the old page no longer works. Destroy that page: its other keys still do."
+      >
+        <BackHome />
+      </FlowScreen>
+    );
+  if (step === "start")
+    return (
+      <FlowScreen icon={ShieldCheck} title="Your Recovery Kit is up to date" lede="It holds everything needed to restore your backups.">
+        <div className="mt-auto flex flex-col gap-2">
+          <Button asChild size="lg" className="w-full">
+            <Link to="/">Go home</Link>
+          </Button>
+          <Button type="button" variant="ghost" size="lg" className="w-full" onClick={() => setStep("password")}>
+            Lost it? Make a new one
+          </Button>
+        </div>
+      </FlowScreen>
+    );
+  if (step === "password")
+    return (
+      <FlowScreen
+        icon={ShieldCheck}
+        kicker="Recovery Kit"
+        title="Make a new Recovery Kit"
+        lede="You get a whole new page with a new recovery code. Your backup encryption key stays the same. The page you have keeps working until you confirm the new one."
+      >
+        <form
+          className="flex flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void make.run(String(new FormData(e.currentTarget).get("password")));
+          }}
+        >
+          <div className="flex flex-col gap-3">
+            <Label htmlFor="password">Your Admin password</Label>
+            <Input id="password" name="password" type="password" autoComplete="current-password" required autoFocus />
+          </div>
+          <FormFooter error={make.error} pending={make.pending} label="Continue" pendingLabel="Checking…" onBack={() => setStep("start")} />
+        </form>
+      </FlowScreen>
+    );
+  return (
+    <FlowScreen
+      icon={ShieldCheck}
+      kicker="Keep this safe"
+      title="Your new Recovery Kit"
+      lede="Print this page and keep it outside the Hub: the recovery code is shown only now."
+    >
+      <RecoveryKitSheet kit={step.recoveryKit} />
+      <ConfirmNewCode
+        label="I saved it"
+        pendingLabel="Checking…"
+        confirm={async (typed) => {
+          await api.newRecoveryKitSaved(step.kitToken, typed);
+          setStep("done");
+        }}
+      />
     </FlowScreen>
   );
 }

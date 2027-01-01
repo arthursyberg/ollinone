@@ -60,24 +60,38 @@ func ParseManifest(raw string) (*apppackage.Manifest, error) {
 	return &m, nil
 }
 
+// Change is what Replace does to the App's App Data while the App is held
+// and nothing writes it. Exactly one of Prepare and Restore is set.
+type Change struct {
+	// Prepare takes the recovery point of an update and returns the id of
+	// its backup, or "" if the App has no App Data. If it fails, the App
+	// runs on as before.
+	Prepare func(context.Context) (backupID string, err error)
+	// Restore puts the App Data of the backup BackupID back, for a
+	// rollback.
+	Restore  func(context.Context) error
+	BackupID string
+}
+
 // Replace moves the installed App to the version m describes, which must
 // already have passed the checker. Before anything changes, it refuses a
 // version whose settings cannot be filled in, that needs what the Hub
-// cannot give, that wants an address another App has, or (unless while is
-// set) whose data version is lower than the App Data's; then it fetches
+// cannot give, that wants an address another App has, or (for an update)
+// whose data version is lower than the App Data's; then it fetches
 // the new images.
 //
-// It then stops the App, runs while (if not nil) on its stopped App Data,
-// gives the App Data anything new the version needs, replaces the
+// It then holds the App (see hold.go), stops it, runs c, gives the App
+// Data anything new the version needs, replaces the
 // containers, and waits until the App answers its health check, unless an
-// Admin had stopped it. Settings the App had keep their values; new ones
-// take their defaults.
+// Admin had stopped it. Only then are requests let through again. Settings
+// the App had keep their values; new ones take their defaults.
 //
 // changed reports whether the App was touched: when it is false, the old
 // version still runs as before. After a failure with changed true, the
-// App runs (or fails to run) the new version on whatever its App Data now
-// holds. It carries on even if ctx is cancelled once it starts.
-func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Manifest, while func(context.Context) error) (changed bool, err error) {
+// App stays held, across restarts of the Hub, until a Replace with
+// Restore succeeds (see Recovery). Replace carries on even if ctx is
+// cancelled once it starts.
+func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Manifest, c Change) (changed bool, err error) {
 	ctx = context.WithoutCancel(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -86,13 +100,23 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if err != nil {
 		return false, err
 	}
+	recovering := false
+	if a.held {
+		if err := l.db.QueryRow(ctx, `SELECT phase = 'changing' FROM app_holds WHERE app_id = $1`, appID).Scan(&recovering); err != nil {
+			return false, err
+		}
+	}
+	if recovering && c.Restore == nil {
+		// Its App Data may be half changed: no recovery point to take.
+		return false, ErrHeld
+	}
 	if m.ID != appID {
 		return false, fmt.Errorf("lifecycle: the package is for %s, not %s", m.ID, appID)
 	}
 	if err := l.data.Check(ctx, m.Needs); err != nil {
 		return false, err
 	}
-	if while == nil {
+	if c.Restore == nil {
 		if err := l.data.CheckDataVersion(ctx, appID, m.DataVersion); err != nil {
 			return false, err
 		}
@@ -116,34 +140,55 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if err != nil {
 		return false, err
 	}
-
-	// From here on the App changes. Recorded as stopped first, so Watch
-	// does not take the pause for a problem.
-	if err := l.setStopped(ctx, appID, true); err != nil {
+	var current *string
+	if err := l.db.QueryRow(ctx, `SELECT manifest FROM apps WHERE id = $1`, appID).Scan(&current); err != nil {
 		return false, err
 	}
-	if err := l.docker.stopApp(ctx, appID); err != nil {
-		return false, errors.Join(err, l.docker.startApp(ctx, appID), l.setStopped(ctx, appID, a.stopped))
-	}
-	var errs []error
-	if while != nil {
-		if err := l.prepareReplay(ctx, appID); err != nil {
-			return true, errors.Join(err, l.setStopped(ctx, appID, a.stopped))
+
+	if err := l.hold(ctx, appID); err != nil {
+		if recovering {
+			return false, err
 		}
-		// Whatever while did, the App comes back on what is there now.
-		if err := while(ctx); err != nil {
-			errs = append(errs, err)
+		return false, errors.Join(err, l.release(ctx, appID))
+	}
+	// Until changing is recorded, nothing of the App has changed.
+	unchanged := func(err error) (bool, error) {
+		if recovering {
+			return false, err
+		}
+		return false, errors.Join(err, l.resume(ctx, a))
+	}
+	if err := l.stopWriters(ctx, appID); err != nil {
+		return unchanged(err)
+	}
+	if c.Restore != nil {
+		if err := l.changing(ctx, appID, &manifest, c.BackupID); err != nil {
+			return unchanged(err)
+		}
+		if err := l.prepareReplay(ctx, appID); err != nil {
+			return true, err
+		}
+		if err := c.Restore(ctx); err != nil {
+			return true, err
+		}
+	} else {
+		backupID, err := c.Prepare(ctx)
+		if err != nil {
+			return unchanged(err)
+		}
+		if err := l.changing(ctx, appID, current, backupID); err != nil {
+			return unchanged(err)
 		}
 	}
 	if err := l.swap(ctx, a, m, host, settings, manifest); err != nil {
-		errs = append(errs, err)
+		return true, err
 	}
-	if while != nil {
+	err = l.release(ctx, appID)
+	if c.Restore != nil {
 		// A restore may bring back data of Users deleted since.
-		errs = append(errs, l.replay(ctx, appID))
+		err = errors.Join(err, l.replay(ctx, appID))
 	}
-	errs = append(errs, l.setStopped(ctx, appID, a.stopped))
-	return true, errors.Join(errs...)
+	return true, err
 }
 
 // swap replaces the stopped App's containers and route with those of m,

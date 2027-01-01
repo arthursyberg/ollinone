@@ -144,7 +144,7 @@ func (l *Lifecycle) readdressApp(ctx context.Context, a installedApp) error {
 		"OLLINONE_OIDC_ISSUER":        l.clients.Issuer(),
 		"OLLINONE_OIDC_DISCOVERY_URL": l.clients.InternalDiscoveryURL(),
 	})
-	if err != nil || !recreated || a.stopped || a.healthCheck == "" {
+	if err != nil || !recreated || a.stopped || a.held || a.healthCheck == "" {
 		return err
 	}
 	// Answer once the App is back, as an install does.

@@ -10,7 +10,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
-// Backups and the Recovery Kit's backup key (Admin-only).
+// Backups (Admin-only).
 func (s *server) routesBackups(mux *http.ServeMux) {
 	if s.Backup == nil {
 		return
@@ -22,8 +22,6 @@ func (s *server) routesBackups(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+Prefix+"/backups/destinations/{name}", s.adminOnly(s.setDestination))
 	mux.HandleFunc("DELETE "+Prefix+"/backups/destinations/{name}", s.adminOnly(s.removeDestination))
 	mux.HandleFunc("POST "+Prefix+"/backups/test-restore", s.adminOnly(s.testRestore))
-	mux.HandleFunc("GET "+Prefix+"/recovery-kit", s.adminOnly(s.getRecoveryKit))
-	mux.HandleFunc("POST "+Prefix+"/recovery-kit/saved", s.adminOnly(s.recoveryKitSaved))
 }
 
 type backupJSON struct {
@@ -103,6 +101,8 @@ func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, new(*provisioner.PostgresTooNewError)):
 		writeError(w, http.StatusConflict, "postgres_too_new",
 			"this backup was taken on a newer PostgreSQL than the version of the App installed runs on; update the App first: "+err.Error())
+	case errors.Is(err, lifecycle.ErrHeld):
+		writeError(w, http.StatusConflict, "updating", "an update of this App did not finish; roll it back first")
 	case errors.Is(err, lifecycle.ErrInstalling):
 		writeError(w, http.StatusConflict, "installing", "the App is being installed; restore it once that finishes")
 	default:
@@ -220,44 +220,4 @@ func (s *server) testRestore(w http.ResponseWriter, r *http.Request) {
 		out = append(out, res)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": out})
-}
-
-// getRecoveryKit answers whether the Recovery Kit needs updating: until an
-// Admin confirms saving the backup encryption key, it answers that key, so
-// it can be saved.
-func (s *server) getRecoveryKit(w http.ResponseWriter, r *http.Request) {
-	saved, err := s.Backup.KeySaved(r.Context())
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	out := map[string]any{"backupKeySaved": saved}
-	if !saved {
-		// Only the part of the Kit that is new; the rest was shown once,
-		// at setup.
-		out["backupKey"] = s.Backup.Key()
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-// recoveryKitSaved records that an Admin saved the backup key, which they
-// type back: {"backupKey": "..."}.
-func (s *server) recoveryKitSaved(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		BackupKey string `json:"backupKey"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	err := s.Backup.ConfirmKeySaved(r.Context(), in.BackupKey)
-	if errors.Is(err, backup.ErrWrongKey) {
-		writeError(w, http.StatusUnprocessableEntity, "wrong_backup_key",
-			"that is not the backup key: type it as your Recovery Kit shows it")
-		return
-	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"backupKeySaved": true})
 }

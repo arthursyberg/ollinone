@@ -439,12 +439,12 @@ function RunningCard({ st, onChange }: { st: AppStatus; onChange: (st: AppStatus
             Start
           </Button>
         ) : (
-          <Button variant="secondary" onClick={() => void act.run("stop")} disabled={act.pending}>
+          <Button variant="secondary" onClick={() => void act.run("stop")} disabled={act.pending || st.state === "updating"}>
             <Square aria-hidden="true" />
             Stop
           </Button>
         )}
-        <Button variant="secondary" onClick={() => void act.run("restart")} disabled={act.pending}>
+        <Button variant="secondary" onClick={() => void act.run("restart")} disabled={act.pending || st.state === "updating"}>
           <RotateCw aria-hidden="true" />
           Restart
         </Button>
@@ -499,8 +499,10 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
             {st.update.changes || "The App Author did not say what changed."}
           </div>
           <p className="text-sm text-muted-foreground">
-            The Hub backs {st.name} up just before updating it, so you can roll the update back.
+            The Hub backs {st.name} up just before updating it, so you can roll the update back. Nobody can use{" "}
+            {st.name} until the update is done.
           </p>
+          {st.update.warning && <Alert>{st.update.warning}</Alert>}
           {update.pending && (
             <Working>
               Backing {st.name} up, then updating it to {st.update.version}. This can take a few minutes.
@@ -515,7 +517,9 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
       {st.rollback && (
         <div className="flex flex-col gap-3">
           <p>
-            Updated from {st.rollback.version} on {when(st.rollback.updatedAt)}.
+            {st.state === "updating"
+              ? `The update from ${st.rollback.version} on ${when(st.rollback.updatedAt)} has not finished.`
+              : `Updated from ${st.rollback.version} on ${when(st.rollback.updatedAt)}.`}
           </p>
           <Button
             variant="outline"
