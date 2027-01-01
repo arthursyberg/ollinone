@@ -336,5 +336,5 @@ func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ apppackage.Data
 		return errors.Join(err, l.replay(ctx, appID))
 	}
 	// The backup may have been taken while the App was held.
-	return errors.Join(l.release(ctx, appID), l.replay(ctx, appID))
+	return errors.Join(l.release(ctx, appID, nil), l.replay(ctx, appID))
 }
