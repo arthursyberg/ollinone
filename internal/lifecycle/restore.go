@@ -141,6 +141,11 @@ func (l *Lifecycle) restoreKept(ctx context.Context, appID string, b provisioner
 	if err := restore(ctx); err != nil || u == nil {
 		return err
 	}
+	if b.BackupID == u.backupID {
+		if err := l.dropAdded(ctx, appID, u); err != nil {
+			return err
+		}
+	}
 	_, err = l.db.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, appID)
 	return err
 }
@@ -376,7 +381,7 @@ func (l *Lifecycle) Rebuild(ctx context.Context, appID string, _ provisioner.Sav
 		return err
 	}
 	host := m.Web.Address + "." + l.cfg.AppDomain
-	if err := l.swap(ctx, a, m, host, settings, manifest); err != nil {
+	if err := l.swap(ctx, a, m, host, settings, manifest, nil); err != nil {
 		return errors.Join(err, l.replay(ctx, appID))
 	}
 	// The backup may have been taken while the App was held.

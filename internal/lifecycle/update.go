@@ -68,7 +68,8 @@ type Change struct {
 	// runs on as before.
 	Prepare func(context.Context) (backupID string, err error)
 	// Restore puts the App Data of the backup BackupID back, for a
-	// rollback.
+	// rollback, and the App Data the update added since goes once the
+	// earlier version runs again.
 	Restore  func(context.Context) error
 	BackupID string
 	// Done, if set, records the finished change. It commits together with
@@ -168,6 +169,7 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if err := l.stopWriters(ctx, appID); err != nil {
 		return unchanged(err)
 	}
+	var backupID string
 	if c.Restore != nil {
 		if err := l.changing(ctx, appID, &manifest, c.BackupID); err != nil {
 			return unchanged(err)
@@ -178,8 +180,18 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 		if err := c.Restore(ctx); err != nil {
 			return true, err
 		}
+		if c.BackupID == "" {
+			// No backup says so: what is there now is the update's.
+			if err := l.data.SetDataVersion(ctx, appID, m.DataVersion); err != nil {
+				return true, err
+			}
+		}
+		// What the update was still making, no version has used.
+		if err := l.data.DropPending(ctx, appID); err != nil {
+			return true, err
+		}
 	} else {
-		backupID, err := c.Prepare(ctx)
+		backupID, err = c.Prepare(ctx)
 		if err != nil {
 			return unchanged(err)
 		}
@@ -187,8 +199,19 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 			return unchanged(err)
 		}
 	}
-	if err := l.swap(ctx, a, m, host, settings, manifest); err != nil {
+	var addedAfter *string
+	if c.Restore == nil {
+		addedAfter = &backupID
+	}
+	if err := l.swap(ctx, a, m, host, settings, manifest, addedAfter); err != nil {
 		return true, errors.Join(err, l.stopWriters(ctx, appID))
+	}
+	if c.Restore != nil {
+		// The earlier version runs on what the Recovery Point held. Only now
+		// does what the update added go, or a retry would find it half made.
+		if err := l.data.DropAdded(ctx, appID, c.BackupID); err != nil {
+			return true, errors.Join(err, l.stopWriters(ctx, appID))
+		}
 	}
 	if err := l.release(ctx, appID, c.Done); err != nil {
 		return true, errors.Join(err, l.stopWriters(ctx, appID))
@@ -202,8 +225,9 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 
 // swap replaces the stopped App's containers and route with those of m,
 // starts it unless an Admin had stopped it, and waits until it is healthy.
-func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Manifest, host string, settings []apppackage.SettingValue, manifest string) error {
-	if err := l.place(ctx, m, host, settings, manifest); err != nil {
+// addedAfter is as for place.
+func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Manifest, host string, settings []apppackage.SettingValue, manifest string, addedAfter *string) error {
+	if err := l.place(ctx, m, host, settings, manifest, addedAfter); err != nil {
 		return err
 	}
 	return l.startPlaced(ctx, a, m, host)
@@ -212,7 +236,9 @@ func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Mani
 // place gives the stopped App new credentials, opens its App Data with them
 // and makes its containers and route from m. It needs nothing of the
 // containers there were, so it can run again after stopping anywhere.
-func (l *Lifecycle) place(ctx context.Context, m *apppackage.Manifest, host string, settings []apppackage.SettingValue, manifest string) error {
+// addedAfter is the Recovery Point of the update this is for, if it is for
+// one, whose rollback removes the App Data this adds.
+func (l *Lifecycle) place(ctx context.Context, m *apppackage.Manifest, host string, settings []apppackage.SettingValue, manifest string, addedAfter *string) error {
 	if err := l.data.RotateCredentials(ctx, m.ID); err != nil {
 		return err
 	}
@@ -220,7 +246,12 @@ func (l *Lifecycle) place(ctx context.Context, m *apppackage.Manifest, host stri
 	if err != nil {
 		return err
 	}
-	if err := l.data.Keep(ctx, m.ID); err != nil {
+	if addedAfter != nil {
+		err = l.data.KeepAdded(ctx, m.ID, *addedAfter)
+	} else {
+		err = l.data.Keep(ctx, m.ID)
+	}
+	if err != nil {
 		return err
 	}
 	env := append(data.Env, "OLLINONE_APP_URL="+l.appURL(host))

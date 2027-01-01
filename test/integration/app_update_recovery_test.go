@@ -411,3 +411,81 @@ func TestAnEarlierBackupMendsHalfMigratedAppData(t *testing.T) {
 		t.Errorf("the App finds %+v, want the earlier backup's %+v", after, before)
 	}
 }
+
+// withExtra has the notes App declare a PostgreSQL database, a Redis
+// database, a storage area and a secret more, called extra something.
+func withExtra(m string) string {
+	m = strings.Replace(m, "        path: /data/files\n", "        path: /data/files\n      - storage: extra\n        path: /data/db\n", 1)
+	m = strings.Replace(m, "  storage:\n", "    - name: extra\n      engine: postgres\n    - name: extra-cache\n      engine: redis\n  storage:\n", 1)
+	m = strings.Replace(m, "    - name: files\n", "    - name: files\n    - name: extra\n", 1)
+	return strings.Replace(m, "    - name: cookie-key\n", "    - name: cookie-key\n    - name: extra-key\n", 1)
+}
+
+// Rolling an update back removes the databases and storage it added, so a
+// retry starts on none of them, and nothing that was there before.
+func TestARollbackRemovesWhatTheUpdateAdded(t *testing.T) {
+	t.Parallel()
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithOfficialSource(source), fastChecks, harness.WithEnv("OLLINONE_APP_START_TIMEOUT", "15s"))
+	admin := signedInAdmin(t, hub)
+	installNotes(t, admin, notesID)
+	c := hub.Client(t)
+	writeNotesData(t, c, notesURL)
+	before, image := readNotesData(t, c, notesURL), notesImage(hub)
+	publishBroken := func(version, dataVersion string) {
+		t.Helper()
+		harness.PublishToSource(t, source, harness.FixtureApp{Name: "notes", Variant: harness.FixtureMigrate,
+			Edit: edits(notesVersion(version, dataVersion, "Keeps more."), withExtra)})
+		refreshShop(t, admin)
+	}
+	type starts struct{ Postgres, Redis, Files int }
+	wantStarts := func(when string, n int) {
+		t.Helper()
+		var got starts
+		c.DoURL(http.MethodGet, notesURL+"/extra", nil).JSON(t, &got)
+		if got != (starts{n, n, n}) {
+			t.Errorf("%s, versions of the App started on what was added %+v times, want %d", when, got, n)
+		}
+	}
+	wantVolumes := func(when string, n int) {
+		t.Helper()
+		if got := strings.Fields(appVolumes(t, hub)); len(got) != n {
+			t.Errorf("%s, the App has the volumes %v, want %d", when, got, n)
+		}
+	}
+
+	publishBroken("1.1.0", "2")
+	wantError(t, "the broken update", updateApp(admin, notesID, "1.1.0"), http.StatusBadGateway, "update_failed")
+	wantVolumes("after the failed update", 1)
+	wantNotesBack(t, hub, admin, "1.0.0", image, before)
+	before = readNotesData(t, c, notesURL)
+
+	// The retry finds none of it.
+	publishNotes(t, admin, source, "1.1.1", "2", withExtra)
+	if r := updateApp(admin, notesID, "1.1.1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("the fixed update: %s %s", r.Status, r.Body)
+	}
+	wantStarts("after the fixed update", 1)
+	extraKey, _ := appEnv(t, c, notesURL, "OLLINONE_SECRET_EXTRA_KEY")
+
+	// What the update before a failed one added stays, with its data.
+	publishBroken("1.2.0", "3")
+	wantError(t, "the second broken update", updateApp(admin, notesID, "1.2.0"), http.StatusBadGateway, "update_failed")
+	wantStarts("after a later update failed", 2)
+	wantVolumes("after a later update failed", 2)
+	if key, _ := appEnv(t, c, notesURL, "OLLINONE_SECRET_EXTRA_KEY"); key == "" || key != extraKey {
+		t.Error("a later update's rollback changed the secret the update before it added")
+	}
+
+	// It goes when an Admin rolls back the update that added it.
+	if r := rollBack(admin, notesID); r.StatusCode != http.StatusOK {
+		t.Fatalf("rolling back: %s %s", r.Status, r.Body)
+	}
+	wantVolumes("after an Admin rolled back", 1)
+	wantNotesBack(t, hub, admin, "1.0.0", image, before)
+	publishNotes(t, admin, source, "1.2.1", "3", withExtra)
+	if r := updateApp(admin, notesID, "1.2.1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("the last update: %s %s", r.Status, r.Body)
+	}
+	wantStarts("after the last update", 1)
+}

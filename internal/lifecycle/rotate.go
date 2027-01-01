@@ -114,7 +114,7 @@ func (l *Lifecycle) rotateHeld(ctx context.Context, appID string) (a installedAp
 	if err := l.stopWriters(ctx, appID); err != nil {
 		return a, nil, err
 	}
-	if err := l.place(ctx, m, a.host, settings, manifest); err != nil {
+	if err := l.place(ctx, m, a.host, settings, manifest, nil); err != nil {
 		return a, nil, err
 	}
 	return a, l.startPlaced(ctx, a, m, a.host), nil

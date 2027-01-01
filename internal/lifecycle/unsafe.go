@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
+	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
 // App Data that is not safe to open: a change to it stopped halfway, and
@@ -35,6 +36,9 @@ type unsafe struct {
 	// backupID is the backup that brings it back, or "" when the App had
 	// no App Data.
 	backupID string
+	// manifest is of the version it brings back, or nil if the Hub did not
+	// keep that.
+	manifest *apppackage.Manifest
 	// since is from when on backups may hold it half changed.
 	since time.Time
 }
@@ -43,10 +47,14 @@ type unsafe struct {
 // safe to open.
 func (l *Lifecycle) unsafeData(ctx context.Context, appID string) (*unsafe, error) {
 	var u unsafe
-	err := l.db.QueryRow(ctx, `SELECT coalesce(recovery_backup, ''), held_at FROM app_holds
-		WHERE app_id = $1 AND phase = 'changing'`, appID).Scan(&u.backupID, &u.since)
+	var raw *string
+	err := l.db.QueryRow(ctx, `SELECT coalesce(recovery_backup, ''), recovery_manifest, held_at FROM app_holds
+		WHERE app_id = $1 AND phase = 'changing'`, appID).Scan(&u.backupID, &raw, &u.since)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil && raw != nil {
+		u.manifest, err = ParseManifest(*raw)
 	}
 	return &u, err
 }
@@ -116,8 +124,23 @@ func (l *Lifecycle) mend(ctx context.Context, appID string, b provisioner.Saved,
 	if err := restore(ctx); err != nil {
 		return err
 	}
+	if err := l.dropAdded(ctx, appID, u); err != nil {
+		return err
+	}
 	l.mended[appID] = true
 	return nil
+}
+
+// dropAdded removes what the update that left App Data u added, now that its
+// Recovery Point is restored.
+func (l *Lifecycle) dropAdded(ctx context.Context, appID string, u *unsafe) error {
+	if u.backupID == "" && u.manifest != nil {
+		// No backup says so: what is there now is the update's.
+		if err := l.data.SetDataVersion(ctx, appID, u.manifest.DataVersion); err != nil {
+			return err
+		}
+	}
+	return errors.Join(l.data.DropPending(ctx, appID), l.data.DropAdded(ctx, appID, u.backupID))
 }
 
 // openable reports whether an App may now be installed on the App Data it
