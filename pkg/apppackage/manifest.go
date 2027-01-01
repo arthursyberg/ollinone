@@ -81,6 +81,9 @@ type Database struct {
 	Version    string   `yaml:"version,omitempty"`
 	Extensions []string `yaml:"extensions,omitempty"`
 	Isolated   bool     `yaml:"isolated,omitempty"`
+	// Retention is how long backups are kept by default: standard or
+	// critical.
+	Retention string `yaml:"retention,omitempty"`
 }
 
 // Storage is one named file-storage area the Hub creates for the App.

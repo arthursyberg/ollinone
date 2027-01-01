@@ -32,7 +32,7 @@ type sqliteFile struct {
 
 // path is where it is in the backup: where the file itself would be.
 func (f sqliteFile) path(appID string) string {
-	return root + "/apps/" + appID + "/files/" + f.Storage + "/" + f.Path
+	return filesPath(appID, f.Storage) + "/" + f.Path
 }
 
 const (
@@ -163,7 +163,8 @@ chmod "$4" "./$2"`
 // volume is removed.
 func (b *Backup) restoreStorage(ctx context.Context, r repository, snap Snapshot, what contents, a appContents, name, volume string, more ...string) error {
 	mounts := []volumeMount{{Volume: volume, Target: targetMount}}
-	res, err := b.resticOn(ctx, r, mounts, append([]string{"restore", snap.ID + ":" + root + "/apps/" + a.ID + "/files/" + name,
+	files := filesPath(a.ID, name)
+	res, err := b.resticOn(ctx, r, mounts, append([]string{"restore", what.holding(snap, files) + ":" + files,
 		"--target", targetMount, "--delete"}, more...)...)
 	if err == nil {
 		err = res.err("restore")

@@ -207,8 +207,8 @@ func run(log *slog.Logger) error {
 	}
 
 	data := provisioner.New(dataCfg)
-	if err := data.LearnStorageClasses(ctx); err != nil {
-		log.Error("reading what Apps keep in their storage", "err", err)
+	if err := data.LearnDeclared(ctx); err != nil {
+		log.Error("reading what Apps say of their App Data", "err", err)
 	}
 	var backups *backup.Backup
 	notify, err := notices.New(ctx, notices.Config{

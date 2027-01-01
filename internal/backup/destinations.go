@@ -528,6 +528,7 @@ func (b *Backup) SetDestination(ctx context.Context, name string, s DestinationS
 		if err == nil {
 			err = clearAlerts(ctx, tx, name)
 		}
+		delete(b.copies, name) // they were at another place
 		return err
 	})
 }
@@ -578,7 +579,9 @@ func (b *Backup) testRepository(ctx context.Context, r repository) error {
 }
 
 // RemoveDestination stops backing up to the destination called name. The
-// backups already there are left where they are.
+// backups already there are left where they are. What an Admin chose to keep
+// there is forgotten, so it does not leave files out of backups to another
+// place added later.
 func (b *Backup) RemoveDestination(ctx context.Context, name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -593,6 +596,10 @@ func (b *Backup) RemoveDestination(ctx context.Context, name string) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM backup_status WHERE repository = $1`, name); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM backup_retention WHERE destination = $1`, name); err != nil {
+			return err
+		}
+		delete(b.copies, name)
 		return clearAlerts(ctx, tx, name)
 	})
 }

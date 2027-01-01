@@ -147,6 +147,10 @@ _Avoid_: Backup key, recovery code, recovery sheet
 A place a **Hub** writes its nightly backups to: its own disk always, plus at most one external drive or network share and one S3-compatible bucket the **Admin** owns. Each holds the backups on its own, encrypted with the backup key from the **Recovery Kit**, and is tested before it is saved.
 _Avoid_: Repository, target, backup location
 
+**Retention**:
+How long a **Backup Destination** keeps backups of an **App**'s **App Data**, by data class. Critical keeps 7 daily, 4 weekly and 12 monthly backups, and Standard 7 daily and 4 weekly. Exclude leaves files out of new backups, which only media and caches allow. The **App Package** recommends one for each database and storage area, and an **Admin** may choose another for an **App** at one destination.
+_Avoid_: Backup policy, retention profile, backup schedule
+
 **Test Restore**:
 The weekly proof that a **Backup Destination**'s backups can be read back: the **Hub** checks the destination's integrity, restores a sampled **App**'s **App Data** from its latest backup into a scratch area and checks it, without touching the **App** itself. A failed **Test Restore** is an **Alert**.
 _Avoid_: Restore test, backup verification, drill

@@ -49,9 +49,10 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `needs.databases[].version` | No | Major version. Use `16` or `17` for PostgreSQL and `9` for Valkey (engine `redis`). Omit to use the Core default. See [Databases](#databases). |
 | `needs.databases[].isolated` | No | Set to `true` for a PostgreSQL instance no other App uses; see [Databases](#databases) |
 | `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names; the Hub refuses to install or update to a version that declares one it does not offer. See [Databases](#databases) |
+| `needs.databases[].retention` | No | `standard` (default) or `critical`; see [How long backups are kept](#how-long-backups-are-kept) |
 | `needs.storage`, `needs.secrets` | No | Lists of named areas and keys respectively |
 | `needs.storage[].class` | No | `data` (default), `configuration`, `database` (including SQLite files, see [Backups of SQLite databases](#backups-of-sqlite-databases)), `cache` or `media` |
-| `needs.storage[].retention` | No | `standard` (default), `critical` or `exclude`. Only cache and media may use `exclude`. |
+| `needs.storage[].retention` | No | `standard` (default), `critical` or `exclude`. Only cache and media may use `exclude`. See [How long backups are kept](#how-long-backups-are-kept) |
 | `needs.databases[].name`, `needs.storage[].name`, `needs.secrets[].name` | Yes | Lower-case letters, digits and hyphens, starting with a letter; each name once in its list |
 | `settings` | No | What the Admin fills in at install; see [Settings](#settings) |
 | `settings[].key` | Yes | Upper-case letters, digits and underscores, starting with a letter; each key once. Not starting with `OLLINONE_`, which the Hub keeps for its own variables, and not `PATH`, `HOME`, `HOSTNAME`, `USER`, `PWD`, `SHELL`, `TERM` or `LANG`. |
@@ -202,6 +203,18 @@ Keep SQLite databases in a storage area of class `database`. The Hub finds them 
 - Do not hold a database with `PRAGMA locking_mode=EXCLUSIVE`: the Hub could not read it, and the backup would fail. An encrypted database file is not recognised and is read like any file.
 - A backup needs free space on the Core for a copy of the largest one.
 - Keep the `-wal` and `-shm` files in the same area. The Hub may stop the App at any time, so never turn SQLite's `synchronous` off.
+
+### How long backups are kept
+
+`retention` is how long the Hub keeps backups of a database or storage area unless the Admin chooses otherwise for your App at a Backup Destination:
+
+| `retention` | Kept |
+| --- | --- |
+| `critical` | The last backup of each of 7 days, 4 weeks and 12 months. For what people cannot make again, such as notes, calendars and accounts. |
+| `standard` | The last backup of each of 7 days and 4 weeks |
+| `exclude` | Nothing: the files are left out of backups. Only for storage of class `cache` or `media`, such as thumbnails or films people can get again. |
+
+An App's databases, and its areas of class `database` and `configuration`, are kept as long as the longest-kept of any of them, so files never outlive the catalog that describes them. An Admin can leave `media` and `cache` out of backups even if you do not, so your App must start and show its catalog when such an area is empty, or holds other files than its databases remember.
 
 ### Settings
 

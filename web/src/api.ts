@@ -200,6 +200,44 @@ export interface Backups {
   lastError: string;
 }
 
+/** How long backups are kept: critical goes back 12 months, standard 4 weeks; exclude leaves files out. */
+export type RetentionLevel = "critical" | "standard" | "exclude";
+
+/** One database or storage area of an App, and how long a destination keeps its backups. */
+export interface RetainedItem {
+  name: string;
+  class: string;
+  recommended: RetentionLevel;
+  level: RetentionLevel;
+}
+
+/**
+ * How long one destination keeps one App's backups. data and media are what
+ * the Admin chose, or empty to follow the App Package: data for databases,
+ * configuration and data, which cannot be left out, and media for media and
+ * caches.
+ */
+export interface AppRetention {
+  app: string;
+  destination: Destination["name"];
+  data: RetentionLevel | "";
+  media: RetentionLevel | "";
+  items: RetainedItem[];
+}
+
+/** What a backup does not hold of an App: one storage area, or all of its data when it has no name. */
+export interface Omission {
+  app: string;
+  name?: string;
+  class?: string;
+  reason: "excluded" | "expired";
+}
+
+/** omittedBy returns what a backup leaves out, when a restore was refused until the Admin has seen it. */
+export function omittedBy(err: unknown): Omission[] | null {
+  return err instanceof ApiError && err.code === "backup_omits" ? (err.data.omitted as Omission[]) : null;
+}
+
 export type DestinationKind = "hub-disk" | "folder" | "drive" | "nfs" | "smb" | "s3";
 
 // A place backups go: the Hub's disk, an external drive or share
@@ -509,7 +547,7 @@ export const api = {
   claimSetup: (token: string) => call<SetupStatus>("POST", "/setup/claim", { token }),
   setupRepairKey: (key: string) => call<{ key: RepairKey }>("POST", "/setup/ssh-key", { key }),
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
-  restoreHub: (body: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", body),
+  restoreHub: (body: Record<string, string | boolean>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", body),
   session: () => signInRead<{ user: User }>("/session"),
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
@@ -608,8 +646,11 @@ export const api = {
   uninstall: (id: string) => call<void>("DELETE", `/apps/${encodeURIComponent(id)}`),
   backups: () => call<Backups>("GET", "/backups"),
   takeBackup: () => call<{ backup: Backup }>("POST", "/backups"),
-  restoreApp: (backupId: string, appId: string) =>
-    call<void>("POST", `/backups/${encodeURIComponent(backupId)}/restore`, { app: appId }),
+  restoreApp: (backupId: string, appId: string, withoutOmitted: boolean) =>
+    call<void>("POST", `/backups/${encodeURIComponent(backupId)}/restore`, { app: appId, withoutOmitted }),
+  retention: () => call<{ retention: AppRetention[] }>("GET", "/backups/retention"),
+  setRetention: (app: string, destination: string, choice: Pick<AppRetention, "data" | "media">) =>
+    call<void>("PUT", `/backups/retention/${encodeURIComponent(app)}/${destination}`, choice),
   destinations: () => call<{ destinations: Destination[]; filesystems: string[] }>("GET", "/backups/destinations"),
   setDestination: (name: "external" | "bucket", settings: Record<string, string>) =>
     call<void>("PUT", `/backups/destinations/${name}`, settings),

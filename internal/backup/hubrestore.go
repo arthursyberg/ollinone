@@ -156,8 +156,9 @@ func destinationName(kind string) string {
 // empty. keep is the fresh Hub's Tunnel, which the restored Hub keeps in
 // place of the backup's. Nothing changes yet: the Hub must restart, and
 // the restore runs as it starts again (ResumeHubRestore). It is for a
-// fresh Hub only, which the caller checks.
-func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, secret, key, backupID string, keep tunnel.Settings) (Snapshot, error) {
+// fresh Hub only, which the caller checks. A backup that does not hold
+// everything is an *OmitsError unless withoutOmitted, as for Restore.
+func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, secret, key, backupID string, withoutOmitted bool, keep tunnel.Settings) (Snapshot, error) {
 	ctx = context.WithoutCancel(ctx)
 	key, err := canonicalKey(key)
 	if err != nil {
@@ -183,6 +184,9 @@ func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, sec
 	r := b.repositoryFor(name, s, secret)
 	r.keyFile = restoreKeyFile
 	snap, err := b.pickHubBackup(ctx, r, backupID)
+	if err == nil && !withoutOmitted {
+		err = b.hubOmissions(ctx, r, snap)
+	}
 	if err == nil {
 		err = writeJSON(filepath.Join(b.cfg.HubSecretsDir, planFile),
 			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, Tunnel: keep})
@@ -219,17 +223,11 @@ func (b *Backup) pickHubBackup(ctx context.Context, r repository, id string) (Sn
 	case res.Code != 0:
 		return Snapshot{}, &DestinationTestError{Err: fmt.Errorf("backup: could not reach %s: %w", r.label, res.err("cat config"))}
 	}
-	res, err = b.resticOn(ctx, r, nil, "snapshots", "--host", "ollinone", "--tag", tagAll, "--json")
-	if err == nil {
-		err = res.err("snapshots")
-	}
+	snaps, err := b.listOn(ctx, r)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	snaps, err := parseSnapshots(res.Stdout)
-	if err != nil {
-		return Snapshot{}, err
-	}
+	snaps = slices.DeleteFunc(snaps, func(s Snapshot) bool { return s.Kind == PreUpdate })
 	if len(snaps) == 0 {
 		return Snapshot{}, ErrNoHubBackup
 	}
@@ -247,6 +245,24 @@ func (b *Backup) pickHubBackup(ctx context.Context, r repository, id string) (Sn
 		return Snapshot{}, ErrNoBackup
 	}
 	return found[0], nil
+}
+
+// hubOmissions returns an *OmitsError if the backup snap in r lacks any
+// App Data the Hub had.
+func (b *Backup) hubOmissions(ctx context.Context, r repository, snap Snapshot) error {
+	release, err := b.attach(ctx, r)
+	if err != nil {
+		return err
+	}
+	defer release()
+	what, err := b.contentsOf(ctx, r, snap)
+	if err != nil {
+		return err
+	}
+	if omitted := what.omissions(""); len(omitted) > 0 {
+		return &OmitsError{Omitted: omitted}
+	}
+	return nil
 }
 
 // HubRestorePending reports whether a whole-Hub restore is under way: the
@@ -546,7 +562,14 @@ func (b *Backup) FinishHubRestore(ctx context.Context, hr *HubRestore, apps HubR
 	if err != nil {
 		problems["hub"] = errors.Join(problems["hub"], err)
 	} else {
+		if err := b.markExpired(ctx, r, &what); err != nil {
+			problems["hub"] = errors.Join(problems["hub"], err)
+		}
 		for _, a := range what.Apps {
+			if a.gone {
+				problems[a.ID] = errors.New("the backup no longer held its App Data, so it starts empty")
+				continue
+			}
 			restored[a.ID] = true
 			b.log.Info("restoring an App", "app", a.ID)
 			if err := b.restoreFrom(ctx, r, plan.Snapshot, a.ID, apps.Rebuild); err != nil {
