@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
-	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // The recovery point of an App update: a PreUpdate backup taken while App
@@ -89,13 +87,12 @@ func (b *Backup) checkRoom(ctx context.Context, appID string) error {
 // newFileBytes asks restic how much backing up the App's file storage
 // would add to the repository on the Hub's disk. It writes nothing there.
 func (b *Backup) newFileBytes(ctx context.Context, appID string) (int64, error) {
-	inventory, err := b.data.Inventory(ctx)
+	live, err := b.liveData(ctx, appID)
+	if errors.Is(err, ErrNoAppData) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
-	}
-	i := slices.IndexFunc(inventory, func(a provisioner.AppData) bool { return a.AppID == appID })
-	if i < 0 {
-		return 0, nil
 	}
 	r := b.hubDisk()
 	release, err := b.attach(ctx, r)
@@ -107,7 +104,7 @@ func (b *Backup) newFileBytes(ctx context.Context, appID string) (int64, error) 
 		return 0, err
 	}
 	var total int64
-	for _, st := range inventory[i].Storage {
+	for _, st := range live.Storage {
 		path := filesPath(appID, st.Name)
 		res, err := b.resticOn(ctx, r, []volumeMount{{Volume: st.Volume, Target: path, ReadOnly: true}},
 			"backup", path, "--host", "ollinone", "--dry-run", "--json")

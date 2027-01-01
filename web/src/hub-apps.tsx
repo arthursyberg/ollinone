@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { api, type AppStatus, type InstalledApp } from "@/api";
 import type { Loaded } from "@/lib/use-load";
-import { errorText, useUser } from "@/session";
+import { errorText, managesHub, useUser } from "@/session";
 
 interface HubAppsValue {
   /** The Apps the signed-in User may open. */
@@ -28,7 +28,7 @@ const HubAppsContext = React.createContext<HubAppsValue | null>(null);
  */
 export function HubAppsProvider({ children }: { children: React.ReactNode }) {
   const user = useUser();
-  const manages = user.role === "admin" && user.enrolled;
+  const manages = managesHub(user);
   const [mine, setMine] = React.useState<Loaded<InstalledApp[]>>({ state: "loading" });
   const [all, setAll] = React.useState<InstalledApp[]>([]);
   const [statuses, setStatuses] = React.useState<ReadonlyMap<string, AppStatus>>(new Map());
