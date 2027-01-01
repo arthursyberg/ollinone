@@ -480,12 +480,64 @@ function RestoreStep({
   onBack: () => void;
 }) {
   const [kind, setKind] = React.useState<DestinationKind>("drive");
+  const [review, setReview] = React.useState<{
+    request: Record<string, string>;
+    backupTakenAt: string;
+    historyAt: string | null;
+    users: string[];
+  }>();
   const restore = useAction(async (form: HTMLFormElement) => {
-    const body: Record<string, string> = {};
-    for (const [k, v] of new FormData(form).entries()) if (typeof v === "string") body[k] = v;
-    const { backup } = await api.restoreHub(body);
-    next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
+    const fields = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    const request = review?.request ?? fields;
+    try {
+      const { backup } = await api.restoreHub(request, review ? fields : undefined);
+      next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.code !== "restore_review") throw err;
+      const { backup, backupTakenAt, historyAt, users } = err.data;
+      setReview({
+        request: { ...request, backup: String(backup) },
+        backupTakenAt: String(backupTakenAt),
+        historyAt: historyAt ? String(historyAt) : null,
+        users: users as string[],
+      });
+    }
   });
+  if (review) {
+    return (
+      <FlowScreen
+        icon={History}
+        {...stepOf("Logins")}
+        title="Review restored Users"
+        lede="Deletion history may be incomplete. Check each User before sign-in resumes. Erasing a User removes their private data from the restored Hub."
+        onBack={restore.pending ? undefined : () => { setReview(undefined); restore.setError(""); }}
+      >
+        <dl className="mb-5 grid gap-1 text-sm">
+          <dt className="font-medium">Backup taken</dt>
+          <dd>{new Date(review.backupTakenAt).toLocaleString()}</dd>
+          <dt className="mt-2 font-medium">Deletion history synced</dt>
+          <dd>{review.historyAt ? new Date(review.historyAt).toLocaleString() : "Unavailable"}</dd>
+        </dl>
+        <form className="flex flex-1 flex-col gap-4" onSubmit={(e) => {
+          e.preventDefault();
+          void restore.run(e.currentTarget);
+        }}>
+          {review.users.length === 0 && <p>No personal accounts remain to review.</p>}
+          {review.users.map((name, index) => (
+            <div key={name} className="grid gap-2">
+              <Label htmlFor={`decision-${index}`}>{name}</Label>
+              <Select id={`decision-${index}`} name={name} defaultValue="" required>
+                <option value="" disabled>Choose an action</option>
+                <option value="keep">Keep this User</option>
+                <option value="erase">Erase this User</option>
+              </Select>
+            </div>
+          ))}
+          <FormFooter error={restore.error} pending={restore.pending} label="Confirm and restore" pendingLabel="Checking review…" />
+        </form>
+      </FlowScreen>
+    );
+  }
   return (
     <FlowScreen
       icon={History}

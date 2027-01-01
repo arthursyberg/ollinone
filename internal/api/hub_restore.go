@@ -14,7 +14,10 @@ func (s *server) canRestoreHub() bool { return s.Backup != nil && s.Restart != n
 // restoreHub restores a whole Hub from a backup, in place of first-run
 // setup: {"backupKey": "...", "backup": "<id, or empty for the latest>",
 // and the destination the backups are at, as for setDestination}. Only a
-// fresh Hub, with no Admin yet, takes it. It answers 202 with the backup
+// fresh Hub, with no Admin yet, takes it. A 409 restore_review lists the
+// accounts requiring explicit "keep" or "erase" decisions. Resubmit the
+// full backup ID and a review object keyed by username.
+// On acceptance it answers 202 with the backup
 // it restores, then restarts the Hub, which restores it as it starts;
 // GET /setup tells how the restore goes. The restored Hub keeps the Tunnel
 // setup just verified, token and domain, in place of the backup's, and
