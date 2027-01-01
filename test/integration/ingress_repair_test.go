@@ -23,9 +23,16 @@ func setUpTunnelOnlyAdmin(t *testing.T, hub *harness.Hub) *firstAdmin {
 	wantStatus(t, "start setup", r, http.StatusCreated)
 	var started setupStarted
 	r.JSON(t, &started)
-	wantStatus(t, "finish setup", c.Post("/api/v1/setup/complete", map[string]string{
-		"setupToken": started.SetupToken, "recoveryCode": started.RecoveryKit.RecoveryCode}), http.StatusOK)
-	admin := signedInClient(t, hub, "ana", password)
+	r = c.Post("/api/v1/setup/complete", map[string]string{
+		"setupToken": started.SetupToken, "recoveryCode": started.RecoveryKit.RecoveryCode})
+	wantStatus(t, "finish setup", r, http.StatusOK)
+	var done setupDone
+	r.JSON(t, &done)
+	if done.AdminLink == nil {
+		t.Fatalf("no link for the Admin to sign in through the Tunnel: %s", r.Body)
+	}
+	admin := hub.Client(t)
+	wantStatus(t, "sign in through the Tunnel", signIn(admin, map[string]string{"username": "ana", "password": password, "link": done.AdminLink.Token}), http.StatusOK)
 	return &firstAdmin{client: admin, password: password, recoveryCode: started.RecoveryKit.RecoveryCode,
 		auth: turnOnSecondFactor(t, admin)}
 }
@@ -115,7 +122,7 @@ func TestTheRecoveryCodeTurnsOnLocalAccessWhenEveryRemoteRouteIsDown(t *testing.
 		wantStatus(t, "the Admin's session at home "+when, at.Get("/api/v1/session"), http.StatusOK)
 		wantAppUnderTheDomain(t, hub, at)
 		fresh := hub.LocalAt(t, hub.URL)
-		wantStatus(t, "signing in at home "+when, signIn(fresh, map[string]string{"username": "personal", "password": personalPassword}), http.StatusOK)
+		wantStatus(t, "signing in at home "+when, signInAs(t, fresh, "ana", admin.password), http.StatusOK)
 	}
 	works("after the repair")
 	wantStatus(t, "the guide to trusting the Core", home.Get("/trust"), http.StatusOK)
