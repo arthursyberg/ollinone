@@ -270,10 +270,10 @@ function UpdatesTile() {
 function TunnelTile() {
   const [data] = useLoad(() => api.tunnel());
   return (
-    <Tile title="Tunnel" to="/settings/tunnel" tone={data.state === "loaded" && data.data.domain && !data.data.connected ? "bad" : "ok"}>
+    <Tile title="Tunnel" to="/settings/tunnel" tone={data.state === "loaded" && data.data.tunnelId && !data.data.connected ? "bad" : "ok"}>
       {told(data, (t) => (
         <span className="[overflow-wrap:anywhere]">
-          {t.domain ? `hub.${t.domain}, ${t.connected ? "connected to Cloudflare." : "not connected to Cloudflare right now."}` : "Home Network only."}
+          {t.tunnelId ? `hub.${t.domain}, ${t.connected ? "connected to Cloudflare." : "not connected to Cloudflare right now."}` : t.domain ? `hub.${t.domain} on the Home Network.` : "Home Network only."}
         </span>
       ))}
     </Tile>

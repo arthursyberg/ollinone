@@ -32,7 +32,7 @@ _Avoid_: SSH key, authorized key, root key, admin key
 An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose local access, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
 
 **Local access**:
-HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
+HTTPS on the **Home Network**. With a canonical domain, the **Hub** and **Apps** use the same names at home and through any **Tunnel**. Without a domain, devices trust the **Core**'s certificate authority after verifying its root and use local names.
 
 **Tunnel Repair**:
 Giving a **Hub** a new tunnel token while its **Tunnel** is down and nobody can reach it, from a page at the **Core**'s own address that appears only then, only on the home network, and only for the recovery code from the **Recovery Kit**.

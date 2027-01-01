@@ -84,7 +84,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HTTP_PUBLISH` | `80:80` | Docker port publishing for Caddy's Core address. |
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
-| `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; also used locally unless a Tunnel domain is selected. |
+| `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; also used locally unless a canonical or Tunnel domain is selected. |
 | `OLLINONE_OFFICIAL_SOURCE_KEY` / `OLLINONE_COMMUNITY_SOURCE_KEY` | unset | Trusted Minisign Ed25519 public key for each Source, base64 line only. Obtain independently from the maintainer. An unset key prevents that Source from listing Apps. [Sign and migrate packages](../docs/app-package.md#publishing-a-signed-package) before upgrading. |
 | `OLLINONE_OFFICIAL_SOURCE` / `OLLINONE_COMMUNITY_SOURCE` | OllinOne's fixed addresses (see `internal/sources`) | Git URLs of the Sources the Shop lists; `off` leaves one out. A path on the Hub's disk must be a bare repository. |
 | `OLLINONE_SOURCES_REFRESH_INTERVAL` | `1h` | How often the Hub fetches both Sources again, so new Apps and versions appear on their own. An App installed from the Community Source switches to the Official Source once promoted there, keeping its App Data. |
@@ -141,6 +141,38 @@ Open `https://hub.home.arpa/setup`. Stop on any certificate warning.
 Use the same root for every App. For each additional local device, open
 `http://<Core IP>/trust` and repeat enrollment.
 Keep the caddy-data volume safe and remove retired roots from all devices.
+
+## Recommended local domain
+
+After setup, open Settings → Tunnel from local HTTPS as the Admin.
+Choose a dedicated domain for the household. When using both routes,
+use the same domain as the Tunnel. The Hub uses one HTTPS issuer at
+`https://hub.<domain>/oidc` on both routes.
+
+1. Enter the domain and the Core IP. Copy the generated records into
+   the home DNS resolver. For example, with IPv4 use the following
+   private view. Keep the public Tunnel records separate.
+
+   ```dns
+   hub.family.example. 30 IN A 192.168.1.20
+   *.family.example. 30 IN A 192.168.1.20
+   ```
+
+2. Obtain a fresh acme-dns registration with an empty HTTPS POST to
+   `https://auth.acme-dns.io/register`. Keep the response private.
+   Set a public CNAME from `_acme-challenge.family.example.` to the
+   returned `fulldomain`. Leave this CNAME in place. Delegation lets
+   that service authorize certificates for the domain and its wildcard.
+   Only delegate a domain intended for this household.
+3. Verify the private records from a home device and wait for the public
+   CNAME to resolve. Enter just the registration's `subdomain`, `username`
+   and `password` in the Hub. Never enter a registrar or zone API key.
+   Issuance discloses the wildcard to public certificate transparency logs.
+4. Sign in again at the new address if the domain changed. The original
+   local HTTPS Hub name and trusted root still work for troubleshooting.
+   A failed order leaves the previous certificate and sessions intact.
+   To replace a delegation, update its CNAME and issue again. Remove
+   unused delegations from public DNS when moving domains.
 
 ## Optional Tunnel
 

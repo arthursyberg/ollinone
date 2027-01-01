@@ -177,7 +177,7 @@ function TrustGuide({ status }: { status: SetupStatus }) {
     <FlowScreen icon={ShieldCheck} title="Trust this Core" kicker="Home Network"
       lede="Use local HTTPS for the Hub and its Apps. Setup and restore are available from your Home Network.">
       <ol className="list-decimal space-y-3 pl-5 text-[15px] [overflow-wrap:anywhere]">
-        <li>Point <strong>{host}</strong> and <strong>*.{status.appDomain}</strong> at {window.location.hostname} in your router’s local DNS. Or add the Hub and each App name, such as notes.{status.appDomain}, to this device’s hosts file using the Core IP.</li>
+        <li>Point <strong>{host}</strong> and <strong>*.{status.appDomain}</strong> at {window.location.hostname} in your router’s local DNS with a 30-second TTL. Or add the Hub and each App name, such as notes.{status.appDomain}, to this device’s hosts file using the Core IP.</li>
         <li><a className="underline" href="/trust/ollinone-hub-root.crt" download>Download the public root</a>. Before trusting it, compare its SHA-256 fingerprint with the root on the Core using a trusted console. Stop if they differ or you can’t verify it.
           <details className="mt-2"><summary>Check the fingerprint</summary>
             On the Core in the project folder
@@ -378,7 +378,7 @@ function RoutesStep({
         <RouteList routes={status.routes ?? []} />
         <NotConnected status={status} />
         <div className="mt-auto pt-2">
-          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For local access point both names at the Core IP in your router’s local DNS."}</p>
+          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For local access point both names at the Core IP in your router’s local DNS with a 30-second TTL."}</p>
           {proceed.error && <Alert variant="destructive">{proceed.error}</Alert>}
           <Button className="w-full" size="lg" disabled={proceed.pending} onClick={() => void proceed.run()}>Continue setup</Button>
         </div>

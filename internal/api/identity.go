@@ -141,7 +141,9 @@ func (s *server) getSetup(w http.ResponseWriter, r *http.Request) {
 	if st.Domain != "" && !private {
 		out["domain"] = st.Domain
 		out["hubUrl"] = tunnel.HubURL(st.Domain)
-		out["routes"] = tunnelRoutes(st.Domain)
+		if st.Token {
+			out["routes"] = tunnelRoutes(st.Domain)
+		}
 	}
 	// The optional last step: the first Admin may paste an SSH key.
 	if s.SSHKey != nil && door == router.DoorLocal {

@@ -280,6 +280,7 @@ export interface InstalledApp {
 }
 
 export interface Tunnel {
+  local?: boolean;
   domain?: string;
   tunnelId?: string;
   connected: boolean;
@@ -479,6 +480,8 @@ export const api = {
   checkForUpdates: () => call<{ requestedAt: string }>("POST", "/updates/check"),
   alerts: () => call<{ alerts: Alert[] }>("GET", "/alerts"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
+  localRecords: (domain: string, address: string) => call<{ records: string }>("GET", `/canonical-domain?${new URLSearchParams({ domain, address })}`),
+  canonicalDomain: (domain: string, subdomain: string, username: string, password: string) => call<Tunnel>("POST", "/canonical-domain", { domain, subdomain, username, password }),
   startTunnelChange: (token: string, domain: string) => call<TunnelChange>("POST", "/tunnel/change", { token, domain }),
   tunnelChange: () => call<TunnelChange>("GET", "/tunnel/change"),
   cancelTunnelChange: () => call<TunnelChange>("DELETE", "/tunnel/change"),
