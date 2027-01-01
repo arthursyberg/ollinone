@@ -75,8 +75,8 @@ services:
       # The key that encrypts Apps' secrets, kept apart from the database,
       # and the backup key.
       - hub-secrets:/var/lib/ollinone/hub
-      # Database dumps wait here for the nightly backup. The backups
-      # themselves are in the <project>-backups volume, which the Hub
+      # Working space for backups: a copy of one SQLite database at a
+      # time. The backups themselves are in the <project>-backups volume, which the Hub
       # creates and only its backup runner mounts.
       - backup-staging:/var/lib/ollinone/backup
       - ${OLLINONE_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock

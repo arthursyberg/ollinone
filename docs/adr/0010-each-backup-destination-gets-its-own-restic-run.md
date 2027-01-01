@@ -1,5 +1,7 @@
 # Each Backup Destination gets its own restic run
 
+Changed by ADR 0026: dumps are no longer staged once and shared; each destination's run streams the databases for itself.
+
 A nightly backup goes to the Hub's disk, an external drive or network share, and an S3-compatible bucket. restic could take the snapshot once, on the Hub's disk, and `restic copy` it to the others. Instead the Hub stages the database dumps once and then runs `restic backup` of the same staged tree and file volumes against each destination in turn, each a repository of its own encrypted with the same backup key. A copy depends on the Hub's disk: if that repository is damaged, the offsite copies stop too, which is when they matter most. Separate runs let each destination succeed or fail on its own, with its own Alert, its own retention and its own weekly Test Restore.
 
 ## Consequences

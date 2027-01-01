@@ -50,7 +50,7 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `needs.databases[].isolated` | No | Set to `true` to request a separate PostgreSQL instance. |
 | `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names. Availability depends on the database image. |
 | `needs.storage`, `needs.secrets` | No | Lists of named areas and keys respectively |
-| `needs.storage[].class` | No | `data` (default), `configuration`, `database` (including SQLite files), `cache` or `media` |
+| `needs.storage[].class` | No | `data` (default), `configuration`, `database` (including SQLite files, see [Backups of SQLite databases](#backups-of-sqlite-databases)), `cache` or `media` |
 | `needs.storage[].retention` | No | `standard` (default), `critical` or `exclude`. Only cache and media may use `exclude`. |
 | `needs.databases[].name`, `needs.storage[].name`, `needs.secrets[].name` | Yes | Lower-case letters, digits and hyphens, starting with a letter; each name once in its list |
 | `settings` | No | What the Admin fills in at install; see [Settings](#settings) |
@@ -180,6 +180,14 @@ A new area starts as a copy of what the image holds at `path`, owner and permiss
 ```dockerfile
 COPY --chown=65534:65534 empty-folder /var/lib/notes/uploads
 ```
+
+#### Backups of SQLite databases
+
+Keep SQLite databases in a storage area of class `database`. The Hub finds them there by their contents, whatever they are called, and backs each up with SQLite's online backup while your App runs, so the copy is never caught halfway. In an area of any other class they are read like any file, which can leave a database that was being written damaged in the backup.
+
+- Use a write-ahead log (`PRAGMA journal_mode=WAL`). Without one, writes wait while the copy is made, so set a `busy_timeout`.
+- Do not hold a database with `PRAGMA locking_mode=EXCLUSIVE`: the Hub could not read it, and the backup would fail. An encrypted database file is not recognised and is read like any file.
+- A backup needs free space on the Core for a copy of the largest one.
 
 ### Settings
 

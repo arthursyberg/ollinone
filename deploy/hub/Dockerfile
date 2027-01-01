@@ -37,7 +37,7 @@ COPY deploy/valkey/ /out/platform/valkey/
 
 FROM alpine:3.22 AS base
 # /var/lib/ollinone/hub holds the key that encrypts Apps' secrets and the
-# backup key, /var/lib/ollinone/backup the dumps waiting for a backup,
+# backup key, /var/lib/ollinone/backup the working space of backups,
 # /run/ollinone/ssh the SSH key for repairs and /run/ollinone/update-request
 # an Admin's request to update; a fresh volume mounted there takes the
 # folder's owner and mode.

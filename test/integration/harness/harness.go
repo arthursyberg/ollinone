@@ -98,6 +98,8 @@ type config struct {
 	official  string
 	community string
 	noTunnel  bool
+	// workingSpace is the size of the disk for backups' working space, in MB.
+	workingSpace int
 }
 
 // WithoutTunnel leaves a fresh Hub at the first step of first-run setup,
@@ -142,6 +144,12 @@ func WithImage(image string) Option {
 	return func(c *config) { c.image = image }
 }
 
+// WithSmallWorkingSpace gives the Hub's working space for backups a disk of
+// its own, in memory, of this many megabytes.
+func WithSmallWorkingSpace(megabytes int) Option {
+	return func(c *config) { c.workingSpace = megabytes }
+}
+
 // WithHost sets the Hub's own name on the home network (OLLINONE_HUB_HOSTS).
 func WithHost(host string) Option {
 	return func(c *config) { c.host = host }
@@ -181,6 +189,14 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	h.files = []string{filepath.Join(RepoRoot(), "deploy", "compose.yaml"), tunnelPortOverride(t)}
 	if cfg.official != "" || cfg.community != "" {
 		h.files = append(h.files, sourceOverride(t, cfg.official, cfg.community))
+	}
+	if cfg.workingSpace > 0 {
+		f := filepath.Join(t.TempDir(), "working-space.yaml")
+		yaml := fmt.Sprintf("volumes:\n  backup-staging:\n    driver: local\n    driver_opts:\n      type: tmpfs\n      device: tmpfs\n      o: size=%dm,uid=10001,mode=0700\n", cfg.workingSpace)
+		if err := os.WriteFile(f, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.files = append(h.files, f)
 	}
 	h.env = append(os.Environ(),
 		"OLLINONE_HUB_IMAGE="+image,

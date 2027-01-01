@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,6 +68,11 @@ func (r resticResult) err(what string) error {
 	msg := strings.TrimSpace(string(r.Stderr))
 	if i := strings.LastIndex(msg, "\n"); i >= 0 {
 		msg = msg[i+1:]
+	}
+	// With --json, restic complains in JSON too.
+	var said struct{ Message string }
+	if json.Unmarshal([]byte(msg), &said) == nil && said.Message != "" {
+		msg = said.Message
 	}
 	if r.Stopped {
 		return fmt.Errorf("backup: %s did not finish in time: %s", what, msg)

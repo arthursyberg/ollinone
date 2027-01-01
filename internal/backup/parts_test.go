@@ -147,3 +147,15 @@ func TestTailBufferKeepsTheEnd(t *testing.T) {
 		t.Fatalf("kept %q", b.b)
 	}
 }
+
+func TestAFailedCommandSaysWhyInWords(t *testing.T) {
+	for _, stderr := range []string{
+		"warming up\nFatal: no space left on device\n",
+		`{"message_type":"exit_error","code":1,"message":"Fatal: no space left on device"}` + "\n",
+	} {
+		err := resticResult{Code: 1, Stderr: []byte(stderr)}.err("backup")
+		if want := "backup: backup failed (exit code 1): Fatal: no space left on device"; err == nil || err.Error() != want {
+			t.Errorf("got %v, want %s", err, want)
+		}
+	}
+}
