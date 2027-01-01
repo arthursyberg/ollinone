@@ -29,6 +29,7 @@ services:
       OLLINONE_HUB_HOSTS: ${OLLINONE_HUB_HOSTS:-hub.home.arpa}
       OLLINONE_HOME_NETWORKS: ${OLLINONE_HOME_NETWORKS:-}
       OLLINONE_CADDY_ADMIN: /run/caddy-admin/admin.sock
+      OLLINONE_APP_HOLDS_DIR: /run/ollinone/app-holds
       OLLINONE_CADDY_INTERNAL: caddy:8082
       OLLINONE_INSTANCE: ${COMPOSE_PROJECT_NAME}
       OLLINONE_APP_DOMAIN: ${OLLINONE_APP_DOMAIN:-}
@@ -75,6 +76,7 @@ services:
     group_add: ["${OLLINONE_DOCKER_GID:-999}"]
     volumes:
       - caddy-admin:/run/caddy-admin
+      - app-holds:/run/ollinone/app-holds
       - postgres-socket:/run/postgresql
       - valkey-admin:/run/valkey-admin
       # The key that encrypts Apps' secrets, kept apart from the database,
@@ -171,6 +173,9 @@ services:
     volumes:
       - ./caddy/boot.json:/etc/ollinone/caddy-boot.json:ro
       - caddy-admin:/run/caddy-admin
+      # A file here for each held App: Caddy answers for it with the
+      # holding page, without a new config.
+      - app-holds:/run/ollinone/app-holds:ro
       - caddy-data:/data
       - caddy-config:/config
     networks: [hub]
@@ -192,6 +197,7 @@ volumes:
   ssh: {}
   update-request: {}
   caddy-admin: {}
+  app-holds: {}
   postgres-socket: {}
   postgres: {}
   valkey: {}
