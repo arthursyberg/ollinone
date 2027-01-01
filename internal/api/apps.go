@@ -59,6 +59,8 @@ type needsJSON struct {
 type databaseJSON struct {
 	Name   string `json:"name"`
 	Engine string `json:"engine"`
+	// Version is the major version the App declares it needs, if any.
+	Version string `json:"version,omitempty"`
 }
 
 // settingJSON is a setting the install screen asks the Admin for.
@@ -243,7 +245,7 @@ func (s *server) shopApps(w http.ResponseWriter, r *http.Request, listings []sou
 		}
 		needs := needsJSON{Databases: []databaseJSON{}, Storage: []string{}, Secrets: []string{}}
 		for _, db := range m.Needs.Databases {
-			needs.Databases = append(needs.Databases, databaseJSON{Name: db.Name, Engine: db.Engine})
+			needs.Databases = append(needs.Databases, databaseJSON{Name: db.Name, Engine: db.Engine, Version: db.Version})
 		}
 		for _, st := range m.Needs.Storage {
 			needs.Storage = append(needs.Storage, st.Name)

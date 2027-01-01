@@ -60,10 +60,16 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	if a.held {
 		return ErrHeld
 	}
-	if m, err := l.Manifest(ctx, appID); err != nil {
+	m, err := l.Manifest(ctx, appID)
+	if err != nil {
 		return err
-	} else if m != nil && dataVersion > m.DataVersion {
-		return &provisioner.DataTooNewError{Kept: dataVersion, Wanted: m.DataVersion}
+	}
+	var declared apppackage.Needs
+	if m != nil {
+		declared = m.Needs
+		if dataVersion > m.DataVersion {
+			return &provisioner.DataTooNewError{Kept: dataVersion, Wanted: m.DataVersion}
+		}
 	}
 	// Recorded as stopped first, so Watch does not take the pause for a
 	// problem.
@@ -83,9 +89,13 @@ func (l *Lifecycle) RestoreData(ctx context.Context, appID string, dataVersion a
 	if restoreErr != nil {
 		errs = append(errs, restoreErr)
 	}
-	env, err := l.data.Reopen(ctx, appID)
+	data, err := l.data.Reopen(ctx, appID, declared)
 	if err == nil {
-		err = l.docker.applyEnv(ctx, appID, env)
+		err = l.docker.applyEnv(ctx, appID, data.Env)
+	}
+	if err == nil {
+		// Its databases may be on another PostgreSQL server now.
+		err = errors.Join(l.docker.leaveServers(ctx, appID, data.Servers), l.rejoin(ctx))
 	}
 	if err != nil {
 		errs = append(errs, fmt.Errorf("lifecycle: reopening the App's data: %w", err))

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ago, whenDay } from "./format.ts";
+import { ago, needsList, whenDay } from "./format.ts";
 
 const now = Date.parse("2026-12-24T12:00:00Z");
 
@@ -15,4 +15,17 @@ test("ago counts in the largest whole unit", () => {
 
 test("ago is the day itself from a week on", () => {
   assert.equal(ago("2026-12-10T12:00:00Z", now), whenDay("2026-12-10T12:00:00Z"));
+});
+
+test("needsList names the PostgreSQL major an App declares", () => {
+  const databases = [
+    { name: "main", engine: "postgres", version: "16" },
+    { name: "log", engine: "postgres" },
+    { name: "cache", engine: "redis", version: "9" },
+  ];
+  assert.deepEqual(needsList({ databases, storage: [], secrets: [] }), [
+    "PostgreSQL 16 database “main”",
+    "PostgreSQL database “log”",
+    "Redis database “cache”",
+  ]);
 });

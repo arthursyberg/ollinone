@@ -151,11 +151,12 @@ Fixture App Packages live in `test/fixtures/apps/<name>/`: a Go program, a
 with `{{IMAGE}}` where the image reference goes. `notes` is the fixture App:
 it keeps notes in its PostgreSQL database, signs Users in through the Hub
 (`/login`, then `/me` says who is signed in), and reports what it can see from
-inside its sandbox (see the routes in its `main.go`). Each fixture App is
-built in three variants: `harness.FixtureOK`; `harness.FixtureCrash`,
-which writes a note and exits at start so its install fails late; and
-`harness.FixtureMigrate`, which migrates its App Data to a schema the working
-one cannot read and then never passes its health check.
+inside its sandbox (see the routes in its `main.go`). `onPostgres("16")` in
+`postgres_versions_test.go` edits its manifest to declare a PostgreSQL major.
+Each fixture App is built in three variants: `harness.FixtureOK`;
+`harness.FixtureCrash`, which writes a note and exits at start so its install
+fails late; and `harness.FixtureMigrate`, which migrates its App Data to a
+schema the working one cannot read and then never passes its health check.
 
 ```go
 source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})

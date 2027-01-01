@@ -10,7 +10,7 @@ import (
 
 // Recreate makes again the kept App Data the Hub's records name but the
 // servers lack, as on a fresh Core whose Hub state was just restored: each
-// PostgreSQL role (closed, as kept App Data is until its App is opened)
+// PostgreSQL server the Hub runs itself, each PostgreSQL role (closed, as kept App Data is until its App is opened)
 // with its empty database, and each storage area's volume, under this
 // Hub's own volume names. Redis databases need nothing here: Valkey's
 // numbered databases always exist, and Provision sets up an App's Redis
@@ -18,20 +18,20 @@ import (
 // can run again.
 func (p *Provisioner) Recreate(ctx context.Context) error {
 	var errs []error
-	rows, err := p.db.Query(ctx, `SELECT database, role FROM app_databases WHERE NOT pending ORDER BY database`)
+	rows, err := p.db.Query(ctx, `SELECT database, role, server FROM app_databases WHERE NOT pending ORDER BY database`)
 	if err != nil {
 		return err
 	}
-	type pg struct{ database, role string }
+	type pg struct{ database, role, server string }
 	dbs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pg, error) {
 		var x pg
-		return x, r.Scan(&x.database, &x.role)
+		return x, r.Scan(&x.database, &x.role, &x.server)
 	})
 	if err != nil {
 		return err
 	}
 	for _, x := range dbs {
-		if err := p.recreatePostgres(ctx, x.database, x.role); err != nil {
+		if err := p.recreatePostgres(ctx, x.server, x.database, x.role); err != nil {
 			errs = append(errs, fmt.Errorf("provisioner: database %s: %w", x.database, err))
 		}
 	}
@@ -68,27 +68,17 @@ func (p *Provisioner) Recreate(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (p *Provisioner) recreatePostgres(ctx context.Context, database, role string) error {
-	var roleExists, dbExists bool
-	if err := p.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1),
-		EXISTS (SELECT 1 FROM pg_database WHERE datname = $2)`, role, database).Scan(&roleExists, &dbExists); err != nil {
+func (p *Provisioner) recreatePostgres(ctx context.Context, server, database, role string) error {
+	s, err := p.server(ctx, server)
+	if err != nil {
 		return err
 	}
-	if !roleExists {
-		if _, err := p.db.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s NOLOGIN`, ident(role))); err != nil {
-			return err
-		}
+	if err := s.createRole(ctx, role); err != nil {
+		return err
 	}
-	if dbExists {
-		return nil
+	var exists bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, database).Scan(&exists); err != nil || exists {
+		return err
 	}
-	for _, stmt := range []string{
-		fmt.Sprintf(`CREATE DATABASE %s OWNER %s`, ident(database), ident(role)),
-		fmt.Sprintf(`REVOKE ALL ON DATABASE %s FROM PUBLIC`, ident(database)),
-	} {
-		if _, err := p.db.Exec(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.createDatabase(ctx, database, role)
 }

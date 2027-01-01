@@ -34,7 +34,7 @@ find /usr -xdev -type f -printf '%p %M %s %t\n' | sort | section program
 find / -xdev -iname '*ollinone*' ! -path '/root/ollinone-core*' ! -path '/proc/*' 2>/dev/null | sort | section name
 systemctl list-unit-files --no-legend --no-pager | awk '$2 != "transient" {print $1, $2}' | sort | section unit
 systemctl list-units --no-legend --no-pager --plain --state=active --type=service,socket,timer,path |
-	awk '{print $1}' | grep -Ev '^(apt-|dpkg-|e2scrub|ldconfig|fstrim|motd|logrotate|systemd-|user|fixture-registry|sshd?@)' | sort | section active
+	awk '{print $1}' | grep -Ev '^(apt-|dpkg-|e2scrub|ldconfig|fstrim|motd|logrotate|systemd-|user|fixture-registry|sshd?@|getty@)' | sort | section active
 for t in iptables ip6tables; do $t-save | sed 's/\[[0-9]*:[0-9]*\]//; /^#/d' | section $t; done
 if command -v sshd >/dev/null; then mkdir -p /run/sshd; sshd -T | sort | section sshd; fi
 sysctl -a 2>/dev/null | grep -E '^net\.(ipv[46]\.(ip_forward|conf\.(all|default)\.)|bridge)|^kernel\.(modules|kptr|dmesg|unpriv)' | section sysctl
@@ -80,6 +80,11 @@ var whatOllinOneOwns = regexp.MustCompile(`^\+(` + strings.Join([]string{
 	`name: /var/lib/systemd/timers/stamp-ollinone-update\.timer`,
 	`(unit|active): ollinone\S*.*`,
 	`ip6?tables: -A (DOCKER\S*|POSTROUTING -s 1\S+ ! -o br-\w+ -j MASQUERADE|PREROUTING -d 1\S+ ! -i br-\w+ -j DROP).*`,
+	// Docker before 27 writes the same rules for a network straight into
+	// FORWARD: Debian's own package does.
+	`iptables: -A FORWARD -o br-\w+ (-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT|-j DOCKER)`,
+	`iptables: -A FORWARD -i br-\w+ (! )?-o br-\w+ -j ACCEPT`,
+	`iptables: -A POSTROUTING -s 1\S+/32 -d 1\S+/32 -p (tcp|udp) -m (tcp|udp) --dport (80|443) -j MASQUERADE`,
 	`(address|route): .*\bbr-\w+.*`,
 	`(container|network|volume): ollinone[-_].*`,
 }, "|") + `)$`)

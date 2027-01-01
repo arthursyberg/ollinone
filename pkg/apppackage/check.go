@@ -323,12 +323,16 @@ func (c *checker) images(images []Image, storage map[string]bool) {
 }
 
 // databaseNames refuses an image named like a database server the App asks
-// for: the App reaches that server by its engine's name on its own network,
-// and half its connections would go to the image's container instead.
+// for: the App reaches that server by its engine's name on its own network
+// (followed by the major version, on a PostgreSQL server of another major
+// than the Core's), and half its connections would go to the image's container instead.
 func (c *checker) databaseNames(m *Manifest) {
 	for i, img := range m.Images {
-		if slices.ContainsFunc(m.Needs.Databases, func(d Database) bool { return d.Engine == img.Name }) {
-			c.add(fmt.Sprintf("images[%d].name", i), "%q is the name the App reaches its %s databases by", img.Name, img.Name)
+		for _, d := range m.Needs.Databases {
+			if img.Name == d.Engine || d.Engine == "postgres" && d.Version != "" && img.Name == d.Engine+d.Version {
+				c.add(fmt.Sprintf("images[%d].name", i), "%q is the name the App reaches its %s databases by", img.Name, d.Engine)
+				break
+			}
 		}
 	}
 }
