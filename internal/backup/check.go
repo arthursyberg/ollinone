@@ -28,9 +28,6 @@ import (
 // own state, for a backup that holds no App.
 const HubState = "hub"
 
-// scratchDatabase is the database a test restore loads dumps into.
-const scratchDatabase = "ollinone_test_restore"
-
 // TestResult is how the test of one destination went.
 type TestResult struct {
 	// Destination is its name.
@@ -202,8 +199,12 @@ func (b *Backup) testRestoreOne(ctx context.Context, r repository, snap Snapshot
 // checkApp checks an App's databases and secrets restored in dir, and
 // restores each of its storage areas into a scratch volume.
 func (b *Backup) checkApp(ctx context.Context, r repository, snap Snapshot, data string, a appContents) error {
+	info, err := readInfo(data)
+	if err != nil {
+		return err
+	}
 	for _, name := range a.Postgres {
-		if err := b.loadScratch(ctx, filepath.Join(data, "postgres", name+".dump")); err != nil {
+		if err := b.loadScratch(ctx, info.PostgresMajors[name], filepath.Join(data, "postgres", name+".dump")); err != nil {
 			return fmt.Errorf("database %s: %w", name, err)
 		}
 	}
@@ -257,7 +258,7 @@ func (b *Backup) restoreScratchFiles(ctx context.Context, r repository, snap Sna
 // checkHubState checks the Hub's restored state in dir: its database
 // loads and the keys folder (the key that seals secrets) is there.
 func (b *Backup) checkHubState(ctx context.Context, dir string) error {
-	if err := b.loadScratch(ctx, filepath.Join(dir, "hub.dump")); err != nil {
+	if err := b.loadScratch(ctx, 0, filepath.Join(dir, "hub.dump")); err != nil {
 		return fmt.Errorf("the Hub's database: %w", err)
 	}
 	keys, err := os.ReadDir(filepath.Join(dir, "keys"))
@@ -267,27 +268,13 @@ func (b *Backup) checkHubState(ctx context.Context, dir string) error {
 	return nil
 }
 
-// loadScratch loads a dump into the scratch database, then drops it.
-func (b *Backup) loadScratch(ctx context.Context, dump string) error {
+// loadScratch loads a dump taken on this PostgreSQL major into a scratch
+// database, then drops it.
+func (b *Backup) loadScratch(ctx context.Context, major int, dump string) error {
 	f, err := os.Open(dump)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	db := pgx.Identifier{scratchDatabase}.Sanitize()
-	drop := func() error {
-		_, err := b.db.Exec(context.WithoutCancel(ctx), `DROP DATABASE IF EXISTS `+db+` WITH (FORCE)`)
-		return err
-	}
-	if err := drop(); err != nil {
-		return err
-	}
-	if _, err := b.db.Exec(ctx, `CREATE DATABASE `+db); err != nil {
-		return err
-	}
-	err = b.docker.execIn(ctx, "postgres", b.pgEnv(),
-		[]string{"pg_restore", "--username", b.pgUser(), "--dbname", scratchDatabase,
-			"--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"},
-		f, nil)
-	return errors.Join(err, drop())
+	return b.data.TestLoad(ctx, major, f)
 }

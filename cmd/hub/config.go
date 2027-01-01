@@ -11,6 +11,7 @@ import (
 
 	"aead.dev/minisign"
 	"github.com/arthursyberg/OllinOne/internal/backup"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
@@ -125,6 +126,10 @@ type config struct {
 	// containers share, which cloudflared joins to reach Caddy. Defaults
 	// to Compose's name for the hub network, <instance>_hub.
 	PlatformNetwork string
+	// OLLINONE_POSTGRES_<major>_IMAGE: the images of the PostgreSQL servers
+	// the Hub runs for Apps that need another major version than the shared
+	// one, by major; pinned releases by default.
+	PostgresImages map[int]string
 	// OLLINONE_TUNNEL_CHECK_TIMEOUT: how long a new tunnel may take to
 	// connect to Cloudflare (a Go duration such as 30s).
 	TunnelCheckTimeout time.Duration
@@ -195,6 +200,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		UpdateStatusFile:    get("OLLINONE_UPDATE_STATUS_FILE", "/run/ollinone/core/updates.json"),
 		UpdateRequestDir:    get("OLLINONE_UPDATE_REQUEST_DIR", ""),
 		CloudflaredImage:    get("OLLINONE_CLOUDFLARED_IMAGE", tunnel.DefaultImage),
+		PostgresImages:      provisioner.PostgresImages(),
 		PlatformNetwork:     get("OLLINONE_PLATFORM_NETWORK", ""),
 		BackupKeyFile:       get("OLLINONE_BACKUP_KEY_FILE", "/var/lib/ollinone/hub/backup.key"),
 		BackupStagingDir:    get("OLLINONE_BACKUP_STAGING_DIR", "/var/lib/ollinone/backup"),
@@ -209,6 +215,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 				return c, fmt.Errorf("%s must be a Minisign Ed25519 public key", name)
 			}
 		}
+	}
+	for major, image := range c.PostgresImages {
+		c.PostgresImages[major] = get(fmt.Sprintf("OLLINONE_POSTGRES_%d_IMAGE", major), image)
 	}
 	switch mode := get("OLLINONE_HOST_MODE", "appliance"); mode {
 	case "appliance":

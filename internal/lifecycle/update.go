@@ -39,15 +39,16 @@ func FormatManifest(m *apppackage.Manifest) (string, error) {
 	return string(b), err
 }
 
-// PullImages fetches the images of version m, so that replacing the App
-// with it later does not wait on the network.
+// PullImages fetches the images of version m, and of a PostgreSQL server it
+// needs, so that replacing the App with it later does not wait on the
+// network.
 func (l *Lifecycle) PullImages(ctx context.Context, m *apppackage.Manifest) error {
 	for _, img := range m.Images {
 		if err := l.docker.ensureImage(ctx, img.Image); err != nil {
 			return err
 		}
 	}
-	return nil
+	return l.data.PullServers(ctx, m.ID, m.Needs)
 }
 
 // ParseManifest reads a manifest as the Hub keeps it.
@@ -116,7 +117,7 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 	if m.ID != appID {
 		return false, fmt.Errorf("lifecycle: the package is for %s, not %s", m.ID, appID)
 	}
-	if err := l.data.Check(m.Needs); err != nil {
+	if err := l.data.Check(ctx, m.Needs); err != nil {
 		return false, err
 	}
 	if c.Restore == nil {
@@ -235,7 +236,7 @@ func (l *Lifecycle) swap(ctx context.Context, a installedApp, m *apppackage.Mani
 		m.ID, m.Version, m.Name, host, upstream, m.Web.HealthCheck, m.Notices.Endpoint, manifest); err != nil {
 		return err
 	}
-	createErr := l.docker.createApp(ctx, m, env, data.Volumes, l.caddyAliases())
+	createErr := l.docker.createApp(ctx, m, env, data.Volumes, data.Servers, l.caddyAliases())
 	// Once it has started, the version may have moved the data on.
 	if err := l.data.RaiseDataVersion(ctx, m.ID, m.DataVersion); err != nil {
 		return errors.Join(createErr, err)

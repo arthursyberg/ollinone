@@ -62,7 +62,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := harness.FixtureSource(t,
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: onPostgres("16")},
 		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
 	opts := []harness.Option{harness.WithOfficialSource(source),
 		harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders),
@@ -70,7 +70,8 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),
 		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s")}
 
-	// The Hub that dies: two Apps, one of them Uninstalled with its App
+	// The Hub that dies: two Apps on different PostgreSQL majors, the one
+	// on the Core's Uninstalled with its App
 	// Data kept, a User, and a deleted User the App has not erased yet.
 	old := harness.Start(t, opts...)
 	t.Cleanup(func() { onHost(t, old.Project(), folders, "rm -rf /dest/*") })
@@ -155,6 +156,8 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		t.Fatalf("after the restore the App finds %+v, want %+v", notesAfter, notesBefore)
 	}
 
+	wantMajor(t, admin, notesURL, "16")
+
 	// The deleted-User list was replayed: bo stays gone.
 	if slices.Contains(notesAfter.notes, "bo's diary") {
 		t.Fatalf("the restore brought bo's diary back: %+v", notesAfter.notes)
@@ -167,6 +170,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	if got := readNotesData(t, admin, otherURL); !sameData(got, otherBefore) {
 		t.Fatalf("the reinstalled App finds %+v, want its kept %+v", got, otherBefore)
 	}
+	wantMajor(t, admin, otherURL, "17")
 	if list, _ := destinationsOf(t, admin); len(list) != 2 || list[1].Name != "external" {
 		t.Fatalf("destinations after the restore = %+v", list)
 	}

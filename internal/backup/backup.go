@@ -466,7 +466,7 @@ func (b *Backup) stage(ctx context.Context, dir, appID string) (contents, []volu
 		return what, nil, err
 	}
 	if appID == "" {
-		if err := b.dumpPostgres(ctx, b.db.Config().ConnConfig.Database, filepath.Join(dir, "hub", "hub.dump")); err != nil {
+		if err := b.dumpPostgres(ctx, provisioner.SharedServer, b.db.Config().ConnConfig.Database, filepath.Join(dir, "hub", "hub.dump")); err != nil {
 			return what, nil, fmt.Errorf("backup: the Hub's database: %w", err)
 		}
 	}
@@ -486,8 +486,10 @@ func (b *Backup) stage(ctx context.Context, dir, appID string) (contents, []volu
 				return what, nil, err
 			}
 		}
+		majors := map[string]int{}
 		for _, pg := range a.Postgres {
-			if err := b.dumpPostgres(ctx, pg.Database, filepath.Join(data, "postgres", pg.Name+".dump")); err != nil {
+			majors[pg.Name] = pg.Major
+			if err := b.dumpPostgres(ctx, pg.Server, pg.Database, filepath.Join(data, "postgres", pg.Name+".dump")); err != nil {
 				return what, nil, fmt.Errorf("backup: %s database %s: %w", a.AppID, pg.Name, err)
 			}
 			app.Postgres = append(app.Postgres, pg.Name)
@@ -511,7 +513,7 @@ func (b *Backup) stage(ctx context.Context, dir, appID string) (contents, []volu
 		if err := writeJSON(filepath.Join(data, "secrets.json"), kept); err != nil {
 			return what, nil, err
 		}
-		if err := writeJSON(filepath.Join(data, "data.json"), dataInfo{DataVersion: a.DataVersion}); err != nil {
+		if err := writeJSON(filepath.Join(data, "data.json"), dataInfo{DataVersion: a.DataVersion, PostgresMajors: majors}); err != nil {
 			return what, nil, err
 		}
 		for _, st := range a.Storage {
@@ -527,20 +529,10 @@ func (b *Backup) stage(ctx context.Context, dir, appID string) (contents, []volu
 	return what, mounts, writeJSON(filepath.Join(dir, "backup.json"), what)
 }
 
-// dumpPostgres writes a logical dump (pg_dump's custom format) of the
-// database to path. pg_dump runs in the PostgreSQL container, so its
-// version always matches the server's.
-func (b *Backup) dumpPostgres(ctx context.Context, database, path string) error {
-	return writeFile(path, func(f *os.File) error {
-		return b.docker.execIn(ctx, "postgres", b.pgEnv(),
-			[]string{"pg_dump", "--username", b.pgUser(), "--dbname", database, "--format", "custom", "--no-owner", "--no-acl"},
-			nil, f)
-	})
-}
-
-func (b *Backup) pgUser() string { return b.db.Config().ConnConfig.User }
-func (b *Backup) pgEnv() []string {
-	return []string{"PGPASSWORD=" + b.db.Config().ConnConfig.Password}
+// dumpPostgres writes a dump of the database on this PostgreSQL server to
+// path.
+func (b *Backup) dumpPostgres(ctx context.Context, server, database, path string) error {
+	return writeFile(path, func(f *os.File) error { return b.data.DumpPostgres(ctx, server, database, f) })
 }
 
 // snapshotPoint reads the actual snapshot time for this repository.
@@ -620,6 +612,26 @@ func parseSnapshots(out []byte) ([]Snapshot, error) {
 // data itself, as data.json next to it.
 type dataInfo struct {
 	DataVersion apppackage.DataVersion `json:"dataVersion,omitempty"`
+	// PostgresMajors is the PostgreSQL major each database was dumped
+	// from, by name. Backups from before the Hub ran several have none.
+	PostgresMajors map[string]int `json:"postgresMajors,omitempty"`
+}
+
+// readInfo reads the data.json in dir. Backups from before data versions
+// were kept have none.
+func readInfo(dir string) (dataInfo, error) {
+	var info dataInfo
+	raw, err := os.ReadFile(filepath.Join(dir, "data.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return info, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &info)
+	}
+	if err != nil {
+		return info, fmt.Errorf("backup: reading the backup's data.json: %w", err)
+	}
+	return info, nil
 }
 
 // Status is how backing up to a destination, and test-restoring from it,

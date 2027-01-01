@@ -10,7 +10,7 @@
 //	POST /notes/later?seconds=n  have PostgreSQL itself add a note n seconds from now
 //	GET  /notes/owners         every note with its owner and whether it is shared
 //	POST /ollinone/notices     Core notices, such as User Deletion (see notices.go)
-//	GET  /whoami               the database and role it is connected as
+//	GET  /whoami               the database and role it is connected as, and the PostgreSQL major
 //	GET  /sandbox              its addresses, uid, capabilities, no_new_privs, and whether / is writable
 //	GET  /reach?addr=host:port whether it can open a TCP connection there
 //	GET  /connect?database=x   whether its credentials (or &user=&password=) open a database
@@ -238,12 +238,13 @@ func main() {
 		}()
 	})
 	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
-		var database, user string
-		if err := db.QueryRow(r.Context(), `SELECT current_database(), current_user`).Scan(&database, &user); err != nil {
+		var database, user, major string
+		if err := db.QueryRow(r.Context(), `SELECT current_database(), current_user,
+			(current_setting('server_version_num')::int / 10000)::text`).Scan(&database, &user, &major); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]string{"database": database, "user": user, "appUrl": os.Getenv("OLLINONE_APP_URL")})
+		writeJSON(w, map[string]string{"database": database, "user": user, "postgresMajor": major, "appUrl": os.Getenv("OLLINONE_APP_URL")})
 	})
 	mux.HandleFunc("GET /sandbox", func(w http.ResponseWriter, _ *http.Request) {
 		status := procStatus()

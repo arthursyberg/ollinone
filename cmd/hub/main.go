@@ -120,10 +120,20 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer volumes.Close()
+	hubRole := db.Config().ConnConfig
+	servers, err := provisioner.NewDockerServers(provisioner.ServersConfig{
+		Instance: cfg.Instance, Network: cfg.PlatformNetwork, SocketDir: hubRole.Host,
+		User: hubRole.User, Password: hubRole.Password, Images: cfg.PostgresImages, Log: log,
+	})
+	if err != nil {
+		return err
+	}
+	defer servers.Close()
 	dataCfg := provisioner.Config{
 		Postgres: db, PostgresHost: "postgres", PostgresPort: 5432,
 		RedisHost: "redis", RedisPort: 6379,
 		Volumes: volumes,
+		Servers: servers,
 		Secrets: sec,
 	}
 	if cfg.ValkeySocket != "" {

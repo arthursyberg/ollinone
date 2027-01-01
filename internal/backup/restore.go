@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
@@ -105,13 +103,14 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 	if err != nil {
 		return err
 	}
-	var info dataInfo
-	if raw, err := os.ReadFile(filepath.Join(dir, "data.json")); err == nil {
-		if err := json.Unmarshal(raw, &info); err != nil {
-			return fmt.Errorf("backup: reading the backup's data.json: %w", err)
+	info, err := readInfo(dir)
+	if err != nil {
+		return err
+	}
+	for _, pg := range current.Postgres {
+		if major := info.PostgresMajors[pg.Name]; major > pg.Major {
+			return &provisioner.PostgresTooNewError{Backup: major, Current: pg.Major}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err // backups from before data versions were kept have none
 	}
 
 	return through(ctx, appID, info.DataVersion, func(ctx context.Context) error {
@@ -123,10 +122,16 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 		}
 		for _, pg := range current.Postgres {
 			dump := filepath.Join(dir, "postgres", pg.Name+".dump")
-			if _, err := os.Stat(dump); errors.Is(err, os.ErrNotExist) {
+			f, err := os.Open(dump)
+			if errors.Is(err, os.ErrNotExist) {
 				continue // the App did not have it then
 			}
-			if err := b.restorePostgres(ctx, pg, dump); err != nil {
+			if err != nil {
+				return err
+			}
+			err = b.data.RestorePostgres(ctx, appID, pg.Name, info.PostgresMajors[pg.Name], f)
+			f.Close()
+			if err != nil {
 				return fmt.Errorf("backup: database %s: %w", pg.Name, err)
 			}
 		}
@@ -219,47 +224,6 @@ func (b *Backup) backedUpStorage(ctx context.Context, r repository, id, appID st
 		}
 	}
 	return nil, ErrAppNotInBackup
-}
-
-// restorePostgres loads the dump into a new database owned by the App's
-// role, as that role, and only once that succeeded puts it in place of the
-// App's database. A failed load leaves the App's database as it was.
-func (b *Backup) restorePostgres(ctx context.Context, pg provisioner.PostgresDB, dump string) error {
-	staging := restoringName(pg.Database)
-	tmp := pgx.Identifier{staging}.Sanitize()
-	db := pgx.Identifier{pg.Database}.Sanitize()
-	role := pgx.Identifier{pg.Role}.Sanitize()
-	for _, stmt := range []string{
-		`DROP DATABASE IF EXISTS ` + tmp + ` WITH (FORCE)`,
-		`CREATE DATABASE ` + tmp + ` OWNER ` + role,
-		`REVOKE ALL ON DATABASE ` + tmp + ` FROM PUBLIC`,
-	} {
-		if _, err := b.db.Exec(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	f, err := os.Open(dump)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	err = b.docker.execIn(ctx, "postgres", b.pgEnv(),
-		[]string{"pg_restore", "--username", b.pgUser(), "--dbname", staging, "--role", pg.Role,
-			"--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"},
-		f, nil)
-	if err != nil {
-		_, derr := b.db.Exec(ctx, `DROP DATABASE IF EXISTS `+tmp+` WITH (FORCE)`)
-		return errors.Join(err, derr)
-	}
-	for _, stmt := range []string{
-		`DROP DATABASE IF EXISTS ` + db + ` WITH (FORCE)`,
-		`ALTER DATABASE ` + tmp + ` RENAME TO ` + db,
-	} {
-		if _, err := b.db.Exec(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // restoringName is the name of the database a dump is loaded into before
