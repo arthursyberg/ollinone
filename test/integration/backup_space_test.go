@@ -266,16 +266,22 @@ func TestBackupsStayWithinTheirWorkingSpace(t *testing.T) {
 	}
 }
 
-// beforePartsCommit is the last one whose Hub wrote every dump to its disk
-// first and kept databases and files in one snapshot.
-const beforePartsCommit = "94ec3781cd3870a64c07c1445b4255f6bfd39f95"
+// Earlier Hubs, each the last that took backups its way.
+const (
+	// beforePartsCommit wrote every dump to its disk first and kept
+	// databases and files in one snapshot.
+	beforePartsCommit = "94ec3781cd3870a64c07c1445b4255f6bfd39f95"
+	// databasePartsCommit streamed each database into a snapshot of its own
+	// and kept files in one.
+	databasePartsCommit = "704c2c28edc9adb0871376ce6a53fa96e50e7e58"
+)
 
-// beforePartsHubImage builds the Hub of beforePartsCommit with the front end
-// this checkout has, which the test does not open.
-func beforePartsHubImage(t *testing.T) string {
+// earlierHubImage builds the Hub of commit with the front end this checkout
+// has, which the test does not open.
+func earlierHubImage(t *testing.T, commit string) string {
 	t.Helper()
 	root, dir := harness.RepoRoot(), t.TempDir()
-	tag := "ollinone-hub-before-parts-it:" + randomSuffix(t)
+	tag := "ollinone-hub-earlier-it:" + randomSuffix(t)
 	script := `set -e
 cd "$1"
 git cat-file -e "$2^{commit}" 2>/dev/null || git fetch --depth=1 origin "$2"
@@ -284,17 +290,27 @@ cp -R web/dist/. "$3/web/dist/"
 cd "$3"
 CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags=hubtest -trimpath -o .build/hub ./cmd/hub
 docker build --quiet --target hub-prebuilt --file deploy/hub/Dockerfile --tag "$4" .`
-	if out, err := exec.Command("bash", "-c", "set -o pipefail; "+script, "build", root, beforePartsCommit, dir, tag).CombinedOutput(); err != nil {
+	if out, err := exec.Command("bash", "-c", "set -o pipefail; "+script, "build", root, commit, dir, tag).CombinedOutput(); err != nil {
 		t.Fatalf("building the earlier Hub: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", tag).Run() })
 	return tag
 }
 
-// Backups an earlier Hub took, with every database a file in the one
-// snapshot, stay restorable next to new ones: an App's, and a whole Hub's.
+// Backups an earlier Hub took, with databases or files in the one snapshot,
+// stay restorable next to new ones: an App's, and a whole Hub's.
 func TestBackupsFromBeforePartsStayRestorable(t *testing.T) {
 	t.Parallel()
+	earlierBackupsStayRestorable(t, beforePartsCommit)
+}
+
+func TestBackupsWithOnlyDatabasesAsPartsStayRestorable(t *testing.T) {
+	t.Parallel()
+	earlierBackupsStayRestorable(t, databasePartsCommit)
+}
+
+func earlierBackupsStayRestorable(t *testing.T, commit string) {
+	t.Helper()
 	folders := t.TempDir()
 	drive := filepath.Join(folders, "drive")
 	if err := os.Mkdir(drive, 0o777); err != nil {
@@ -311,7 +327,7 @@ func TestBackupsFromBeforePartsStayRestorable(t *testing.T) {
 	before := readNotesData(t, admin, notesURL)
 	wantStatus(t, "adding the drive", setDestination(admin, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
 
-	hub.SetEnv(t, "OLLINONE_HUB_IMAGE", beforePartsHubImage(t))
+	hub.SetEnv(t, "OLLINONE_HUB_IMAGE", earlierHubImage(t, commit))
 	old := takeBackup(t, admin)
 	hub.SetEnv(t, "OLLINONE_HUB_IMAGE", harness.CurrentImage(t))
 
