@@ -39,6 +39,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
 	"github.com/arthursyberg/OllinOne/internal/sources"
+	"github.com/arthursyberg/OllinOne/internal/sqlitecopy"
 	"github.com/arthursyberg/OllinOne/internal/sshkey"
 	"github.com/arthursyberg/OllinOne/internal/store"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
@@ -47,6 +48,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "sqlite" {
+		// The Hub runs its own image with this, next to an App's storage.
+		os.Exit(sqlitecopy.Main(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
 		log.Error("hub stopped", "err", err)
@@ -184,6 +189,9 @@ func run(log *slog.Logger) error {
 	}
 
 	data := provisioner.New(dataCfg)
+	if err := data.LearnStorageClasses(ctx); err != nil {
+		log.Error("reading what Apps keep in their storage", "err", err)
+	}
 	var backups *backup.Backup
 	notify, err := notices.New(ctx, notices.Config{
 		SyncDeletionLog: func(ctx context.Context) error { return backups.SyncDeletionLog(ctx) },

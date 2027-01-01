@@ -167,7 +167,7 @@ func (p *Provisioner) Provision(ctx context.Context, appID string, needs apppack
 		out.Env = append(out.Env, "OLLINONE_SECRET_"+envName(s.Name)+"="+value)
 	}
 	for _, s := range needs.Storage {
-		volume, err := p.provisionStorage(ctx, appID, s.Name)
+		volume, err := p.provisionStorage(ctx, appID, s.Name, storageClass(s))
 		if err != nil {
 			return out, fmt.Errorf("provisioner: storage %s: %w", s.Name, err)
 		}
@@ -324,7 +324,7 @@ func (p *Provisioner) flushRedis(ctx context.Context, index int) error {
 
 // provisionStorage creates the volume for one of the App's storage areas
 // (or finds the one it kept) and returns its name.
-func (p *Provisioner) provisionStorage(ctx context.Context, appID, name string) (string, error) {
+func (p *Provisioner) provisionStorage(ctx context.Context, appID, name, class string) (string, error) {
 	var volume string
 	var pending bool
 	err := p.db.QueryRow(ctx, `SELECT volume, pending FROM app_storage WHERE app_id = $1 AND name = $2`,
@@ -335,6 +335,9 @@ func (p *Provisioner) provisionStorage(ctx context.Context, appID, name string) 
 	case err == nil:
 		// Kept App Data. A volume that has gone missing is not quietly
 		// made again: the App would start without its files.
+		if _, err := p.db.Exec(ctx, `UPDATE app_storage SET class = $3 WHERE app_id = $1 AND name = $2`, appID, name, class); err != nil {
+			return "", err
+		}
 		exists, err := p.cfg.Volumes.VolumeExists(ctx, volume)
 		if err == nil && !exists {
 			err = fmt.Errorf("its kept volume %s is missing", volume)
@@ -344,8 +347,8 @@ func (p *Provisioner) provisionStorage(ctx context.Context, appID, name string) 
 		return "", err
 	}
 	volume = p.cfg.Volumes.VolumeName(appID, name)
-	if _, err := p.db.Exec(ctx, `INSERT INTO app_storage (app_id, name, volume, pending)
-		VALUES ($1, $2, $3, true)`, appID, name, volume); err != nil {
+	if _, err := p.db.Exec(ctx, `INSERT INTO app_storage (app_id, name, volume, class, pending)
+		VALUES ($1, $2, $3, $4, true)`, appID, name, volume, class); err != nil {
 		return "", err
 	}
 	return volume, p.cfg.Volumes.CreateVolume(ctx, volume, appID)
