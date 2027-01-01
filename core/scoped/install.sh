@@ -221,7 +221,13 @@ systemctl enable --quiet ollinone.service ollinone-update.timer ollinone-update-
 
 echo "Starting OllinOne"
 systemctl restart ollinone.service || die "ollinone.service did not start"
-run_compose up --detach --no-build --wait --wait-timeout "$wait" >/dev/null 2>$data/start.log || {
+# Every service has a health check. Compose's own word is not enough: some
+# versions, such as Ubuntu 24.04's, can exit 0 when the time runs out.
+healthy() {
+	services=$(run_compose ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>>$data/start.log) || return 1
+	[ -n "$services" ] && ! echo "$services" | grep -v ' running healthy$' >>$data/start.log
+}
+{ run_compose up --detach --no-build --wait --wait-timeout "$wait" >/dev/null 2>$data/start.log && healthy; } || {
 	tail -n 20 $data/start.log >&2
 	run_compose logs --no-color --tail 20 hub >&2 || true
 	die "OllinOne did not get healthy within $wait seconds"
