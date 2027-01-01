@@ -222,6 +222,11 @@ func run(log *slog.Logger) error {
 	// runs as the Hub starts.
 	restart := make(chan struct{})
 	var restartOnce sync.Once
+	// In Scoped Host Mode SSH belongs to the machine's own administrator.
+	var repairKey *sshkey.Store
+	if !cfg.ScopedHost {
+		repairKey = sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow)
+	}
 	updateStatus := updates.Reader{Path: cfg.UpdateStatusFile}
 	handler := api.New(api.Deps{
 		Web:                 web.Dist(),
@@ -240,7 +245,7 @@ func run(log *slog.Logger) error {
 		Home:                home,
 		Proxies:             homenet.ResolvingProxies(cfg.TrustedProxies, time.Minute),
 		DiskRecoveryKeyFile: cfg.DiskRecoveryKeyFile,
-		SSHKey:              sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow),
+		SSHKey:              repairKey,
 		Updates:             updateStatus,
 		UpdateRequests:      updates.NewRequester(cfg.UpdateRequestDir, updateStatus),
 		Tunnel:              tun,

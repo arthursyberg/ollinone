@@ -90,9 +90,13 @@ type config struct {
 	// OLLINONE_DISK_RECOVERY_KEY_FILE: the data disk's recovery key, left by
 	// the Core installer for the Recovery Kit; absent off a Core.
 	DiskRecoveryKeyFile string
+	// OLLINONE_HOST_MODE: "scoped" on a machine that has its own
+	// administrator and other services (docs/adr/0020), "appliance" (the
+	// default) on one that runs only OllinOne.
+	ScopedHost bool
 	// OLLINONE_SSH_KEY_FILE: where the Hub writes the SSH key for repairs,
 	// in the Core directory its sshd reads; off a Core, a volume nothing
-	// reads.
+	// reads. Not used in Scoped Host Mode.
 	SSHKeyFile string
 	// OLLINONE_SSH_SETUP_WINDOW: how long after the first Admin is created
 	// first-run setup still offers its SSH step, which needs no second
@@ -192,6 +196,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 				return c, fmt.Errorf("%s must be a Minisign Ed25519 public key", name)
 			}
 		}
+	}
+	switch mode := get("OLLINONE_HOST_MODE", "appliance"); mode {
+	case "appliance":
+	case "scoped":
+		c.ScopedHost = true
+	default:
+		return c, fmt.Errorf("OLLINONE_HOST_MODE is %q, not appliance or scoped", mode)
 	}
 	if c.PlatformNetwork == "" {
 		c.PlatformNetwork = c.Instance + "_hub"

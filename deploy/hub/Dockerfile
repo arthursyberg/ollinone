@@ -20,20 +20,16 @@ COPY . .
 COPY --from=web /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -trimpath -o /out/hub ./cmd/hub
 
-# The Core's own files, which a Release cannot replace on an installed Core:
-# an Admin copies them out of the image and runs upgrade.sh (core/README.md).
+# The files for the machine the Hub runs on, which a Release cannot replace
+# there: an Admin copies them out of the image and runs upgrade.sh on a Core,
+# or scoped/install.sh on a machine OllinOne shares (core/README.md).
 FROM golang:1.24-alpine AS core
-WORKDIR /src/core/updater
-COPY core/updater/go.mod core/updater/go.sum ./
-RUN go mod download
-COPY core/updater/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/ollinone-update ./cmd/ollinone-update
-COPY core/upgrade/upgrade.sh /out/
-COPY core/image/core-overlay/etc/systemd/system/ollinone-update* /out/systemd/
-COPY deploy/compose.yaml /out/platform/
-COPY deploy/caddy/ /out/platform/caddy/
-COPY deploy/postgres/ /out/platform/postgres/
-COPY deploy/valkey/ /out/platform/valkey/
+WORKDIR /src
+COPY core/updater/go.mod core/updater/go.sum core/updater/
+RUN cd core/updater && go mod download
+COPY core/ core/
+COPY deploy/ deploy/
+RUN sh core/bundle.sh /out
 
 FROM alpine:3.22 AS base
 # /var/lib/ollinone/hub holds the key that encrypts Apps' secrets and the
