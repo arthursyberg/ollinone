@@ -5,6 +5,7 @@ import { api, type SessionInfo } from "@/api";
 import { Ago } from "@/components/ago";
 import { LoadFailed } from "@/components/load-failed";
 import { NewPasswordFields, newPassword } from "@/components/new-password";
+import { Passkeys } from "@/components/passkeys";
 import { PageHeader, SectionHeading } from "@/components/page-header";
 import { QrCode } from "@/components/qr-code";
 import { Alert } from "@/components/ui/alert";
@@ -17,8 +18,8 @@ import { useAction } from "@/lib/use-action";
 import { errorText, useSession, useUser } from "@/session";
 
 /**
- * SecurityPage is a User's own "Password and sign-in": two-factor
- * sign-in, where they are signed in, and changing their password.
+ * SecurityPage is a User's own "Password and sign-in": their Passkeys and
+ * authenticator app, where they are signed in, and changing their password.
  */
 export function SecurityPage() {
   const { userChanged } = useSession();
@@ -33,6 +34,7 @@ export function SecurityPage() {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-5 pt-6 pb-10">
       <PageHeader title="Password and sign-in" lede="How you sign in to this Hub, and where you are signed in." />
+      <Passkeys />
       <SecondFactor />
       <Sessions />
       <ChangePassword />
@@ -42,7 +44,8 @@ export function SecurityPage() {
 
 type Setup = { secret: string; uri: string };
 
-function SecondFactor() {
+/** SecondFactor is where a User turns their authenticator app on and off. */
+export function SecondFactor() {
   const user = useUser();
   const { userChanged } = useSession();
   const [setup, setSetup] = React.useState<Setup | null>(null);
@@ -54,12 +57,12 @@ function SecondFactor() {
   const confirm = useAction(async (code: string) => {
     await api.confirmSecondFactor(code);
     setSetup(null);
-    userChanged({ ...user, secondFactor: true });
+    userChanged({ ...user, secondFactor: true, enrolled: true });
     setNotice("Two-factor sign-in is on. Next time you sign in, have your authenticator app ready.");
   });
   const turnOff = useAction(async (code: string) => {
     await api.turnOffSecondFactor(code);
-    userChanged({ ...user, secondFactor: false });
+    userChanged({ ...user, secondFactor: false, enrolled: user.passkey });
     setNotice("Two-factor sign-in is off.");
   });
   // What had the keyboard's focus goes away with each step: its place is
@@ -79,7 +82,7 @@ function SecondFactor() {
       <SectionHeading
         id="two-factor"
         title="Two-factor sign-in"
-        lede="With it on, signing in also takes a six-digit code from an authenticator app on your phone."
+        lede="Sign in with your password and a six-digit code from an authenticator app on your phone. It works at every address, so keep it on as a fallback for your Passkey."
       />
       <Card className="flex flex-col gap-4 p-5">
         <div className="flex items-center gap-3">
@@ -126,7 +129,7 @@ function SecondFactor() {
         )}
 
         {user.secondFactor && user.role === "admin" && (
-          <p className="text-[15px] text-muted-foreground">Admins must keep it on to manage the Hub.</p>
+          <p className="text-[15px] text-muted-foreground">Admins must keep it on.</p>
         )}
         {user.secondFactor && user.role !== "admin" && (
           <details className="group border-t border-border pt-3">

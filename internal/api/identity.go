@@ -20,10 +20,15 @@ import (
 const sessionCookie = "ollinone_session"
 
 type userJSON struct {
-	Username     string `json:"username"`
-	Role         string `json:"role"`
-	LegacyAdmin  bool   `json:"legacyAdmin,omitempty"`
-	SecondFactor bool   `json:"secondFactor"`
+	Username    string `json:"username"`
+	Role        string `json:"role"`
+	LegacyAdmin bool   `json:"legacyAdmin,omitempty"`
+	// SecondFactor is whether their authenticator app is set up, Passkey
+	// whether they have one for this address. Enrolled means either: until
+	// then the session only lets them set one up.
+	SecondFactor bool `json:"secondFactor"`
+	Passkey      bool `json:"passkey"`
+	Enrolled     bool `json:"enrolled"`
 }
 
 type sessionJSON struct {
@@ -31,7 +36,8 @@ type sessionJSON struct {
 }
 
 func toSessionJSON(u identity.User) sessionJSON {
-	return sessionJSON{User: userJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor, LegacyAdmin: u.LegacyAdmin}}
+	return sessionJSON{User: userJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor,
+		Passkey: u.Passkey, Enrolled: u.Enrolled(), LegacyAdmin: u.LegacyAdmin}}
 }
 
 func (s *server) routesIdentity(mux *http.ServeMux) {
@@ -45,13 +51,29 @@ func (s *server) routesIdentity(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+Prefix+"/session", s.signOut)
 	s.routesUsers(mux)
 	s.routesMe(mux)
+	s.routesPasskeys(mux)
 }
 
 type userKey struct{}
 
 // signedIn refuses requests without a valid session and passes the User on
-// in the request context (see currentUser).
+// in the request context (see currentUser). A User without a Passkey here
+// or an authenticator app must set one up first: their password alone
+// would not let them back in.
 func (s *server) signedIn(next http.HandlerFunc) http.HandlerFunc {
+	return s.enrolling(func(w http.ResponseWriter, r *http.Request) {
+		if !currentUser(r).Enrolled() {
+			writeError(w, http.StatusForbidden, "second_factor_required",
+				"set up a Passkey or an authenticator app first")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// enrolling is signedIn for what a User does before they have a Passkey or
+// an authenticator app, such as setting one up.
+func (s *server) enrolling(next http.HandlerFunc) http.HandlerFunc {
 	return s.withSession(func(w http.ResponseWriter, r *http.Request) {
 		if currentUser(r).LegacyAdmin {
 			writeError(w, http.StatusForbidden, "migration_required", "choose the household Admin before continuing")
@@ -69,7 +91,7 @@ func (s *server) withSession(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "not_signed_in", "sign in first")
 			return
 		}
-		u, err := s.Identity.SessionUser(r.Context(), c.Value)
+		u, err := s.Identity.SessionUser(r.Context(), c.Value, s.passkeySite(r).Domain)
 		if errors.Is(err, identity.ErrNoSession) {
 			writeError(w, http.StatusUnauthorized, "not_signed_in", "sign in first")
 			return
@@ -82,19 +104,13 @@ func (s *server) withSession(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// adminOnly refuses requests from anyone but a signed-in Admin with
-// two-factor sign-in on. Every Admin-only endpoint is wrapped in it, so
-// the check holds on the server whatever the front end shows.
+// adminOnly refuses requests from anyone but the signed-in Admin. Every
+// Admin-only endpoint is wrapped in it, so the check holds on the server
+// whatever the front end shows.
 func (s *server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 	return s.signedIn(func(w http.ResponseWriter, r *http.Request) {
-		u := currentUser(r)
-		if u.Role != identity.RoleAdmin {
+		if currentUser(r).Role != identity.RoleAdmin {
 			writeError(w, http.StatusForbidden, "admin_only", "only Admins can do this")
-			return
-		}
-		if !u.SecondFactor {
-			writeError(w, http.StatusForbidden, "second_factor_required",
-				"Admins must turn on two-factor sign-in before using Admin screens")
 			return
 		}
 		next(w, r)
@@ -228,7 +244,7 @@ func (s *server) completeSetup(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	session, err := s.Identity.CompleteSetup(r.Context(), in.SetupToken, in.RecoveryCode, r.UserAgent())
+	done, err := s.Identity.CompleteSetup(r.Context(), in.SetupToken, in.RecoveryCode, r.UserAgent())
 	if err != nil {
 		s.identityError(w, r, err)
 		return
@@ -239,18 +255,36 @@ func (s *server) completeSetup(w http.ResponseWriter, r *http.Request) {
 			s.Log.Error("recording the saved backup key", "err", err)
 		}
 	}
-	setSessionCookie(w, session)
-	writeJSON(w, http.StatusOK, toSessionJSON(session.User))
+	out := struct {
+		sessionJSON
+		// PersonalLink lets the personal User sign in the first time, and
+		// AdminLink the Admin where this browser's session does not reach.
+		PersonalLink linkJSON  `json:"personalLink"`
+		AdminLink    *linkJSON `json:"adminLink,omitempty"`
+	}{sessionJSON: toSessionJSON(done.User), PersonalLink: s.toLinkJSON("/sign-in", done.PersonalLink)}
+	local, err := s.Tunnel.LocalAccess(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if !local {
+		l := s.toLinkJSON("/sign-in", done.AdminLink)
+		out.AdminLink = &l
+	}
+	setSessionCookie(w, done.Session)
+	writeJSON(w, http.StatusOK, out)
 }
 
-// signIn takes a username and password, plus "code" from the
-// authenticator app once the User has a second factor. An Admin who lost
-// their second factor sends the Recovery Kit's code as "recoveryCode"
-// instead; the answer then holds the replacement code in "recoveryKit".
+// signIn takes a username and password, plus one thing more: "code" from
+// the authenticator app, or "link", the token of a sign-in link. An Admin
+// who lost their second step sends the Recovery Kit's code as
+// "recoveryCode" instead; the answer then holds the replacement code in
+// "recoveryKit". Signing in with a Passkey is passkeySignIn.
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		credentials
 		Code         string `json:"code"`
+		Link         string `json:"link"`
 		RecoveryCode string `json:"recoveryCode"`
 	}
 	if !readJSON(w, r, &in) {
@@ -260,6 +294,8 @@ func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
 		Username:     in.Username,
 		Password:     in.Password,
 		Code:         in.Code,
+		Link:         in.Link,
+		Domain:       s.passkeySite(r).Domain,
 		RecoveryCode: in.RecoveryCode,
 		UserAgent:    r.UserAgent(),
 	})
@@ -313,7 +349,22 @@ func setSessionCookie(w http.ResponseWriter, session identity.Session) {
 
 func (s *server) identityError(w http.ResponseWriter, r *http.Request, err error) {
 	var invalid *identity.InvalidError
+	var second *identity.SecondStepError
 	switch {
+	case errors.As(err, &second):
+		writeError(w, http.StatusUnauthorized, second.Code, second.Message)
+	case errors.Is(err, identity.ErrSignInLinkInvalid):
+		writeError(w, http.StatusGone, "sign_in_link_invalid", err.Error())
+	case errors.Is(err, identity.ErrPasskeyRefused):
+		writeError(w, http.StatusUnauthorized, "passkey_refused", err.Error())
+	case errors.Is(err, identity.ErrPasskeyNotRegistered):
+		writeError(w, http.StatusUnprocessableEntity, "passkey_not_registered", err.Error())
+	case errors.Is(err, identity.ErrPasskeysUnavailable):
+		writeError(w, http.StatusConflict, "passkeys_unavailable", err.Error())
+	case errors.Is(err, identity.ErrTemporaryDomain):
+		writeError(w, http.StatusConflict, "temporary_domain", err.Error())
+	case errors.Is(err, identity.ErrLastSecondStep):
+		writeError(w, http.StatusConflict, "last_second_step", err.Error())
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusUnprocessableEntity, invalid.Code, invalid.Message)
 	case errors.Is(err, identity.ErrWrongOperator):

@@ -111,7 +111,7 @@ func (s *server) undoUserDeletion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such User Deletion")
 		return
 	}
-	u, err := s.Identity.UndoDeletion(r.Context(), id)
+	u, err := s.Identity.UndoDeletion(r.Context(), id, s.passkeySite(r).Domain)
 	switch {
 	case errors.Is(err, identity.ErrUndoTooLate):
 		writeError(w, http.StatusConflict, "too_late", err.Error())
