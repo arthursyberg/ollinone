@@ -370,6 +370,15 @@ func TestAnAdminReplacesPasswordsOnTheAppsPage(t *testing.T) {
 	b.Resize(390, 844)
 	b.Navigate("/settings/apps/" + notesID)
 	waitForScreenReady(t, b)
+	// The cards above load on their own and move this one: wait for the last.
+	eventually(t, 30*time.Second, "the page settling", func() string {
+		var ready bool
+		b.Eval(`(document.querySelector("#main").innerText || "").includes("can open it.")`, &ready)
+		if !ready {
+			return "still loading"
+		}
+		return ""
+	})
 	tapButtonContaining(t, b, "#main", "Replace passwords")
 	waitForSelector(t, b, "dialog[open]")
 	tapButtonText(t, b, "dialog[open]", "Replace passwords")
