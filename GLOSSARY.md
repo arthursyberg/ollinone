@@ -8,6 +8,10 @@ OllinOne is a self-hosted hub for an all-in-one app suite. It holds no apps of i
 The OllinOne operating system, installed from a thumbstick onto a machine that then runs only OllinOne. Hosts the **Hub** and decides what an **App** may use.
 _Avoid_: OS, base image, host
 
+**Scoped Host Mode**:
+Running OllinOne on a Debian Stable or Ubuntu LTS machine that already has other services and its own administrator. OllinOne then manages only its own systemd units, folder and Docker objects. SSH, the firewall, disk encryption and everything else stay as they are, so there is no **Repair Key**. Otherwise the machine runs only OllinOne: appliance mode.
+_Avoid_: Shared mode, host install, agent mode
+
 **Hub**:
 The web app a **Core** serves, where **Users** sign in and an **Admin** manages **Apps**. One **Hub** serves one household or small team.
 _Avoid_: Dashboard, server, instance, tenant

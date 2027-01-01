@@ -43,6 +43,9 @@ services:
       OLLINONE_COMMUNITY_SOURCE: ${OLLINONE_COMMUNITY_SOURCE:-}
       OLLINONE_SOURCES_REFRESH_INTERVAL: ${OLLINONE_SOURCES_REFRESH_INTERVAL:-1h}
       OLLINONE_TRUSTED_PROXIES: caddy
+      # "scoped" where OllinOne shares the machine (core/scoped): the Hub
+      # then takes no SSH key for repairs.
+      OLLINONE_HOST_MODE: ${OLLINONE_HOST_MODE:-appliance}
       OLLINONE_DISK_RECOVERY_KEY_FILE: /run/ollinone/core/disk-recovery-key
       OLLINONE_DISK_ENCRYPTION: ${OLLINONE_DISK_ENCRYPTION:-core}
       OLLINONE_SSH_KEY_FILE: /run/ollinone/ssh/authorized_keys

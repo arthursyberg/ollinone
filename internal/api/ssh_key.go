@@ -13,6 +13,18 @@ import (
 // first-run setup (before they have a second factor).
 func (s *server) routesSSHKey(mux *http.ServeMux) {
 	if s.SSHKey == nil {
+		// Scoped Host Mode: OllinOne leaves the machine's SSH alone.
+		mux.HandleFunc("GET "+Prefix+"/ssh-key", s.adminOnly(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, sshKeyJSON{HostManaged: true})
+		}))
+		refuse := func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusConflict, "host_managed_ssh",
+				"OllinOne shares this machine and leaves its SSH alone: change who may log in on the machine itself")
+		}
+		mux.HandleFunc("PUT "+Prefix+"/ssh-key", s.adminOnly(refuse))
+		mux.HandleFunc("DELETE "+Prefix+"/ssh-key", s.adminOnly(refuse))
+		mux.HandleFunc("POST "+Prefix+"/setup/ssh-key", s.firstAdmin(refuse))
+		mux.HandleFunc("POST "+Prefix+"/setup/ssh-key/skip", s.firstAdmin(refuse))
 		return
 	}
 	mux.HandleFunc("GET "+Prefix+"/ssh-key", s.adminOnly(s.getSSHKey))
@@ -25,6 +37,9 @@ func (s *server) routesSSHKey(mux *http.ServeMux) {
 type sshKeyJSON struct {
 	// Key is null when no key may log in.
 	Key *sshkey.Key `json:"key"`
+	// HostManaged says SSH belongs to the machine's own administrator, and
+	// the Hub takes no Repair Key.
+	HostManaged bool `json:"hostManaged,omitempty"`
 }
 
 func (s *server) getSSHKey(w http.ResponseWriter, r *http.Request) {
