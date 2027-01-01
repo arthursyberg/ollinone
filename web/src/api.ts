@@ -74,7 +74,7 @@ export interface SignedIn {
   user: User;
   // Present when the Recovery Kit's emergency code was used: its
   // replacement, shown only once.
-  recoveryKit?: { recoveryCode: string };
+  recoveryKit?: RecoveryKit & { recoveryCode: string };
 }
 
 /** A published application the tunnel needs in the Cloudflare dashboard. */
@@ -120,8 +120,11 @@ export interface HubRestoreStatus {
   updatedAt: string;
 }
 
-/** The keys of a Recovery Kit. */
+/** The keys of a Recovery Kit, and what its page says about using them. */
 export interface RecoveryKit {
+  adminUsername?: string;
+  /** The Hub's addresses, the one that works away from home first. */
+  hubUrls?: string[];
   recoveryCode?: string;
   diskRecoveryKey?: string;
   backupKey?: string;
@@ -129,6 +132,18 @@ export interface RecoveryKit {
 
 export interface SetupStarted {
   setupToken: string;
+  recoveryKit: RecoveryKit & { recoveryCode: string };
+}
+
+/** A recovery begun with the Recovery Kit: its new code, in force once typed back. */
+export interface RecoveryStarted {
+  recoveryToken: string;
+  recoveryKit: RecoveryKit & { recoveryCode: string };
+}
+
+/** A whole new Recovery Kit, in force once its code is typed back. */
+export interface NewKit {
+  kitToken: string;
   recoveryKit: RecoveryKit & { recoveryCode: string };
 }
 
@@ -333,7 +348,7 @@ export interface AppRestriction {
 }
 
 export interface AppStatus extends InstalledApp {
-  state: "running" | "stopped" | "restarting" | "down";
+  state: "running" | "stopped" | "restarting" | "down" | "updating";
   health: "healthy" | "unhealthy" | "unknown";
   healthDetail?: string;
   restarts: number;
@@ -351,6 +366,8 @@ export interface AppUpdate {
   version: string;
   changes: string;
   source: string;
+  /** What to expect when backing the App up keeps it shut for long. */
+  warning?: string;
 }
 
 // AppRollback is what rolling an App's last update back returns it to.
@@ -533,6 +550,13 @@ export const api = {
   testRestore: () => call<{ results: TestRestoreResult[] }>("POST", "/backups/test-restore"),
   recoveryKit: () => call<RecoveryKitStatus>("GET", "/recovery-kit"),
   recoveryKitSaved: (backupKey: string) => call<{ backupKeySaved: boolean }>("POST", "/recovery-kit/saved", { backupKey }),
+  startRecovery: (recoveryCode: string, password: string) =>
+    call<RecoveryStarted>("POST", "/recovery", { recoveryCode, password }),
+  completeRecovery: (recoveryToken: string, recoveryCode: string) =>
+    call<{ user: User }>("POST", "/recovery/complete", { recoveryToken, recoveryCode }),
+  newRecoveryKit: (password: string) => call<NewKit>("POST", "/recovery-kit/new", { password }),
+  newRecoveryKitSaved: (kitToken: string, recoveryCode: string) =>
+    call<void>("POST", "/recovery-kit/new/complete", { kitToken, recoveryCode }),
   keptData: () => call<{ keptData: KeptData[] }>("GET", "/kept-data"),
   purge: (id: string, confirm: string) =>
     call<void>("POST", `/kept-data/${encodeURIComponent(id)}/purge`, { confirm }),

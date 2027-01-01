@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/arthursyberg/OllinOne/internal/backup"
@@ -190,34 +188,10 @@ func (s *server) startSetup(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	kit := map[string]string{"recoveryCode": p.RecoveryKit.RecoveryCode}
-	if key := s.diskRecoveryKey(r); key != "" {
-		kit["diskRecoveryKey"] = key
-	}
-	if s.Backup != nil {
-		kit["backupKey"] = s.Backup.Key()
-	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"setupToken":  p.Token,
-		"recoveryKit": kit,
+		"recoveryKit": s.fullKit(r, in.Username, p.RecoveryKit.RecoveryCode),
 	})
-}
-
-// diskRecoveryKey is the data disk's recovery key the Core installer left
-// for the Recovery Kit, or "" when there is none (no encrypted disk, or the
-// Hub is not running on a Core).
-func (s *server) diskRecoveryKey(r *http.Request) string {
-	if s.DiskRecoveryKeyFile == "" {
-		return ""
-	}
-	b, err := os.ReadFile(s.DiskRecoveryKeyFile)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) && s.Log != nil {
-			s.Log.Error("reading the disk recovery key", "path", s.DiskRecoveryKeyFile, "err", err)
-		}
-		return ""
-	}
-	return strings.TrimSpace(string(b))
 }
 
 func (s *server) completeSetup(w http.ResponseWriter, r *http.Request) {
@@ -233,12 +207,7 @@ func (s *server) completeSetup(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	// The Admin confirmed saving the whole Kit, backup key included.
-	if s.Backup != nil {
-		if err := s.Backup.MarkKeySaved(r.Context()); err != nil && s.Log != nil {
-			s.Log.Error("recording the saved backup key", "err", err)
-		}
-	}
+	s.markKeySaved(r)
 	setSessionCookie(w, session)
 	writeJSON(w, http.StatusOK, toSessionJSON(session.User))
 }
@@ -273,13 +242,10 @@ func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
 		RecoveryKit *recoveryKitJSON `json:"recoveryKit,omitempty"`
 	}{sessionJSON: toSessionJSON(signed.User)}
 	if signed.NewRecoveryCode != "" {
-		out.RecoveryKit = &recoveryKitJSON{RecoveryCode: signed.NewRecoveryCode}
+		kit := s.codeOnlyKit(r, signed.User.Username, signed.NewRecoveryCode)
+		out.RecoveryKit = &kit
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-type recoveryKitJSON struct {
-	RecoveryCode string `json:"recoveryCode"`
 }
 
 func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
@@ -325,6 +291,12 @@ func (s *server) identityError(w http.ResponseWriter, r *http.Request, err error
 	case errors.Is(err, identity.ErrRecoveryKitNotConfirmed):
 		writeError(w, http.StatusUnprocessableEntity, "recovery_kit_not_confirmed",
 			"type the recovery code from your Recovery Kit to confirm you saved it")
+	case errors.Is(err, identity.ErrBadRecoveryCode):
+		writeError(w, http.StatusUnauthorized, "bad_recovery_code", err.Error())
+	case errors.Is(err, identity.ErrRecoveryNotStarted):
+		writeError(w, http.StatusConflict, "recovery_not_started", err.Error())
+	case errors.Is(err, identity.ErrSeveralAdmins):
+		writeError(w, http.StatusConflict, "several_admins", err.Error())
 	case errors.Is(err, identity.ErrBadCredentials):
 		writeError(w, http.StatusUnauthorized, "bad_credentials", err.Error())
 	case errors.Is(err, identity.ErrSecondFactorRequired):

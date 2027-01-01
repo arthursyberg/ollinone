@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/appupdates"
+	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
@@ -31,10 +33,18 @@ type appUpdateJSON struct {
 	Version string `json:"version"`
 	Changes string `json:"changes"`
 	Source  string `json:"source"`
+	// Warning says what to expect when the App has so much App Data that
+	// backing it up keeps it shut for long; empty otherwise.
+	Warning string `json:"warning,omitempty"`
 }
 
 func toAppUpdateJSON(o appupdates.Offer) appUpdateJSON {
-	return appUpdateJSON{AppID: o.AppID, Name: o.Name, From: o.From, Version: o.To, Changes: o.Changes, Source: string(o.Source)}
+	out := appUpdateJSON{AppID: o.AppID, Name: o.Name, From: o.From, Version: o.To, Changes: o.Changes, Source: string(o.Source)}
+	if o.Slow() {
+		out.Warning = o.Name + " keeps " + alerts.Bytes(uint64(o.DataBytes)) +
+			" of App Data, which the Hub backs up before updating it. Nobody can use it meanwhile, which may take a long time."
+	}
+	return out
 }
 
 // rollbackJSON is what rolling an App back returns it to.
@@ -82,6 +92,7 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 	var failed *appupdates.FailedError
 	var badSettings *lifecycle.SettingsError
 	var tooNew *provisioner.DataTooNewError
+	var noRoom *backup.NoRoomError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"app": s.toAppJSON(app), "backup": snap.ID})
@@ -97,6 +108,10 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, appupdates.ErrVersionChanged):
 		writeError(w, http.StatusConflict, "version_changed",
 			"the App's Source now offers another version than the one approved; look at the updates again")
+	case errors.As(err, &noRoom):
+		writeError(w, http.StatusInsufficientStorage, "no_room", "nothing was changed: "+noRoom.Error())
+	case errors.Is(err, lifecycle.ErrHeld):
+		writeError(w, http.StatusConflict, "updating", "an earlier update of this App did not finish; roll it back first")
 	case errors.As(err, &refused):
 		writeError(w, http.StatusUnprocessableEntity, "package_refused", err.Error())
 	case errors.As(err, &tooNew):

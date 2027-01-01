@@ -1,8 +1,9 @@
 import { LifeBuoy, LogIn, ShieldCheck, Smartphone } from "lucide-react";
 import * as React from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { api, ApiError, type SignInRequest, type User } from "@/api";
+import { api, ApiError, type RecoveryKit, type SignInRequest, type User } from "@/api";
+import { ConfirmNewCode } from "@/components/confirm-new-code";
 import { FlowScreen, Loading } from "@/components/flow-screen";
 import { FormFooter } from "@/components/form-footer";
 import { RecoveryKitSheet } from "@/components/recovery-kit-sheet";
@@ -16,7 +17,7 @@ type Step =
   | { step: "password" }
   | { step: "code"; req: SignInRequest }
   | { step: "recovery"; req: SignInRequest }
-  | { step: "new-code"; code: string; user: User };
+  | { step: "new-code"; kit: RecoveryKit & { recoveryCode: string }; user: User };
 
 /**
  * SignIn signs a User in: password, then the second factor if they have
@@ -44,13 +45,13 @@ export function SignIn({ intro, onDone }: { intro?: React.ReactNode; onDone: (us
           onBack={() => setStep({ step: "code", req: step.req })}
           onDone={(signed) =>
             signed.recoveryKit
-              ? setStep({ step: "new-code", code: signed.recoveryKit.recoveryCode, user: signed.user })
+              ? setStep({ step: "new-code", kit: signed.recoveryKit, user: signed.user })
               : onDone(signed.user)
           }
         />
       );
     case "new-code":
-      return <NewCodeStep code={step.code} onDone={() => onDone(step.user)} />;
+      return <NewCodeStep kit={step.kit} onDone={() => onDone(step.user)} />;
   }
 }
 
@@ -88,6 +89,9 @@ function PasswordStep({
             Password
           </Label>
           <Input id="password" name="password" type="password" autoComplete="current-password" required />
+          <Button asChild variant="link" className="mt-1 self-start px-0 text-left">
+            <Link to="/recover">Admin locked out? Use the Recovery Kit</Link>
+          </Button>
         </div>
         <FormFooter error={action.error} pending={action.pending} label="Sign in" pendingLabel="Signing in…" />
       </form>
@@ -196,11 +200,7 @@ function RecoveryStep({
 }
 
 /** NewCodeStep shows the recovery code that replaces the one just used, once. */
-function NewCodeStep({ code, onDone }: { code: string; onDone: () => void }) {
-  const action = useAction(async (typed: string) => {
-    if (typed.toUpperCase().replace(/[\s-]/g, "") !== code.replace(/-/g, "")) throw new Error("That is not the new code.");
-    onDone();
-  });
+function NewCodeStep({ kit, onDone }: { kit: RecoveryKit & { recoveryCode: string }; onDone: () => void }) {
   return (
     <FlowScreen
       icon={ShieldCheck}
@@ -208,20 +208,15 @@ function NewCodeStep({ code, onDone }: { code: string; onDone: () => void }) {
       title="Your new recovery code"
       lede="The code you used no longer works. Replace it in your Recovery Kit with this one, which is shown only now."
     >
-      <RecoveryKitSheet kit={{ recoveryCode: code }} update />
-      <form
-        className="mt-6 flex flex-1 flex-col print:hidden"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void action.run(String(new FormData(e.currentTarget).get("confirm")));
+      <RecoveryKitSheet kit={kit} update />
+      <ConfirmNewCode
+        label="Continue"
+        pendingLabel="Checking…"
+        confirm={async (typed) => {
+          if (typed.toUpperCase().replace(/[\s-]/g, "") !== kit.recoveryCode.replace(/-/g, "")) throw new Error("That is not the new code.");
+          onDone();
         }}
-      >
-        <div className="flex flex-col gap-3">
-          <Label htmlFor="confirm">Type the new code to confirm you saved it</Label>
-          <Input id="confirm" name="confirm" autoComplete="off" spellCheck={false} required className="font-mono" />
-        </div>
-        <FormFooter error={action.error} pending={action.pending} label="Continue" pendingLabel="Checking…" />
-      </form>
+      />
     </FlowScreen>
   );
 }

@@ -6,6 +6,7 @@ package router
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -88,6 +89,12 @@ type AppRoute struct {
 	// InternalOnly reserves access for the Hub while an App installs or
 	// processes deletion Notices after a restore.
 	InternalOnly bool
+	// Held answers every request for the App with the holding page, at
+	// every door: the App is being updated or rolled back. Only the Hub's
+	// own health check (see AsHub) still reaches it.
+	Held bool
+	// Name is what the App is called, for the holding page.
+	Name string
 	// Host is the App's own address, such as notes.hub.home.arpa.
 	Host string
 	// TunnelHost is the App's address under the Admin's own domain, such
@@ -111,12 +118,14 @@ type Router struct {
 	// trialHub is another address the Hub is served at through the
 	// Tunnel, while a change of the Tunnel's domain is being proven.
 	trialHub string
+	// probe is the value of probeHeader only the Hub knows.
+	probe string
 }
 
 // New returns a Router for cfg.
 func New(cfg Config) *Router {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return &Router{cfg: cfg, client: &http.Client{
+	return &Router{cfg: cfg, probe: rand.Text(), client: &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -229,12 +238,22 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		// The exact App id: Caddy refuses the whole config if two routes
 		// share an @id.
 		id := "app-" + a.AppID
-		routes = append(routes, appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}"))
-		if a.InternalOnly {
+		internal := appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}")
+		if a.Held {
+			internal["match"] = []obj{{"host": []string{a.Host}, "header": obj{probeHeader: []string{r.probe}}}}
+			routes = append(routes, internal, holdingRoute("held-"+id, obj{"host": []string{a.Host}}, a.Name))
+		} else {
+			routes = append(routes, internal)
+		}
+		if a.InternalOnly && !a.Held {
 			continue
 		}
 		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
-			tunnelRoutes = append(tunnelRoutes, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))
+			route := appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}")
+			if a.Held {
+				route = holdingRoute("tunnel-"+id, obj{"host": []string{a.TunnelHost}}, a.Name)
+			}
+			tunnelRoutes = append(tunnelRoutes, route)
 		}
 		host := a.Host
 		if tunnelHub != "" {
@@ -242,6 +261,9 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		}
 		if tunnelHub == "" || (both && host != "" && host != tunnelHub) {
 			route := appRoute("local-"+id, host, a.Upstream, "https", "{http.request.remote.host}")
+			if a.Held {
+				route = holdingRoute("local-"+id, nil, a.Name)
+			}
 			route["match"] = []obj{{"host": []string{host}, "remote_ip": obj{"ranges": r.cfg.HomeRanges}, "not": []obj{{"header": obj{"Cf-Connecting-Ip": []string{"*"}}}}}}
 			local = append(local, route)
 		}
@@ -339,7 +361,7 @@ func proxyRoute(id string, match obj, upstream string, setHeaders obj) obj {
 	}
 	proxy["headers"] = obj{"request": headers}
 	scrub := obj{"handler": "headers", "request": obj{"delete": []string{
-		"Forwarded", "X-Forwarded-*", "X-Real-Ip", "X-Original-*", "X-Rewrite-Url", "X-Request-Id", "True-Client-Ip", DoorHeader,
+		"Forwarded", "X-Forwarded-*", "X-Real-Ip", "X-Original-*", "X-Rewrite-Url", "X-Request-Id", "True-Client-Ip", DoorHeader, probeHeader,
 	}}}
 	route := obj{
 		"@id":      id,

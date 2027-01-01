@@ -8,7 +8,8 @@ export type Tone = "ok" | "bad" | "off" | "unknown";
 /** appTone is the Tone of an App in this state. */
 export function appTone(st: Pick<AppStatus, "state" | "health"> | undefined): Tone {
   if (!st) return "unknown";
-  if (st.state === "stopped") return "off";
+  // Held for an update: the Hub raises an Alert if that does not finish.
+  if (st.state === "stopped" || st.state === "updating") return "off";
   return st.state === "running" && st.health !== "unhealthy" ? "ok" : "bad";
 }
 

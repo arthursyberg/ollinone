@@ -247,6 +247,17 @@ func (p *Provider) RevokeAll(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// RevokeUser ends every App sign-in of one User, as when the Admin is
+// recovered with the Recovery Kit.
+func (p *Provider) RevokeUser(ctx context.Context, tx pgx.Tx, userID int64) error {
+	for _, table := range []string{"oidc_access_tokens", "oidc_refresh_tokens", "oidc_auth_requests"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID); err != nil {
+			return fmt.Errorf("oidcprovider: %w", err)
+		}
+	}
+	return nil
+}
+
 // loginURL is where an authorization request sends the browser, followed
 // by the request's id.
 func (p *Provider) loginURL() string { return *p.hubURL.Load() + SignInPath + "?request=" }

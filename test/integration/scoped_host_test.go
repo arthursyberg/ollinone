@@ -240,6 +240,20 @@ func scopedHost(t *testing.T, distro string) {
 	sameAsBefore("with port 443 taken")
 	refused("with an image that does not start", installer+"--hub-image caddy:2.11.9-alpine --wait 20", "put back")
 
+	// With a second address, a web server and OllinOne can have one each.
+	m.Run(t, "ip addr add 10.99.0.1/32 dev lo; systemd-run --quiet --unit web /usr/local/bin/neighbour "+m.Addr+":443; sleep 1")
+	web := "http://" + m.Addr + ":443"
+	first := httpBody(t, web)
+	m.Run(t, installer+"--address 10.99.0.1 --hub-image "+hubImage)
+	if at := m.Run(t, "ss -Hltn | awk '{print $4}' | grep -E ':(80|443)$' | sort"); at != "10.99.0.1:443\n10.99.0.1:80\n"+m.Addr+":443\n" {
+		t.Errorf("with its own address, ports 80 and 443 are served at:\n%s", at)
+	}
+	if now := httpBody(t, web); now != first {
+		t.Errorf("the web server at the other address was %q and is %q", first, now)
+	}
+	m.Run(t, "sh /var/lib/ollinone/bin/rollback.sh --erase-data; systemctl stop web; ip addr del 10.99.0.1/32 dev lo")
+	sameAsBefore("rolled back from its own address")
+
 	out := m.Run(t, installer+"--hub-image "+hubImage)
 	t.Logf("install.sh:\n%s", out)
 	scoped("installed")
@@ -255,7 +269,16 @@ func scopedHost(t *testing.T, distro string) {
 		systemctl restart ollinone.service`)
 	hub := m.Hub()
 	hub.WaitReady(t)
+	// The disk is its administrator's: a key file that lies about does not
+	// get into the Recovery Kit.
+	m.Run(t, "echo a-disk-key >/var/lib/ollinone/core/disk-recovery-key")
 	admin := signedInAdmin(t, hub)
+	kit := admin.Post("/api/v1/recovery-kit/new", map[string]string{"password": "a long admin password"})
+	wantStatus(t, "a new Recovery Kit", kit, http.StatusCreated)
+	if s := string(kit.Body); !strings.Contains(s, "backupKey") || strings.Contains(s, "diskRecoveryKey") || strings.Contains(s, "a-disk-key") {
+		t.Errorf("the Recovery Kit holds a key of the host's disk, or no backup key: %s", s)
+	}
+	checkForUpdates(t, admin)
 	var ssh struct{ HostManaged bool }
 	admin.Get("/api/v1/ssh-key").JSON(t, &ssh)
 	if !ssh.HostManaged {
@@ -328,6 +351,55 @@ func scopedHost(t *testing.T, distro string) {
 		resp.Body.Close()
 		t.Errorf("something still answers on port 80: %s", resp.Status)
 	}
+}
+
+// checkForUpdates has an Admin ask the machine's updater to run, and waits
+// until it has: it says that no release key is set (see above).
+func checkForUpdates(t *testing.T, admin *harness.Client) {
+	t.Helper()
+	var asked struct{ RequestedAt time.Time }
+	deadline := time.Now().Add(90 * time.Second)
+	for asked.RequestedAt.IsZero() {
+		r := admin.Post("/api/v1/updates/check", nil)
+		// The run that installing started may be too recent.
+		if r.StatusCode != http.StatusTooManyRequests || time.Now().After(deadline) {
+			wantStatus(t, "check for updates", r, http.StatusAccepted)
+			r.JSON(t, &asked)
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	for {
+		var got struct {
+			CheckError string
+			FinishedAt time.Time
+		}
+		admin.Get("/api/v1/updates").JSON(t, &got)
+		if !got.FinishedAt.Before(asked.RequestedAt) {
+			if !strings.Contains(got.CheckError, "not set up") {
+				t.Fatalf("the updater ended with %q", got.CheckError)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the updater did not run: %+v", got)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func httpBody(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // valkeyImage is the Valkey image deploy/compose.yaml runs by default.

@@ -181,6 +181,8 @@ if [ $first = yes ]; then
 fi
 # Written every time: these make it Scoped Host Mode.
 set_env OLLINONE_HOST_MODE scoped
+# The disk's encryption is its administrator's: no key of it in the Kit.
+set_env OLLINONE_DISK_ENCRYPTION host
 set_env OLLINONE_CORE_DIR $data/core
 set_env OLLINONE_UPDATE_REQUEST_DIR $data/update-request
 set_env OLLINONE_DOCKER_GID "$(stat -L -c %g /var/run/docker.sock)"

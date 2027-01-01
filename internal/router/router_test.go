@@ -60,6 +60,45 @@ func TestInternalOnlyAppReceivesNoticesWithoutBrowserAccess(t *testing.T) {
 	}
 }
 
+// While an App is held, every door answers with the holding page; only the
+// Hub's own health check still reaches the App.
+func TestAHeldAppIsReachedOnlyByTheHubsHealthCheck(t *testing.T) {
+	app := notes
+	app.Name = "Notes <{env.SECRET}>"
+	app.Held = true
+	for _, domain := range []string{"", "hub.example.com"} {
+		servers := config(t, domain, []AppRoute{app})
+		held := 0
+		for _, door := range []string{"local", "tunnel", "internal"} {
+			for _, r := range servers[door].(map[string]any)["routes"].([]any) {
+				raw, _ := json.Marshal(r)
+				if !strings.Contains(string(raw), `"notes.`) {
+					continue
+				}
+				if strings.Contains(string(raw), app.Upstream) {
+					if door != "internal" || !strings.Contains(string(raw), `"match":[{"header":{"X-Ollinone-Hub-Probe":["`) {
+						t.Fatalf("domain %q: the %s door lets others reach a held App: %s", domain, door, raw)
+					}
+					continue
+				}
+				held++
+				for _, want := range []string{`"status_code":503`, `"Retry-After":["15"]`, `Updating Notes`} {
+					if !strings.Contains(string(raw), want) {
+						t.Fatalf("domain %q: the %s door's holding page lacks %s: %s", domain, door, want, raw)
+					}
+				}
+				// Caddy would fill a placeholder in with its own secrets.
+				if strings.Contains(string(raw), "{env.") || strings.Contains(string(raw), "Notes <") {
+					t.Fatalf("the App's name is not escaped: %s", raw)
+				}
+			}
+		}
+		if held != 2 {
+			t.Fatalf("domain %q: %d doors show the holding page, want the browsers' and the one inside the Core", domain, held)
+		}
+	}
+}
+
 func TestBeforeTheDomainIsSetTheTunnelServesNothing(t *testing.T) {
 	servers := config(t, "", []AppRoute{notes})
 	tunnel, ok := servers["tunnel"].(map[string]any)

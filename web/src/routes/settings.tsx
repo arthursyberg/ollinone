@@ -284,7 +284,7 @@ function RecoveryKitTile() {
   const [data] = useLoad(() => api.recoveryKit());
   const outdated = data.state === "loaded" && !data.data.backupKeySaved && !!data.data.backupKey;
   return (
-    <Tile title="Recovery Kit" tone={outdated ? "bad" : "ok"} next={outdated ? { to: "/recovery-kit", label: "Add the backup key" } : undefined}>
+    <Tile title="Recovery Kit" tone={outdated ? "bad" : "ok"} next={{ to: "/recovery-kit", label: outdated ? "Add the backup key" : "Make a new one" }}>
       {told(data, () =>
         outdated
           ? "Yours has no backup key yet: without it, nobody can open your backups."
