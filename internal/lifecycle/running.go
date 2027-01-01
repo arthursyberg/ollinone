@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -372,6 +374,8 @@ func (l *Lifecycle) checkAll(ctx context.Context, al *alerts.Alerts, failures ma
 		}
 	}
 	errs = append(errs, al.ClearAllBut(ctx, alerts.AppUnhealthy, failing))
+	// What became of an update matters only while the App is installed.
+	errs = append(errs, al.ClearAllBut(ctx, alerts.AppUpdateRolledBack, slices.Collect(maps.Keys(seen))))
 	return errors.Join(errs...)
 }
 

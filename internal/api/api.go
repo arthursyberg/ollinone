@@ -75,8 +75,8 @@ type Deps struct {
 	UpdateRequests *updates.Requester
 	// Tunnel stores the access choice and manages optional cloudflared.
 	Tunnel *tunnel.Service
-	// SSHKey is the Repair Key that may log in to the Core over SSH; nil
-	// leaves it out of the API.
+	// SSHKey is the Repair Key that may log in to the Core over SSH; nil in
+	// Scoped Host Mode, where the API refuses one.
 	SSHKey *sshkey.Store
 	// Restart ends the Hub so Docker starts it again, as a whole-Hub
 	// restore needs. Nil means the Hub cannot restore a backup of a whole

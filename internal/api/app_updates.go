@@ -141,6 +141,9 @@ func (s *server) rollBackApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_installed", "no installed App has this id")
 	case errors.Is(err, appupdates.ErrNoRollback):
 		writeError(w, http.StatusConflict, "no_rollback", "the App has no update to roll back")
+	case errors.Is(err, appupdates.ErrRollbackChanged):
+		writeError(w, http.StatusConflict, "rollback_changed",
+			"the App was updated or rolled back meanwhile; look at it again")
 	default:
 		s.logError("rollback failed", appID, err)
 		writeError(w, http.StatusBadGateway, "rollback_failed", err.Error())

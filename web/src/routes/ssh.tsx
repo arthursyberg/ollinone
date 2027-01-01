@@ -15,7 +15,7 @@ import { useReveal } from "@/lib/use-reveal";
 
 /** SshPage shows the Repair Key, the one SSH key that may log in to the Core, and adds, replaces or removes it. */
 export function SshPage() {
-  const [key, reload] = useLoad(async () => (await api.repairKey()).key);
+  const [key, reload] = useLoad(() => api.repairKey());
   const [done, setDone] = React.useState("");
   const said = useReveal<HTMLDivElement>(done);
   const changed = async (text: string) => {
@@ -26,13 +26,23 @@ export function SshPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="SSH"
-        lede="For repairs by hand: one SSH key may log in to the Core as root, from your home network only. Never through the Tunnel, and never with a password."
+        lede={
+          key.state === "loaded" && key.data.hostManaged
+            ? "OllinOne shares this machine with other services, so it takes no Repair Key and never changes who may log in over SSH."
+            : "For repairs by hand: one SSH key may log in to the Core as root, from your home network only. Never through the Tunnel, and never with a password."
+        }
       />
       <div ref={said} className="empty:hidden">
         {done && <Alert>{done}</Alert>}
       </div>
       <LoadedView value={key} retry={reload}>
-        {(k) => <SshBody current={k} changed={changed} onStart={() => setDone("")} />}
+        {({ key: k, hostManaged }) =>
+          hostManaged ? (
+            <Alert>Change SSH on the machine itself, as you did before you installed OllinOne.</Alert>
+          ) : (
+            <SshBody current={k} changed={changed} onStart={() => setDone("")} />
+          )
+        }
       </LoadedView>
     </div>
   );

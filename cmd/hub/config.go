@@ -92,6 +92,10 @@ type config struct {
 	// OLLINONE_DISK_RECOVERY_KEY_FILE: the data disk's recovery key, left by
 	// the Core installer for the Recovery Kit; absent off a Core.
 	DiskRecoveryKeyFile string
+	// OLLINONE_HOST_MODE: "scoped" on a machine that has its own
+	// administrator and other services (docs/adr/0020), "appliance" (the
+	// default) on one that runs only OllinOne.
+	ScopedHost bool
 	// OLLINONE_DISK_ENCRYPTION: who manages the encryption of the data disk.
 	// "core" (the default, as a Core installed before this setting says
 	// nothing) puts its recovery key in the Recovery Kit; "host", where the
@@ -99,7 +103,7 @@ type config struct {
 	CoreManagesDisk bool
 	// OLLINONE_SSH_KEY_FILE: where the Hub writes the SSH key for repairs,
 	// in the Core directory its sshd reads; off a Core, a volume nothing
-	// reads.
+	// reads. Not used in Scoped Host Mode.
 	SSHKeyFile string
 	// OLLINONE_SSH_SETUP_WINDOW: how long after the first Admin is created
 	// first-run setup still offers its SSH step, which needs no second
@@ -210,6 +214,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	for major, image := range c.PostgresImages {
 		c.PostgresImages[major] = get(fmt.Sprintf("OLLINONE_POSTGRES_%d_IMAGE", major), image)
+	}
+	switch mode := get("OLLINONE_HOST_MODE", "appliance"); mode {
+	case "appliance":
+	case "scoped":
+		c.ScopedHost = true
+	default:
+		return c, fmt.Errorf("OLLINONE_HOST_MODE is %q, not appliance or scoped", mode)
 	}
 	switch v := get("OLLINONE_DISK_ENCRYPTION", "core"); v {
 	case "core", "host":

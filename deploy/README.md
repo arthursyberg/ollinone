@@ -115,6 +115,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_DISK_ENCRYPTION` | `core` | Who manages encryption of the data disk: `core` puts its recovery key in the Recovery Kit, `host` (the machine's own administrator) never does. |
 | `OLLINONE_SSH_DIR` | *(empty volume)* | One of the two Core folders the Hub may write: it keeps the SSH key for repairs there as `authorized_keys`, which the Core's sshd reads. A Core sets it to `/var/lib/ollinone/ssh`; elsewhere nothing reads it. |
 | `OLLINONE_UPDATE_REQUEST_DIR` | *(empty volume, not used)* | The other Core folder the Hub may write: it leaves an Admin's request to update now there, which the Core takes. A Core sets it to `/var/lib/ollinone/update-request`; where it is not set, the Hub does not offer to update now. |
+| `OLLINONE_HOST_MODE` | `appliance` | `scoped` where OllinOne shares the machine with other services (Scoped Host Mode, `core/scoped/install.sh` sets it): the Hub then takes no Repair Key and never touches SSH. |
 | `OLLINONE_SSH_SETUP_WINDOW` | `1h` | How long after the first Admin is created first-run setup still offers its optional SSH key step, which needs no second factor. Afterwards the key is set in settings. |
 
 The Hub process itself also reads `OLLINONE_DATABASE_URL`, `OLLINONE_LISTEN`,
