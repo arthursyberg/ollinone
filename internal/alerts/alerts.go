@@ -47,7 +47,7 @@ const (
 	// App clears it.
 	RestoreFailed Kind = "restore_failed"
 	// TunnelDown: the Tunnel has been disconnected from Cloudflare for
-	// longer than Tunnel Repair waits, so nobody can reach the Hub.
+	// longer than Tunnel Repair waits, so nobody can reach the Hub from away.
 	// Subject: "tunnel".
 	TunnelDown Kind = "tunnel_down"
 )

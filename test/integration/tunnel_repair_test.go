@@ -37,6 +37,7 @@ func takeTunnelDown(t *testing.T, hub *harness.Hub) {
 
 type tunnelRepair struct {
 	Open   bool
+	Local  bool
 	Domain string
 	HubURL string
 	Change *tunnelChange
@@ -289,6 +290,7 @@ func TestTunnelRepairIsOnlyForTheHomeNetwork(t *testing.T) {
 	time.Sleep(2 * repairAfter)
 	away := hub.Home(t).WithTimeout(time.Minute)
 	wantError(t, "Tunnel Repair from outside", away.Get("/api/v1/tunnel-repair"), http.StatusForbidden, "not_home_network")
+	wantError(t, "turning on Local access from outside", repairLocal(away, admin.recoveryCode), http.StatusForbidden, "not_home_network")
 	wantError(t, "repairing from outside", repair(away, admin.recoveryCode, harness.TunnelToken("n3w"), ""), http.StatusForbidden, "not_home_network")
 	r := away.DoWithHeaders(http.MethodPost, "/api/v1/tunnel-repair",
 		map[string]string{"recoveryCode": admin.recoveryCode, "token": harness.TunnelToken("n3w")},

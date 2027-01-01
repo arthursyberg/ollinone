@@ -74,7 +74,7 @@ func (s *server) door(r *http.Request) string {
 }
 
 // coreDoor serves only first-run setup at the Core's own address, and
-// once setup is done only Tunnel Repair (see serveTunnelRepair): browsers
+// once setup is done only Ingress Repair (see serveTunnelRepair): browsers
 // are sent to the Hub's address through the Tunnel otherwise. The health
 // endpoint answers there always.
 func (s *server) coreDoor(next http.Handler) http.Handler {
@@ -190,7 +190,7 @@ func (s *server) internalDoor(next http.Handler) http.Handler {
 
 // homeDoorOnly refuses requests that do not come to the Core's own
 // address from the home network, naming what is served only there: the
-// Tunnel steps of first-run setup, and Tunnel Repair.
+// Tunnel steps of first-run setup, and Ingress Repair.
 func (s *server) homeDoorOnly(what, whole string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.door(r) != router.DoorCore {
@@ -303,6 +303,8 @@ func (s *server) tunnelError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, tunnel.ErrNoToken), errors.Is(err, tunnel.ErrNoDomain), errors.Is(err, tunnel.ErrVerified),
 		errors.Is(err, tunnel.ErrNotVerified), errors.Is(err, tunnel.ErrNotSetUp):
 		writeError(w, http.StatusConflict, "wrong_step", err.Error())
+	case errors.Is(err, tunnel.ErrLocalNotServed):
+		writeError(w, http.StatusBadGateway, "local_access_failed", err.Error())
 	case errors.Is(err, tunnel.ErrNoChange):
 		writeError(w, http.StatusBadRequest, "no_change", err.Error())
 	case errors.Is(err, tunnel.ErrOtherTunnel):

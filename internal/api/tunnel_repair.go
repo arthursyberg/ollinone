@@ -1,12 +1,10 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"path"
 	"strings"
 
-	"github.com/arthursyberg/OllinOne/internal/identity"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
 )
 
@@ -27,9 +25,10 @@ import (
 //	                            the change is saved; the same as /tunnel/change/verify
 //
 // A repair is a change of the Tunnel as settings make (tunnel_change.go).
+// The page also offers the other Ingresses' repairs (ingress_repair.go).
 func (s *server) routesTunnelRepair(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/tunnel-repair", s.atCoreFromHomeOnly(s.getTunnelRepair))
-	mux.HandleFunc("POST "+Prefix+"/tunnel-repair", s.atCoreFromHomeOnly(s.repairOpenOnly(s.repairTunnel)))
+	mux.HandleFunc("POST "+Prefix+"/tunnel-repair", s.repairDoor(s.repairTunnel))
 	mux.HandleFunc("POST "+Prefix+"/tunnel-repair/verify", s.verifyTunnelChange)
 }
 
@@ -40,10 +39,10 @@ const repairPage = "/tunnel-repair"
 // atCoreFromHomeOnly refuses requests that do not come to the Core's own
 // address from the home network.
 func (s *server) atCoreFromHomeOnly(next http.HandlerFunc) http.HandlerFunc {
-	return s.homeDoorOnly("Tunnel Repair", "Tunnel Repair", next)
+	return s.homeDoorOnly("Ingress Repair", "Ingress Repair", next)
 }
 
-// repairOpenOnly refuses requests while Tunnel Repair is closed.
+// repairOpenOnly refuses requests while Ingress Repair is closed.
 func (s *server) repairOpenOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		open, err := s.repairOpen(r)
@@ -53,15 +52,16 @@ func (s *server) repairOpenOnly(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if !open {
 			writeError(w, http.StatusConflict, "tunnel_repair_closed",
-				"Tunnel Repair opens only once the Tunnel has been down for a few minutes")
+				"Ingress Repair opens only once the Tunnel has been down for a few minutes")
 			return
 		}
 		next(w, r)
 	}
 }
 
-// repairOpen reports whether Tunnel Repair is offered: once first-run
-// setup is done, and while the Tunnel is down past the threshold.
+// repairOpen reports whether Ingress Repair is offered: once first-run
+// setup is done, and while every remote Ingress is down past the threshold.
+// The Tunnel is the only remote one yet.
 func (s *server) repairOpen(r *http.Request) (bool, error) {
 	open, err := s.Identity.SetupOpen(r.Context())
 	if err != nil || open {
@@ -71,12 +71,12 @@ func (s *server) repairOpen(r *http.Request) (bool, error) {
 }
 
 // serveTunnelRepair serves what the Core's own address offers once setup
-// is done: Tunnel Repair's endpoints, whose handlers check the rest, and,
+// is done: Ingress Repair's endpoints, whose handlers check the rest, and,
 // while it is open and only to the home network, the front end, every
 // page of which is Tunnel Repair's. It reports whether it answered.
 func (s *server) serveTunnelRepair(next http.Handler, w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
-	if p == Prefix+"/tunnel-repair" || strings.HasPrefix(p, Prefix+"/tunnel-repair/") {
+	if p == Prefix+"/tunnel-repair" || strings.HasPrefix(p, Prefix+"/tunnel-repair/") || strings.HasPrefix(p, ingressRepairPrefix) {
 		next.ServeHTTP(w, r)
 		return true
 	}
@@ -101,7 +101,9 @@ func (s *server) serveTunnelRepair(next http.Handler, w http.ResponseWriter, r *
 }
 
 type tunnelRepairJSON struct {
-	Open   bool   `json:"open"`
+	Open bool `json:"open"`
+	// Local says whether Local access is on.
+	Local  bool   `json:"local"`
 	Domain string `json:"domain,omitempty"`
 	HubURL string `json:"hubUrl,omitempty"`
 	// Change is the change waiting for its link, if any (without the link,
@@ -115,7 +117,12 @@ func (s *server) getTunnelRepair(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out := tunnelRepairJSON{Open: open}
+	local, err := s.Tunnel.LocalAccess(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := tunnelRepairJSON{Open: open, Local: local}
 	if domain, err := s.Tunnel.Domain(r.Context()); err != nil {
 		s.internalError(w, r, err)
 		return
@@ -140,15 +147,7 @@ func (s *server) repairTunnel(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	switch err := s.Identity.CheckRecoveryCode(r.Context(), in.RecoveryCode); {
-	case errors.Is(err, identity.ErrBadRecoveryCode):
-		writeError(w, http.StatusUnauthorized, "bad_recovery_code", err.Error())
-		return
-	case errors.Is(err, identity.ErrTooManyAttempts):
-		writeError(w, http.StatusTooManyRequests, "too_many_attempts", err.Error())
-		return
-	case err != nil:
-		s.internalError(w, r, err)
+	if !s.recoveryCodeRight(w, r, in.RecoveryCode) {
 		return
 	}
 	c, link, err := s.Tunnel.Repair(r.Context(), in.Token, in.Domain)

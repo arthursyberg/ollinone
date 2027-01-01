@@ -171,6 +171,18 @@ func (r *Router) SetTrialHub(ctx context.Context, host string) error {
 	return r.loadRetrying(ctx)
 }
 
+// Reload loads the routes of the last Sync again, for when Config.LocalAccess
+// answers otherwise than it did then, and waits until Local access serves
+// what it should. Before any Sync it does nothing: the first one asks.
+func (r *Router) Reload(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.synced {
+		return nil
+	}
+	return r.loadRetrying(ctx)
+}
+
 // loadRetrying loads the config of the last Sync, retrying until Caddy's
 // admin API accepts it or ctx ends. r.mu is held.
 func (r *Router) loadRetrying(ctx context.Context) error {

@@ -172,12 +172,16 @@ async function setupLink(): Promise<string> {
 }
 
 function TrustGuide({ status }: { status: SetupStatus }) {
-  const host = new URL(status.localUrl!).hostname;
+  // Once setup is done, a Hub with a domain is at the same addresses at home.
+  const moved = !status.open && status.hubUrl && status.domain;
+  const hubUrl = moved ? status.hubUrl! : status.localUrl!;
+  const apps = moved ? status.domain : status.appDomain;
+  const host = new URL(hubUrl).hostname;
   return (
     <FlowScreen icon={ShieldCheck} title="Trust this Core" kicker="Home Network"
       lede="Use local HTTPS for the Hub and its Apps. Setup and restore are available from your Home Network.">
       <ol className="list-decimal space-y-3 pl-5 text-[15px] [overflow-wrap:anywhere]">
-        <li>Point <strong>{host}</strong> and <strong>*.{status.appDomain}</strong> at {window.location.hostname} in your router’s local DNS. Or add the Hub and each App name, such as notes.{status.appDomain}, to this device’s hosts file using the Core IP.</li>
+        <li>Point <strong>{host}</strong> and <strong>*.{apps}</strong> at {window.location.hostname} in your router’s local DNS. Or add the Hub and each App name, such as notes.{apps}, to this device’s hosts file using the Core IP.</li>
         <li><a className="underline" href="/trust/ollinone-hub-root.crt" download>Download the public root</a>. Before trusting it, compare its SHA-256 fingerprint with the root on the Core using a trusted console. Stop if they differ or you can’t verify it.
           <details className="mt-2"><summary>Check the fingerprint</summary>
             On the Core in the project folder
@@ -187,9 +191,9 @@ function TrustGuide({ status }: { status: SetupStatus }) {
           </details>
         </li>
         <li>Import the verified root under trusted authorities for websites in device or browser settings. On iOS, install the profile and enable full trust in Certificate Trust Settings. Anyone holding the CA key could impersonate other sites. Remove it when retiring the Core.</li>
-        <li>Visit {status.localUrl} and each installed App over HTTPS. One root covers all of them. Repeat on every device. Never bypass a certificate warning.</li>
+        <li>Visit {hubUrl} and each installed App over HTTPS. One root covers all of them. Repeat on every device. Never bypass a certificate warning.</li>
       </ol>
-      <Button asChild size="lg"><a href={status.localUrl + (status.open ? "/setup" : "/")}>Continue over HTTPS</a></Button>
+      <Button asChild size="lg"><a href={hubUrl + (status.open ? "/setup" : "/")}>Continue over HTTPS</a></Button>
     </FlowScreen>
   );
 }
