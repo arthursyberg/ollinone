@@ -145,6 +145,12 @@ type config struct {
 	// before Ingress Repair opens over local HTTPS and an Alert is
 	// raised (a Go duration; five minutes unless a test shortens it).
 	TunnelRepairAfter time.Duration
+	// OLLINONE_INTERNET_CHECK: comma-separated host:port addresses; while
+	// none accepts a connection, the Hub has no internet and what needs it
+	// pauses. Empty here, from "off", means never looking. The default is
+	// where the Sources and Cloudflare's tunnels are, which a Hub connects
+	// to anyway.
+	InternetAddresses []string
 	// OLLINONE_BACKUP_KEY_FILE: the backup encryption key, made on first
 	// start next to the secrets key; it is in the Recovery Kit.
 	BackupKeyFile string
@@ -238,6 +244,14 @@ func loadConfig(getenv func(string) string) (config, error) {
 		c.CoreManagesDisk = v == "core"
 	default:
 		return c, errors.New("OLLINONE_DISK_ENCRYPTION is neither core nor host")
+	}
+	if v := get("OLLINONE_INTERNET_CHECK", "github.com:443,region1.v2.argotunnel.com:7844"); !strings.EqualFold(v, "off") {
+		c.InternetAddresses = splitList(v)
+		for _, a := range c.InternetAddresses {
+			if host, port, err := net.SplitHostPort(a); err != nil || host == "" || port == "" {
+				return c, errors.New("OLLINONE_INTERNET_CHECK is neither off nor addresses such as example.com:443")
+			}
+		}
 	}
 	if c.PlatformNetwork == "" {
 		c.PlatformNetwork = c.Instance + "_hub"

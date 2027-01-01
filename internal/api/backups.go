@@ -126,6 +126,8 @@ type destinationJSON struct {
 	LastTestAt     *time.Time `json:"lastTestAt"`
 	LastTestApp    string     `json:"lastTestApp"`
 	LastTestError  string     `json:"lastTestError"`
+	// PausedSince is when the next backup began to wait for the internet.
+	PausedSince *time.Time `json:"pausedSince"`
 }
 
 // listDestinations answers where backups go (the Hub's disk first) and how
@@ -143,7 +145,8 @@ func (s *server) listDestinations(w http.ResponseWriter, r *http.Request) {
 			HasSecret: d.HasSecret, AddedAt: d.AddedAt,
 			LastSnapshotID: d.Status.LastSnapshotID, LastSnapshotAt: d.Status.LastSnapshotAt,
 			LastSuccessAt: d.Status.LastSuccessAt, LastFailureAt: d.Status.LastFailureAt, LastError: d.Status.LastError,
-			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError})
+			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError,
+			PausedSince: d.Status.PausedSince})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": out, "filesystems": backup.Filesystems})
 }
@@ -210,10 +213,12 @@ func (s *server) testRestore(w http.ResponseWriter, r *http.Request) {
 		App         string `json:"app"`
 		OK          bool   `json:"ok"`
 		Error       string `json:"error,omitempty"`
+		// Paused says it was not tested, for want of the internet.
+		Paused bool `json:"paused,omitempty"`
 	}
 	out := make([]resultJSON, 0, len(results))
 	for _, x := range results {
-		res := resultJSON{Destination: x.Destination, App: x.App, OK: x.Err == nil}
+		res := resultJSON{Destination: x.Destination, App: x.App, OK: x.Err == nil && !x.Paused, Paused: x.Paused}
 		if x.Err != nil {
 			res.Error = x.Err.Error()
 		}

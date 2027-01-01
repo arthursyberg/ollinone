@@ -7,13 +7,18 @@ import type { Destination, TestRestoreResult } from "../api";
 export type BackupGlance =
   | { state: "never" }
   | { state: "ok"; at: string }
+  | { state: "paused"; at: string; lastSuccessAt: string | null }
   | { state: "failed"; at: string; error: string; lastSuccessAt: string | null };
 
 /**
  * backupGlance says whether the last backup failed: it did when an error
- * was recorded after the last success (or with no success at all).
+ * was recorded after the last success (or with no success at all). One
+ * that waits for the internet is paused, whatever the last one did.
  */
-export function backupGlance(d: Pick<Destination, "lastSuccessAt" | "lastFailureAt" | "lastError">): BackupGlance {
+export function backupGlance(
+  d: Pick<Destination, "lastSuccessAt" | "lastFailureAt" | "lastError"> & Partial<Pick<Destination, "pausedSince">>,
+): BackupGlance {
+  if (d.pausedSince) return { state: "paused", at: d.pausedSince, lastSuccessAt: d.lastSuccessAt };
   const failedAfter =
     d.lastError !== "" &&
     d.lastFailureAt !== null &&
@@ -45,7 +50,13 @@ export function testRestoreSummary(
   describe: (destination: string) => string,
 ): { ok: boolean; text: string } {
   if (results.length === 0) return { ok: true, text: "There is no backup to test yet." };
-  const failed = results.filter((r) => !r.ok);
+  const paused = results.filter((r) => r.paused);
+  const failed = results.filter((r) => !r.ok && !r.paused);
+  if (failed.length === 0 && paused.length > 0)
+    return {
+      ok: true,
+      text: `${paused.length < results.length ? "Every destination within reach test-restored intact. " : ""}Without internet, the Hub could not test ${paused.map((r) => describe(r.destination)).join(" and ")}.`,
+    };
   if (failed.length === 0) return { ok: true, text: "Every destination test-restored intact." };
   return { ok: false, text: `The test restore failed for ${failed.map((r) => describe(r.destination)).join(" and ")}.` };
 }

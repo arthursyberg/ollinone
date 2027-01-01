@@ -48,6 +48,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
@@ -85,6 +86,9 @@ type Config struct {
 	// UpdateReserve is how many bytes an App update must leave free on
 	// the disk besides its recovery point.
 	UpdateReserve uint64
+	// Internet says whether the Core reaches the internet; nil means it
+	// always does.
+	Internet *internet.Monitor
 }
 
 // Kinds of backup, kept as snapshot tags.
@@ -142,6 +146,11 @@ type Backup struct {
 	key     string
 	log     *slog.Logger
 	at      clock
+	// reaches is internet.Reaches, but in tests.
+	reaches func(ctx context.Context, timeout time.Duration, addresses ...string) bool
+	// silentSince is when each paused destination was first found silent
+	// with the internet back.
+	silentSince map[string]time.Time
 
 	// mu serialises every job on the repository: restic's forget and
 	// check need it to themselves, and the staging area is shared.
@@ -168,6 +177,9 @@ func New(cfg Config, db *pgxpool.Pool, data *provisioner.Provisioner, sec *secre
 	if cfg.HostFolders == nil {
 		cfg.HostFolders = []string{"/media", "/mnt"}
 	}
+	if cfg.Internet == nil {
+		cfg.Internet = internet.New(nil)
+	}
 	key, err := LoadOrCreateKey(cfg.KeyFile)
 	if err != nil {
 		return nil, err
@@ -177,7 +189,8 @@ func New(cfg Config, db *pgxpool.Pool, data *provisioner.Provisioner, sec *secre
 		return nil, fmt.Errorf("backup: docker: %w", err)
 	}
 	return &Backup{cfg: cfg, db: db, data: data, secrets: sec, valkey: valkey, apps: apps, alerts: al,
-		docker: &docker{cli: cli, instance: cfg.Instance}, key: key, log: log, at: at}, nil
+		docker: &docker{cli: cli, instance: cfg.Instance}, key: key, log: log, at: at,
+		reaches: internet.Reaches, silentSince: map[string]time.Time{}}, nil
 }
 
 // Close releases the Docker client.
@@ -220,8 +233,14 @@ func (b *Backup) ensureStatus(ctx context.Context, name string) error {
 // retention there and returns the new snapshot on the Hub's disk. Each
 // destination's outcome raises or clears its own "backup failed" Alert,
 // and the error names every destination that failed. It carries on even
-// if ctx is cancelled once it starts.
+// if ctx is cancelled once it starts. A bucket that an Internet Outage put
+// out of reach is paused, which is no error (see outage.go).
 func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
+	return b.takeTo(ctx, kind, func(repository) bool { return true })
+}
+
+// takeTo is Take to the destinations that want picks.
+func (b *Backup) takeTo(ctx context.Context, kind string, want func(repository) bool) (Snapshot, error) {
 	ctx = context.WithoutCancel(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -229,8 +248,12 @@ func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	for _, r := range repos {
+	repos = slices.DeleteFunc(repos, func(r repository) bool { return !want(r) })
+	for i, r := range repos {
 		if err := b.ensureStatus(ctx, r.name); err != nil {
+			return Snapshot{}, err
+		}
+		if repos[i].interrupted, err = b.paused(ctx, r.name); err != nil {
 			return Snapshot{}, err
 		}
 	}
@@ -246,7 +269,18 @@ func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
 	var snap Snapshot
 	var failed []error
 	for _, r := range repos {
-		s, err := b.backupTo(ctx, r, kind, "", what, mounts)
+		if b.outOfReach(ctx, r) {
+			b.pause(ctx, r)
+			continue
+		}
+		job, done := b.untilOutOfReach(ctx, r)
+		s, err := b.backupTo(job, r, kind, "", what, mounts)
+		cut := job.Err() != nil
+		done()
+		if err != nil && (cut || b.outOfReach(ctx, r)) {
+			b.pause(ctx, r)
+			continue
+		}
 		err = r.redact(err)
 		b.record(ctx, r, s, err)
 		if r.name == HubDisk {
@@ -264,13 +298,13 @@ func (b *Backup) Take(ctx context.Context, kind string) (Snapshot, error) {
 func (b *Backup) record(ctx context.Context, r repository, snap Snapshot, failure error) {
 	var err error
 	if failure == nil {
-		_, err = b.db.Exec(ctx, `UPDATE backup_status SET last_success_at = now(),
+		_, err = b.db.Exec(ctx, `UPDATE backup_status SET last_success_at = now(), paused_since = NULL,
 			last_snapshot_id = $2, last_snapshot_at = $3 WHERE repository = $1`, r.name, snap.ID, snap.TakenAt)
 		err = errors.Join(err, b.alerts.Clear(ctx, alerts.BackupOverdue, r.name))
 		err = errors.Join(err, b.alerts.Clear(ctx, alerts.BackupFailed, r.name))
 	} else {
 		b.log.Error("backup failed", "repository", r.name, "err", failure)
-		_, ferr := b.db.Exec(ctx, `UPDATE backup_status SET last_failure_at = now(), last_error = $2 WHERE repository = $1`,
+		_, ferr := b.db.Exec(ctx, `UPDATE backup_status SET last_failure_at = now(), last_error = $2, paused_since = NULL WHERE repository = $1`,
 			r.name, failure.Error())
 		err = errors.Join(err, ferr, b.alerts.Raise(ctx, alerts.BackupFailed, r.name,
 			"The last backup to "+r.label+" failed: "+failure.Error()))
@@ -333,7 +367,13 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string,
 	for _, a := range what.Apps {
 		args = append(args, "--tag", "app="+a.ID)
 	}
-	if _, err := b.resticOn(ctx, r, mounts, "unlock"); err != nil {
+	unlock := []string{"unlock"}
+	if r.interrupted {
+		// The job an outage cut short left its lock, too new to count as
+		// stale. Only this Hub writes here, one job at a time.
+		unlock = append(unlock, "--remove-all")
+	}
+	if _, err := b.resticOn(ctx, r, mounts, unlock...); err != nil {
 		return Snapshot{}, err
 	}
 	res, err := b.resticOn(ctx, r, mounts, args...)
@@ -663,6 +703,8 @@ type Status struct {
 	LastTestAt    *time.Time
 	LastTestApp   string
 	LastTestError string
+	// PausedSince is when the next backup began to wait for the internet.
+	PausedSince *time.Time
 }
 
 // Status returns how backing up to the Hub's disk has gone.
@@ -672,9 +714,9 @@ func (b *Backup) statusOf(ctx context.Context, name string) (Status, error) {
 	var s Status
 	var lastErr, testApp, testErr *string
 	err := b.db.QueryRow(ctx, `SELECT last_success_at, coalesce(last_snapshot_id, ''), last_snapshot_at,
-		last_failure_at, last_error, last_test_at, last_test_app, last_test_error
+		last_failure_at, last_error, last_test_at, last_test_app, last_test_error, paused_since
 		FROM backup_status WHERE repository = $1`,
-		name).Scan(&s.LastSuccessAt, &s.LastSnapshotID, &s.LastSnapshotAt, &s.LastFailureAt, &lastErr, &s.LastTestAt, &testApp, &testErr)
+		name).Scan(&s.LastSuccessAt, &s.LastSnapshotID, &s.LastSnapshotAt, &s.LastFailureAt, &lastErr, &s.LastTestAt, &testApp, &testErr, &s.PausedSince)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return s, err
 	}

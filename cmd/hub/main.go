@@ -31,6 +31,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/homenet"
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
@@ -62,7 +63,9 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	online := internet.New(cfg.InternetAddresses)
 	backupCfg := backup.Config{
+		Internet:      online,
 		Instance:      cfg.Instance,
 		KeyFile:       cfg.BackupKeyFile,
 		HubSecretsDir: filepath.Dir(cfg.SecretsKeyFile),
@@ -109,6 +112,7 @@ func run(log *slog.Logger) error {
 		srcs = append(srcs, sources.Source{Name: sources.Community, URL: cfg.CommunitySource, Key: cfg.CommunityKey})
 	}
 	shop := sources.New(srcs, cfg.SourcesCache, log)
+	shop.PauseOffline(online.Online)
 
 	box, err := secrets.LoadOrCreateKey(cfg.SecretsKeyFile)
 	if err != nil {
@@ -161,7 +165,7 @@ func run(log *slog.Logger) error {
 	defer connector.Close()
 	tun = tunnel.New(tunnel.Config{
 		DB: db, Box: box, Connector: connector, CheckTimeout: cfg.TunnelCheckTimeout,
-		SetupTokenLifetime: cfg.SetupTokenLifetime, RepairAfter: cfg.TunnelRepairAfter, Log: log,
+		SetupTokenLifetime: cfg.SetupTokenLifetime, RepairAfter: cfg.TunnelRepairAfter, Internet: online, Log: log,
 		Trial: func(ctx context.Context, domain string) error {
 			if domain == "" {
 				return rt.SetTrialHub(ctx, "")
@@ -269,6 +273,7 @@ func run(log *slog.Logger) error {
 		Updates:             updateStatus,
 		UpdateRequests:      updates.NewRequester(cfg.UpdateRequestDir, updateStatus),
 		Tunnel:              tun,
+		Internet:            online,
 		Restart:             func() { restartOnce.Do(func() { close(restart) }) },
 		Ready: func(ctx context.Context) error {
 			if !caddyConfigured.Load() {
@@ -308,6 +313,15 @@ func run(log *slog.Logger) error {
 	// Bring back the Apps whose update the Hub stopped during. They stay
 	// shut until then, and nothing else waits for them.
 	go appUpdates.Recover(ctx)
+	// Watch the internet connection: what needs it pauses while it is gone.
+	go online.Run(ctx, cfg.CheckInterval, func(st internet.State) {
+		if st.Online {
+			log.Info("the internet is back")
+			shop.Resume()
+		} else {
+			log.Warn("no internet connection: remote backups and the Shop are paused")
+		}
+	})
 	// Watch Apps' health and the data disk's free space, raising Alerts.
 	go apps.Watch(ctx, cfg.CheckInterval, problems)
 	// Watch the Tunnel: an Alert, and Tunnel Repair, once it stays down.

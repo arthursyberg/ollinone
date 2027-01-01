@@ -91,3 +91,22 @@ test("a Test Restore that failed somewhere names where", () => {
     { ok: false, text: "The test restore failed for the Hub's disk and your bucket." },
   );
 });
+
+test("a backup that waits for the internet is paused, not failed", () => {
+  const good = "2026-12-31T02:30:00Z";
+  const since = "2027-01-01T02:30:00Z";
+  assert.deepEqual(backupGlance({ lastSuccessAt: good, lastFailureAt: null, lastError: "", pausedSince: since }), {
+    state: "paused",
+    at: since,
+    lastSuccessAt: good,
+  });
+  const told = testRestoreSummary(
+    [
+      { destination: "hub-disk", app: "notes", ok: true },
+      { destination: "bucket", app: "", ok: false, paused: true },
+    ],
+    (d) => `the ${d}`,
+  );
+  assert.equal(told.ok, true);
+  assert.match(told.text, /could not test the bucket/);
+});
