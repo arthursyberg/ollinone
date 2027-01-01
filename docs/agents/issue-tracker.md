@@ -18,6 +18,22 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 File issues only into the user's own repo. Never file into `mattpocock/skills` (the repo these skills come from) unless the user owns it. In a fork, `gh` can default to the upstream parent, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it with the user if it is not their repo.
 
+## Claiming a ticket
+
+More than one AI builds tickets here, all signed in to GitHub as the same person, so an assignee does not tell them apart. Labels do:
+
+| Label | Meaning |
+| --- | --- |
+| `in-progress:claude` | Claude is building it |
+| `in-progress:chatgpt` | ChatGPT is building it |
+| `built` | Merged on the integration branch; the issue closes when its pull request merges |
+
+- **What is free**: open, `ready-for-agent`, none of these three labels, and every blocker closed or `built`. A blocker that is only `built` still counts as open in GitHub's own numbers.
+- **Claim**: add your label before writing any code, then read the labels again. If the other AI's label is there too, the one added first keeps the ticket (`gh api repos/arthursyberg/OllinOne/issues/<n>/events`); the other removes its own and picks another ticket.
+- **Finish**: merge to the integration branch and push it, then add `built` and remove your `in-progress` label. Work that is not pushed is not `built`: the other AI cannot see it.
+- **Stop early**: remove your label, and push what you have to a branch if it is worth keeping.
+- Never start a ticket with the other AI's label, nor remove that label. If it looks forgotten, ask the user.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
