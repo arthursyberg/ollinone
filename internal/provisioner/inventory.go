@@ -37,12 +37,16 @@ type PostgresDB struct {
 	// Hub runs itself), and Placement what kind that is.
 	Server string
 	Placement
+	// Retention is how long the App Package recommends keeping backups.
+	Retention string
 }
 
 // RedisDB is one of an App's Redis databases on the shared Valkey server.
 type RedisDB struct {
 	Name  string
 	Index int
+	// Retention is how long the App Package recommends keeping backups.
+	Retention string
 }
 
 // StorageArea is one of an App's file-storage areas.
@@ -51,6 +55,8 @@ type StorageArea struct {
 	Volume string
 	// Class is what the App Package says it holds, such as "database".
 	Class string
+	// Retention is how long the App Package recommends keeping backups.
+	Retention string
 }
 
 // Inventory lists the kept App Data of every App that has any, installed
@@ -72,13 +78,13 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return byID[id]
 	}
 
-	rows, err := p.db.Query(ctx, `SELECT app_id, name, database, role, server FROM app_databases WHERE NOT pending ORDER BY app_id, name`)
+	rows, err := p.db.Query(ctx, `SELECT app_id, name, database, role, server, coalesce(retention, 'critical') FROM app_databases WHERE NOT pending ORDER BY app_id, name`)
 	if err != nil {
 		return nil, err
 	}
 	var appID string
 	var pg PostgresDB
-	if _, err := pgx.ForEachRow(rows, []any{&appID, &pg.Name, &pg.Database, &pg.Role, &pg.Server}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&appID, &pg.Name, &pg.Database, &pg.Role, &pg.Server, &pg.Retention}, func() error {
 		a := get(appID)
 		a.Postgres = append(a.Postgres, pg)
 		return nil
@@ -86,12 +92,12 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return nil, err
 	}
 
-	rows, err = p.db.Query(ctx, `SELECT app_id, name, db_index FROM app_redis_databases WHERE NOT pending ORDER BY app_id, name`)
+	rows, err = p.db.Query(ctx, `SELECT app_id, name, db_index, coalesce(retention, 'critical') FROM app_redis_databases WHERE NOT pending ORDER BY app_id, name`)
 	if err != nil {
 		return nil, err
 	}
 	var rd RedisDB
-	if _, err := pgx.ForEachRow(rows, []any{&appID, &rd.Name, &rd.Index}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&appID, &rd.Name, &rd.Index, &rd.Retention}, func() error {
 		a := get(appID)
 		a.Redis = append(a.Redis, rd)
 		return nil
@@ -99,12 +105,12 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 		return nil, err
 	}
 
-	rows, err = p.db.Query(ctx, `SELECT app_id, name, volume, coalesce(class, 'data') FROM app_storage WHERE NOT pending ORDER BY app_id, name`)
+	rows, err = p.db.Query(ctx, `SELECT app_id, name, volume, coalesce(class, 'data'), coalesce(retention, 'critical') FROM app_storage WHERE NOT pending ORDER BY app_id, name`)
 	if err != nil {
 		return nil, err
 	}
 	var st StorageArea
-	if _, err := pgx.ForEachRow(rows, []any{&appID, &st.Name, &st.Volume, &st.Class}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&appID, &st.Name, &st.Volume, &st.Class, &st.Retention}, func() error {
 		a := get(appID)
 		a.Storage = append(a.Storage, st)
 		return nil
@@ -134,11 +140,14 @@ func (p *Provisioner) Inventory(ctx context.Context) ([]AppData, error) {
 	return out, nil
 }
 
-// LearnStorageClasses fills in the class of storage areas made before the
-// Hub kept it, from the manifests of installed Apps.
-func (p *Provisioner) LearnStorageClasses(ctx context.Context) error {
-	rows, err := p.db.Query(ctx, `SELECT id, manifest FROM apps WHERE manifest IS NOT NULL
-		AND id IN (SELECT app_id FROM app_storage WHERE class IS NULL)`)
+// LearnDeclared fills in what the manifests of installed Apps say of App
+// Data made before the Hub kept it: the class of storage areas, and how
+// long backups of each storage area and database are kept.
+func (p *Provisioner) LearnDeclared(ctx context.Context) error {
+	rows, err := p.db.Query(ctx, `SELECT id, manifest FROM apps WHERE manifest IS NOT NULL AND id IN (
+		SELECT app_id FROM app_storage WHERE class IS NULL OR retention IS NULL
+		UNION SELECT app_id FROM app_databases WHERE retention IS NULL
+		UNION SELECT app_id FROM app_redis_databases WHERE retention IS NULL)`)
 	if err != nil {
 		return err
 	}
@@ -157,6 +166,36 @@ func (p *Provisioner) LearnStorageClasses(ctx context.Context) error {
 				id, s.Name, storageClass(s)); err != nil {
 				return err
 			}
+		}
+		if err := p.keepRetention(ctx, id, m.Needs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepRetention records how long the App Package recommends keeping backups
+// of each database and storage area it declares: "standard" unless it says.
+func (p *Provisioner) keepRetention(ctx context.Context, appID string, declared apppackage.Needs) error {
+	set := func(table, name, retention string) error {
+		if retention == "" {
+			retention = "standard"
+		}
+		_, err := p.db.Exec(ctx, `UPDATE `+table+` SET retention = $3 WHERE app_id = $1 AND name = $2`, appID, name, retention)
+		return err
+	}
+	for _, d := range declared.Databases {
+		table := "app_databases"
+		if d.Engine == "redis" {
+			table = "app_redis_databases"
+		}
+		if err := set(table, d.Name, d.Retention); err != nil {
+			return err
+		}
+	}
+	for _, s := range declared.Storage {
+		if err := set("app_storage", s.Name, s.Retention); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -211,5 +250,9 @@ func (p *Provisioner) Reopen(ctx context.Context, appID string, declared apppack
 	}
 	// Storage areas are only found again, never changed: their volumes
 	// are mounted as they were.
-	return p.Provision(ctx, appID, needs)
+	out, err := p.provision(ctx, appID, needs)
+	if err != nil {
+		return out, err
+	}
+	return out, p.keepRetention(ctx, appID, declared)
 }

@@ -110,7 +110,7 @@ func smallDisk(t *testing.T, hub *harness.Hub, name string, mb int) string {
 }
 
 // repositoryParts opens the repository on the Hub's disk with plain restic,
-// as anyone with the Recovery Kit can, and returns how many databases were
+// as anyone with the Recovery Kit can, and returns how many parts were
 // saved for each backup, by the tag they share, and how many belong to none.
 func repositoryParts(t *testing.T, hub *harness.Hub) (perBackup []int, stray int) {
 	t.Helper()
@@ -257,11 +257,12 @@ func TestBackupsStayWithinTheirWorkingSpace(t *testing.T) {
 	hub.Compose(t, "exec", "-T", "hub", "rm", workingSpace+"/other")
 
 	// With room again a backup works, and nothing of the failed one stays:
-	// each backup has the Hub's database and the App's four.
+	// each backup has the Hub's database, and the App's four and two storage
+	// areas.
 	takeBackup(t, admin)
 	per, stray := repositoryParts(t, hub)
-	if !slices.Equal(per, []int{5, 5}) || stray != 0 {
-		t.Fatalf("databases per backup = %v with %d of no backup, want 5 each and none", per, stray)
+	if !slices.Equal(per, []int{7, 7}) || stray != 0 {
+		t.Fatalf("parts per backup = %v with %d of no backup, want 7 each and none", per, stray)
 	}
 }
 

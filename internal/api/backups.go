@@ -18,6 +18,8 @@ func (s *server) routesBackups(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/backups", s.adminOnly(s.listBackups))
 	mux.HandleFunc("POST "+Prefix+"/backups", s.adminOnly(s.takeBackup))
 	mux.HandleFunc("POST "+Prefix+"/backups/{id}/restore", s.adminOnly(s.restoreBackup))
+	mux.HandleFunc("GET "+Prefix+"/backups/retention", s.adminOnly(s.listRetention))
+	mux.HandleFunc("PUT "+Prefix+"/backups/retention/{app}/{destination}", s.adminOnly(s.setRetention))
 	mux.HandleFunc("GET "+Prefix+"/backups/destinations", s.adminOnly(s.listDestinations))
 	mux.HandleFunc("PUT "+Prefix+"/backups/destinations/{name}", s.adminOnly(s.setDestination))
 	mux.HandleFunc("DELETE "+Prefix+"/backups/destinations/{name}", s.adminOnly(s.removeDestination))
@@ -76,16 +78,71 @@ func (s *server) takeBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"backup": toBackupJSON(snap)})
 }
 
-// restoreBackup restores one App to a backup: {"app": "<App id>"}.
+// writeOmits answers what a backup leaves out, which the Admin must see
+// before restoring from it: the request again with "withoutOmitted": true
+// goes ahead.
+func writeOmits(w http.ResponseWriter, e *backup.OmitsError) {
+	var out struct {
+		apiError
+		Omitted []backup.Omission `json:"omitted"`
+	}
+	out.Error.Code = "backup_omits"
+	out.Error.Message = "this backup does not hold everything: look at what it leaves out, then restore without that"
+	out.Omitted = e.Omitted
+	writeJSON(w, http.StatusConflict, out)
+}
+
+// listRetention answers how long each destination keeps the backups of each
+// App.
+func (s *server) listRetention(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Backup.Retention(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"retention": list})
+}
+
+// setRetention chooses how long a destination keeps an App's backups:
+// {"data": "critical" or "standard", "media": either or "exclude"}, each
+// empty to follow the App Package. data is for databases, configuration and
+// data, and media for media and caches.
+func (s *server) setRetention(w http.ResponseWriter, r *http.Request) {
+	var in backup.Override
+	if !readJSON(w, r, &in) {
+		return
+	}
+	err := s.Backup.SetRetention(r.Context(), r.PathValue("app"), r.PathValue("destination"), in)
+	var bad *backup.InvalidRetentionError
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.As(err, &bad):
+		writeError(w, http.StatusUnprocessableEntity, "invalid_retention", bad.Reason)
+	case errors.Is(err, backup.ErrNoDestination):
+		writeError(w, http.StatusNotFound, "no_destination", "no such backup destination was added")
+	case errors.Is(err, backup.ErrNoAppData):
+		writeError(w, http.StatusNotFound, "no_app_data", "the Hub has no data of this App")
+	default:
+		s.internalError(w, r, err)
+	}
+}
+
+// restoreBackup restores one App to a backup: {"app": "<App id>"}. See
+// writeOmits for a backup that leaves some of its files out.
 func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		App string `json:"app"`
+		App            string `json:"app"`
+		WithoutOmitted bool   `json:"withoutOmitted"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	err := s.Backup.Restore(r.Context(), r.PathValue("id"), in.App)
+	err := s.Backup.Restore(r.Context(), r.PathValue("id"), in.App, in.WithoutOmitted)
+	var omits *backup.OmitsError
 	switch {
+	case errors.As(err, &omits):
+		writeOmits(w, omits)
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, backup.ErrNoBackup):

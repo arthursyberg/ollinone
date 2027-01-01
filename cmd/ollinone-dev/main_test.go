@@ -30,6 +30,7 @@ func TestValidateNamesIncompatibleDeclarations(t *testing.T) {
 		"needs.databases[0].extensions[2]: \"bad name\"",
 		"needs.databases[1].isolated: requires postgres",
 		"needs.databases[1].extensions[0]: requires postgres",
+		"needs.databases[1].retention: \"exclude\" must be standard or critical",
 		"needs.storage[0].retention: exclude requires cache or media",
 		"needs.storage[1].class: \"mystery\"",
 		"needs.storage[1].retention: \"never\"",

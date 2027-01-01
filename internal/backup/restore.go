@@ -32,14 +32,22 @@ var (
 // that happens and started again after; the App Data of an Uninstalled
 // App is restored where it is kept. Other Apps are not touched. It
 // carries on even if ctx is cancelled once it starts.
-func (b *Backup) Restore(ctx context.Context, backupID, appID string) error {
-	return b.RestoreThrough(ctx, backupID, appID, b.apps.RestoreData)
+//
+// Files the backup does not hold stay as they are now. When there are any,
+// Restore changes nothing and returns an *OmitsError naming them, unless
+// withoutOmitted says the Admin has seen them.
+func (b *Backup) Restore(ctx context.Context, backupID, appID string, withoutOmitted bool) error {
+	return b.restoreThrough(ctx, backupID, appID, withoutOmitted, b.apps.RestoreData)
 }
 
 // RestoreThrough is Restore with through taking the App down and up again
 // around the restore, in place of App Lifecycle's RestoreData: rolling an
 // update back starts the earlier version instead.
 func (b *Backup) RestoreThrough(ctx context.Context, backupID, appID string, through RestoreFunc) error {
+	return b.restoreThrough(ctx, backupID, appID, true, through)
+}
+
+func (b *Backup) restoreThrough(ctx context.Context, backupID, appID string, withoutOmitted bool, through RestoreFunc) error {
 	ctx = context.WithoutCancel(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -50,6 +58,18 @@ func (b *Backup) RestoreThrough(ctx context.Context, backupID, appID string, thr
 	}
 	if !slices.Contains(snap.Apps, appID) {
 		return ErrAppNotInBackup
+	}
+	if !withoutOmitted {
+		if _, err := b.liveData(ctx, appID); err != nil {
+			return err
+		}
+		what, err := b.contentsOf(ctx, b.hubDisk(), snap)
+		if err != nil {
+			return err
+		}
+		if omitted := what.omissions(appID); len(omitted) > 0 {
+			return &OmitsError{Omitted: omitted}
+		}
 	}
 	if err := b.restoreFrom(ctx, b.hubDisk(), snap, appID, through); err != nil {
 		return err
@@ -269,7 +289,7 @@ func listed(out []byte, path string) bool {
 // app returns what the backup's backup.json says of the App.
 func (w contents) app(appID string) (appContents, error) {
 	for _, a := range w.Apps {
-		if a.ID == appID {
+		if a.ID == appID && !a.gone {
 			return a, nil
 		}
 	}

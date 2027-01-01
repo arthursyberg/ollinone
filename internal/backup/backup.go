@@ -25,8 +25,9 @@
 //
 // restic runs in a short-lived container (see docker.go). Every snapshot,
 // wherever it goes, is encrypted with the backup key from the Recovery
-// Kit. Retention keeps 7 daily, 4 weekly and 12 monthly snapshots in each
-// destination. Failures, a missed night and failed test restores are
+// Kit. Each destination keeps the Hub's state, and each App's databases and
+// files, as long as the App's package or an Admin says (see retention.go).
+// Failures, a missed night and failed test restores are
 // Alerts, one per destination.
 package backup
 
@@ -41,8 +42,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -111,8 +110,9 @@ const (
 const (
 	tagAll       = "ollinone"
 	tagPreUpdate = "ollinone-update"
-	// tagPart marks a database saved for one of those backups, which
-	// carries the same setTag: it is not a backup, and goes with its own.
+	// tagPart marks a database or storage area saved for one of those
+	// backups, which carries the same setTag: it is not a backup, and never
+	// outlives its own.
 	tagPart = "ollinone-part"
 	setTag  = "set="
 )
@@ -132,9 +132,6 @@ const (
 	restoreMount = "/restore"
 	targetMount  = "/target"
 )
-
-// Retention: restic forget's policy.
-var retention = []string{"--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "12"}
 
 // AppRestorer is App Lifecycle as a restore needs it: it takes the App
 // down while restore runs, then starts it again with its App Data as
@@ -166,6 +163,9 @@ type Backup struct {
 	// silentSince is when each paused destination was first found silent
 	// with the internet back.
 	silentSince map[string]time.Time
+	// copies is the newest copy of each item at each destination, as of the
+	// last backup there since the Hub started, if that worked.
+	copies map[string]map[item]time.Time
 
 	// mu serialises every job on the repository: restic's forget and
 	// check need it to themselves, and the staging area is shared.
@@ -211,7 +211,8 @@ func New(cfg Config, db *pgxpool.Pool, data *provisioner.Provisioner, sec *secre
 	}
 	return &Backup{cfg: cfg, db: db, data: data, secrets: sec, valkey: valkey, apps: apps, alerts: al,
 		docker: &docker{cli: cli, instance: cfg.Instance}, key: key, log: log, at: at,
-		reaches: internet.Reaches, silentSince: map[string]time.Time{}}, nil
+		reaches: internet.Reaches, silentSince: map[string]time.Time{},
+		copies: map[string]map[item]time.Time{}}, nil
 }
 
 // Close releases the Docker client.
@@ -232,8 +233,8 @@ type Snapshot struct {
 type contents struct {
 	TakenAt time.Time     `json:"takenAt"`
 	Apps    []appContents `json:"apps"`
-	// Parts maps the path of each database to the snapshot that holds it
-	// (see parts.go). A backup from before parts has none.
+	// Parts maps the path of each database and storage area to the snapshot
+	// that holds it (see parts.go). Earlier backups have none of some.
 	Parts map[string]string `json:"parts,omitempty"`
 }
 
@@ -253,6 +254,10 @@ type appContents struct {
 	// SQLite lists the SQLite databases held as parts, not among the
 	// files of their storage area.
 	SQLite []sqliteFile `json:"sqlite,omitempty"`
+	// Excluded is what the App had that was left out.
+	Excluded []Omission `json:"excluded,omitempty"`
+	// gone says retention has removed all the backup held of the App.
+	gone bool
 }
 
 // placement is the kind of server the PostgreSQL database was dumped from.
@@ -375,14 +380,30 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string)
 	if err := b.sweep(ctx, r, false); err != nil {
 		b.log.Warn("removing what a failed backup left", "repository", r.name, "err", r.redact(err))
 	}
+	levels, err := b.levelsAt(ctx, r.name)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if appID == "" {
+		// Until this backup has worked, no other destination counts on
+		// what is here.
+		delete(b.copies, r.name)
+	} else {
+		// A Recovery Point holds all of the App Data, and no retention
+		// applies to it.
+		for it, p := range levels {
+			p.Level = Critical
+			levels[it] = p
+		}
+	}
 
 	stage := filepath.Join(b.cfg.StagingDir, stageDir)
 	defer os.RemoveAll(stage)
 	if err := resetDir(stage); err != nil {
 		return Snapshot{}, err
 	}
-	c := b.newCapture(r)
-	what, mounts, exclude, err := c.stage(ctx, stage, appID)
+	c := b.newCapture(r, levels)
+	what, err := c.stage(ctx, stage, appID)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -394,19 +415,21 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	mounts = append([]volumeMount{
+	mounts := []volumeMount{
 		{Volume: stagingVolume, Subpath: stageDir, Target: root, ReadOnly: true},
 		{Volume: secretsVolume, Target: root + "/hub/keys", ReadOnly: true},
-	}, mounts...)
+	}
 	tag := tagAll
 	if appID != "" {
 		tag = tagPreUpdate
 	}
-	args := []string{"backup", root, "--host", "ollinone", "--tag", tag, "--tag", kind, "--tag", setTag + c.set,
+	args := []string{"backup", root, "--host", "ollinone", "--tag", tag, "--tag", kind, "--tag", setTag + c.set, "--tag", tagByItem,
 		"--exclude", root + "/hub/keys/" + filepath.Base(b.cfg.KeyFile), "--exclude", root + "/hub/keys/" + DeletionLogFile + "*", "--json"}
-	args = append(args, exclude...)
 	for _, a := range what.Apps {
 		args = append(args, "--tag", "app="+a.ID)
+		if len(a.Postgres)+len(a.Redis)+len(a.Storage) > 0 {
+			args = append(args, "--tag", itemsTag+a.ID)
+		}
 	}
 	res, err := b.resticOn(ctx, r, mounts, args...)
 	if err != nil {
@@ -426,15 +449,7 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string)
 	if appID != "" {
 		return snap, nil
 	}
-	forget := append([]string{"forget", "--host", "ollinone", "--tag", tagAll, "--group-by", "host"}, retention...)
-	res, err = b.resticOn(ctx, r, nil, forget...)
-	if err == nil {
-		err = res.err("forget")
-	}
-	if err == nil {
-		err = b.sweep(ctx, r, true)
-	}
-	if err != nil {
+	if err = b.retain(ctx, r, levels); err != nil {
 		err = fmt.Errorf("backup: the backup was taken, but pruning old backups failed: %w", err)
 	}
 	// Check again after retention, even if pruning failed. Erasures may
@@ -453,31 +468,20 @@ func (b *Backup) ForgetBeforeUpdate(ctx context.Context, appID, keep string) err
 	ctx = context.WithoutCancel(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	res, err := b.restic(ctx, nil, "snapshots", "--host", "ollinone", "--tag", tagPreUpdate+",app="+appID, "--json")
+	all, err := b.snapshots(ctx, b.hubDisk())
 	if err != nil {
 		return err
 	}
-	if err := res.err("snapshots"); err != nil {
-		return err
-	}
-	snaps, err := parseSnapshots(res.Stdout)
-	if err != nil {
-		return err
-	}
-	args := []string{"forget"}
-	for _, s := range snaps {
-		if s.ID != keep {
-			args = append(args, s.ID)
+	var gone []string
+	for _, s := range all {
+		if s.has(tagPreUpdate) && s.has("app="+appID) && s.ID != keep {
+			gone = append(gone, s.ID)
 		}
 	}
-	if len(args) == 1 {
+	if len(gone) == 0 {
 		return nil
 	}
-	res, err = b.restic(ctx, nil, args...)
-	if err == nil {
-		err = res.err("forget")
-	}
-	if err != nil {
+	if err := b.forget(ctx, b.hubDisk(), gone); err != nil {
 		return err
 	}
 	return b.sweep(ctx, b.hubDisk(), true)
@@ -546,15 +550,14 @@ func (b *Backup) resticSpec(ctx context.Context, r repository, mounts []volumeMo
 		Env: env, Mounts: all, Network: r.network}, nil
 }
 
-// stage saves every database as a part, and writes what goes with them
-// into dir: the description of the backup, Apps' secrets and a mount point
-// for each storage area. It returns those mounts and restic's arguments
-// that leave out the files of databases saved as parts. When appID is set,
-// it stages that App's App Data alone, and none of the Hub's state.
-func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []volumeMount, []string, error) {
+// stage saves every database and storage area as a part, but those the
+// destination leaves out, and writes what goes with them into dir: the
+// description of the backup and Apps' secrets. When appID is set, it stages
+// that App's App Data alone, and none of the Hub's state.
+func (c *capture) stage(ctx context.Context, dir, appID string) (contents, error) {
 	b := c.b
 	what := contents{TakenAt: time.Now().UTC(), Parts: c.parts}
-	fail := func(err error) (contents, []volumeMount, []string, error) { return what, nil, nil, err }
+	fail := func(err error) (contents, error) { return what, err }
 	if err := os.MkdirAll(filepath.Join(dir, "hub", "keys"), 0o700); err != nil {
 		return fail(err)
 	}
@@ -569,8 +572,6 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 	if err != nil {
 		return fail(err)
 	}
-	var mounts []volumeMount
-	var exclude []string
 	for _, a := range inventory {
 		if appID != "" && a.AppID != appID {
 			continue
@@ -600,6 +601,11 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 			app.Redis = append(app.Redis, rd.Name)
 		}
 		for _, st := range a.Storage {
+			if c.levels[itemAt(filesPath(a.AppID, st.Name))].Level == Exclude {
+				app.Excluded = append(app.Excluded, Omission{App: a.AppID, Name: st.Name, Class: st.Class, Reason: Excluded})
+				continue
+			}
+			var exclude []string
 			if st.Class == "database" {
 				dbs, err := c.addSQLite(ctx, a.AppID, st)
 				if err != nil {
@@ -610,11 +616,9 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 				}
 				app.SQLite = append(app.SQLite, dbs...)
 			}
-			if err := os.MkdirAll(filepath.Join(dir, "apps", a.AppID, "files", st.Name), 0o700); err != nil {
-				return fail(err)
+			if err := c.addFiles(ctx, a.AppID, st, exclude); err != nil {
+				return fail(fmt.Errorf("backup: %s storage %s: %w", a.AppID, st.Name, err))
 			}
-			mounts = append(mounts, volumeMount{Volume: st.Volume,
-				Target: root + "/apps/" + a.AppID + "/files/" + st.Name, ReadOnly: true})
 			app.Storage = append(app.Storage, st.Name)
 		}
 		kept, err := b.secrets.Kept(ctx, a.AppID)
@@ -630,11 +634,11 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, []vol
 		}
 		what.Apps = append(what.Apps, app)
 	}
-	return what, mounts, exclude, writeJSON(filepath.Join(dir, "backup.json"), what)
+	return what, writeJSON(filepath.Join(dir, "backup.json"), what)
 }
 
-// Paths of databases in a backup, the same whether it holds them as parts
-// or, from before parts, as files.
+// Paths of databases and storage areas in a backup, the same whether it
+// holds them as parts or, from before that, in its own snapshot.
 const hubDump = root + "/hub/hub.dump"
 
 func postgresPath(appID, name string) string {
@@ -643,6 +647,10 @@ func postgresPath(appID, name string) string {
 
 func redisPath(appID, name string) string {
 	return root + "/apps/" + appID + "/data/redis/" + name + ".records"
+}
+
+func filesPath(appID, name string) string {
+	return root + "/apps/" + appID + "/files/" + name
 }
 
 // snapshotPoint reads the actual snapshot time for this repository.
@@ -678,44 +686,11 @@ func (b *Backup) list(ctx context.Context) ([]Snapshot, error) {
 
 // listOn lists the backups in the attached repository r, newest first.
 func (b *Backup) listOn(ctx context.Context, r repository) ([]Snapshot, error) {
-	res, err := b.resticOn(ctx, r, nil, "snapshots", "--host", "ollinone", "--tag", tagAll, "--tag", tagPreUpdate, "--json")
+	all, err := b.snapshots(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	if res.Code == resticNoRepository {
-		return []Snapshot{}, nil
-	}
-	if err := res.err("snapshots"); err != nil {
-		return nil, err
-	}
-	return parseSnapshots(res.Stdout)
-}
-
-func parseSnapshots(out []byte) ([]Snapshot, error) {
-	var raw []struct {
-		ID   string    `json:"id"`
-		Time time.Time `json:"time"`
-		Tags []string  `json:"tags"`
-	}
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, fmt.Errorf("backup: reading restic's list of snapshots: %w", err)
-	}
-	snaps := make([]Snapshot, 0, len(raw))
-	for _, r := range raw {
-		s := Snapshot{ID: r.ID, TakenAt: r.Time.UTC(), Apps: []string{}}
-		for _, t := range r.Tags {
-			switch {
-			case t == Nightly || t == OnDemand || t == PreUpdate:
-				s.Kind = t
-			case strings.HasPrefix(t, "app="):
-				s.Apps = append(s.Apps, strings.TrimPrefix(t, "app="))
-			}
-		}
-		sort.Strings(s.Apps)
-		snaps = append(snaps, s)
-	}
-	sort.Slice(snaps, func(i, j int) bool { return snaps[i].TakenAt.After(snaps[j].TakenAt) })
-	return snaps, nil
+	return backupsIn(all), nil
 }
 
 // Status is how backing up to a destination, and test-restoring from it,

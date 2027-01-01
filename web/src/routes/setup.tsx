@@ -2,7 +2,7 @@ import { CheckCircle2, Globe, History, House, KeyRound, LinkIcon, PartyPopper, R
 import * as React from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 
-import { api, ApiError, type DestinationKind, type SetupDone, type SetupStarted, type SetupStatus } from "@/api";
+import { api, ApiError, type DestinationKind, type Omission, omittedBy, type SetupDone, type SetupStarted, type SetupStatus } from "@/api";
 import { BucketFields, ExternalFields, externalKinds, Field } from "@/components/destination-fields";
 import { FlowScreen, Loading } from "@/components/flow-screen";
 import { FormFooter } from "@/components/form-footer";
@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Working } from "@/components/working";
+import { omittedText } from "@/lib/retention";
 import { setupScreen } from "@/lib/setup-screen";
 import { tidyDomain } from "@/lib/tunnel-change";
 import { useAction } from "@/lib/use-action";
@@ -478,11 +479,20 @@ function RestoreStep({
   onBack: () => void;
 }) {
   const [kind, setKind] = React.useState<DestinationKind>("drive");
+  // What the backup leaves out, once the Hub has looked: the Admin sees it
+  // before the restore goes ahead.
+  const [omitted, setOmitted] = React.useState<Omission[]>([]);
   const restore = useAction(async (form: HTMLFormElement) => {
-    const body: Record<string, string> = {};
+    const body: Record<string, string | boolean> = { withoutOmitted: omitted.length > 0 };
     for (const [k, v] of new FormData(form).entries()) if (typeof v === "string") body[k] = v;
-    const { backup } = await api.restoreHub(body);
-    next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
+    try {
+      const { backup } = await api.restoreHub(body);
+      next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
+    } catch (err) {
+      const left = omittedBy(err);
+      if (!left) throw err;
+      setOmitted(left);
+    }
   });
   return (
     <FlowScreen
@@ -499,6 +509,8 @@ function RestoreStep({
       <RestoreFailed status={status} />
       <form
         className="flex flex-1 flex-col"
+        // Another place may hold another backup: look again.
+        onChange={() => setOmitted([])}
         onSubmit={(e) => {
           e.preventDefault();
           void restore.run(e.currentTarget);
@@ -518,7 +530,8 @@ function RestoreStep({
           </div>
           {kind === "s3" ? <BucketFields /> : <ExternalFields kind={kind} filesystems={status.filesystems ?? []} />}
         </div>
-        <FormFooter error={restore.error} pending={restore.pending} label="Restore this Hub" pendingLabel="Looking for the backups…" />
+        {omitted.length > 0 && <Alert className="mt-4">{omittedText(omitted, (app) => app)}</Alert>}
+        <FormFooter error={restore.error} pending={restore.pending} label={omitted.length > 0 ? "Restore the rest" : "Restore this Hub"} pendingLabel="Looking for the backups…" />
       </form>
     </FlowScreen>
   );

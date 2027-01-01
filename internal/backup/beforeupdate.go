@@ -106,19 +106,24 @@ func (b *Backup) newFileBytes(ctx context.Context, appID string) (int64, error) 
 	if err := b.openRepository(ctx, r); err != nil {
 		return 0, err
 	}
-	var mounts []volumeMount
+	var total int64
 	for _, st := range inventory[i].Storage {
-		mounts = append(mounts, volumeMount{Volume: st.Volume,
-			Target: root + "/apps/" + appID + "/files/" + st.Name, ReadOnly: true})
+		path := filesPath(appID, st.Name)
+		res, err := b.resticOn(ctx, r, []volumeMount{{Volume: st.Volume, Target: path, ReadOnly: true}},
+			"backup", path, "--host", "ollinone", "--dry-run", "--json")
+		if err == nil {
+			err = res.err("measuring the recovery point")
+		}
+		if err != nil {
+			return 0, err
+		}
+		added, err := addedBytes(res.Stdout)
+		if err != nil {
+			return 0, err
+		}
+		total += added
 	}
-	res, err := b.resticOn(ctx, r, mounts, "backup", root, "--host", "ollinone", "--dry-run", "--json")
-	if err == nil {
-		err = res.err("measuring the recovery point")
-	}
-	if err != nil {
-		return 0, err
-	}
-	return addedBytes(res.Stdout)
+	return total, nil
 }
 
 // addedBytes reads what a restic backup added from its JSON output.

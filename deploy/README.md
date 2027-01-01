@@ -54,15 +54,20 @@ All three options offer Hub Restore before creating accounts.
   written to the `<project>-backups` volume on the Hub's disk. Each night the
   Hub streams every App's PostgreSQL databases (with `pg_dump`, run inside the
   container of the PostgreSQL server that holds each) and Redis databases into restic, which runs in
-  short-lived containers without network, then takes a snapshot of every
-  App's file-storage volume and secrets that names those databases. The Hub's
-  own database and secrets key go in it too. Each database is a restic
-  snapshot tagged `ollinone-part`, sharing its `set=` tag with the backup it
+  short-lived containers without network, saves every App's file-storage
+  volumes, then takes a snapshot of Apps' secrets that names all of those. The
+  Hub's own database and secrets key go in it too. Each database and each
+  file-storage volume is a restic snapshot tagged `ollinone-part`, sharing its `set=` tag with the backup it
   belongs to (see `docs/adr/0026-databases-stream-into-backups.md`). Only
   SQLite databases, in storage of class `database`, take working space: the
   `backup-staging` volume holds a copy of one at a time, and a backup fails
   rather than take the last twentieth of that disk (at most 1 GiB).
-  Retention keeps 7 daily, 4 weekly and 12 monthly snapshots. With the key, the
+  Each destination keeps 7 daily, 4 weekly and 12 monthly backups of the Hub's
+  own state and of App Data that is Critical, 7 daily and 4 weekly of App Data
+  that is Standard, and leaves out media and caches that are set to Exclude:
+  as the App Package says, or as the Admin chooses in the Hub (Backups) for an
+  App and destination (see `docs/adr/0031-retention-goes-by-data-class.md`).
+  With the key, the
   repository opens with plain restic (`restic -r <path> snapshots`).
 - **Backup Destinations** off the machine are added in the Hub (Backups):
   an external drive or network share, and an S3-compatible bucket. Each is

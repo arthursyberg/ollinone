@@ -122,6 +122,10 @@ func (l *Lifecycle) purge(ctx context.Context, appID string) error {
 	if _, err := l.db.Exec(ctx, `DELETE FROM app_restrictions WHERE app_id = $1`, appID); err != nil {
 		return err
 	}
+	// So does how long to keep its backups.
+	if _, err := l.db.Exec(ctx, `DELETE FROM backup_retention WHERE app_id = $1`, appID); err != nil {
+		return err
+	}
 	// Notices waiting for it are moot: nothing of any User's is left.
 	_, err := l.db.Exec(ctx, `DELETE FROM notice_deliveries WHERE app_id = $1`, appID)
 	return err

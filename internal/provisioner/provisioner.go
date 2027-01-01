@@ -169,6 +169,14 @@ type Provisioned struct {
 // the servers to (see RotateCredentials). A PostgreSQL database is on the server target
 // picks, and is moved there first if it is on an older one.
 func (p *Provisioner) Provision(ctx context.Context, appID string, needs apppackage.Needs) (Provisioned, error) {
+	out, err := p.provision(ctx, appID, needs)
+	if err != nil {
+		return out, err
+	}
+	return out, p.keepRetention(ctx, appID, needs)
+}
+
+func (p *Provisioner) provision(ctx context.Context, appID string, needs apppackage.Needs) (Provisioned, error) {
 	out := Provisioned{Volumes: map[string]string{}}
 	if err := p.Check(ctx, needs); err != nil {
 		return out, err
