@@ -125,10 +125,17 @@ func (m *Machine) LoadImages(t testing.TB, images ...string) {
 			t.Fatal(err)
 		}
 	}
-	// Names only: docker save takes no name with both a tag and a digest.
+	// docker save takes no name with both a tag and a digest, and an image
+	// pulled by digest has no tag of its own yet.
 	names := make([]string, len(images))
 	for i, image := range images {
-		names[i], _, _ = strings.Cut(image, "@")
+		name, _, pinned := strings.Cut(image, "@")
+		if pinned {
+			if err := run("", nil, "docker", "tag", image, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		names[i] = name
 	}
 	script := "docker save " + strings.Join(names, " ") + " | docker exec --interactive " + m.name + " docker load"
 	if err := run("", nil, "bash", "-o", "pipefail", "-c", script); err != nil {

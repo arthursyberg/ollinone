@@ -12,10 +12,11 @@ import (
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
 )
 
-// setUpFirstAdmin runs first-run setup and returns the Admin's password.
-func setUpFirstAdmin(t *testing.T, hub *harness.Hub, username string) string {
+// setUpFirstAdmin runs first-run setup and returns the Admin's password and
+// recovery code. They have no second step yet.
+func setUpFirstAdmin(t *testing.T, hub *harness.Hub, username string) (password, recoveryCode string) {
 	t.Helper()
-	const password = "a long admin password"
+	password = "a long admin password"
 	c := hub.SetupClient(t)
 	r := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": username, "password": password})
 	if r.StatusCode != http.StatusCreated {
@@ -28,13 +29,13 @@ func setUpFirstAdmin(t *testing.T, hub *harness.Hub, username string) string {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("finish setup: %s %s", r.Status, r.Body)
 	}
-	return password
+	return password, started.RecoveryKit.RecoveryCode
 }
 
 func TestAdminSignsInAndOut(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	password := setUpFirstAdmin(t, hub, "ana")
+	password, recoveryCode := setUpFirstAdmin(t, hub, "ana")
 	c := hub.Client(t)
 
 	if r := c.Get("/api/v1/session"); r.StatusCode != http.StatusUnauthorized {
@@ -49,7 +50,7 @@ func TestAdminSignsInAndOut(t *testing.T) {
 		t.Fatalf("sign in as an unknown user: %s %s", r.Status, r.Body)
 	}
 
-	r = c.Post("/api/v1/session", map[string]string{"username": "ana", "password": password})
+	r = c.Post("/api/v1/session", map[string]string{"username": "ana", "password": password, "recoveryCode": recoveryCode})
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("sign in: %s %s", r.Status, r.Body)
 	}
@@ -89,7 +90,7 @@ func TestAdminSignsInAndOut(t *testing.T) {
 func TestCrossSiteRequestsAreRefused(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	password := setUpFirstAdmin(t, hub, "ana")
+	password, _ := setUpFirstAdmin(t, hub, "ana")
 	c := hub.Client(t)
 	r := c.DoWithHeaders(http.MethodPost, "/api/v1/session",
 		map[string]string{"username": "ana", "password": password},

@@ -28,6 +28,9 @@ type config struct {
 	HubHosts []string
 	// OLLINONE_CADDY_ADMIN: Unix socket of Caddy's admin API.
 	CaddyAdmin string
+	// OLLINONE_APP_HOLDS_DIR: where the Hub marks held Apps for Caddy.
+	// Empty on a Core whose compose.yaml is older than it.
+	AppHoldsDir string
 	// OLLINONE_CADDY_INTERNAL: where the Hub reaches Caddy's plain-HTTP
 	// server inside the Core, to check that a new App answers through its
 	// route and to send Apps Notices.
@@ -136,7 +139,7 @@ type config struct {
 	// ten minutes unless a test shortens it).
 	SetupTokenLifetime time.Duration
 	// OLLINONE_TUNNEL_REPAIR_AFTER: how long the Tunnel must be down
-	// before Tunnel Repair opens at the Core's own address and an Alert is
+	// before Ingress Repair opens over local HTTPS and an Alert is
 	// raised (a Go duration; five minutes unless a test shortens it).
 	TunnelRepairAfter time.Duration
 	// OLLINONE_BACKUP_KEY_FILE: the backup encryption key, made on first
@@ -179,6 +182,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		Listen:              get("OLLINONE_LISTEN", ":8080"),
 		HubHosts:            splitList(get("OLLINONE_HUB_HOSTS", "hub.home.arpa")),
 		CaddyAdmin:          get("OLLINONE_CADDY_ADMIN", "/run/caddy-admin/admin.sock"),
+		AppHoldsDir:         get("OLLINONE_APP_HOLDS_DIR", ""),
 		CaddyInternal:       get("OLLINONE_CADDY_INTERNAL", fmt.Sprintf("caddy:%d", router.InternalPort)),
 		Instance:            get("OLLINONE_INSTANCE", "ollinone"),
 		AppDomain:           get("OLLINONE_APP_DOMAIN", ""),

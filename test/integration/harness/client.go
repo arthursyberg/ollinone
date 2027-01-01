@@ -204,7 +204,14 @@ func (h *Hub) Local(t testing.TB) *Client {
 	// Caddy issues certificates asynchronously after accepting its config.
 	// Wait for a verified TLS handshake without retrying any setup writes.
 	config := &tls.Config{RootCAs: pool}
-	client := h.newClient(t, "https://"+h.HomeHost, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: config})
+	client := h.newClient(t, "https://"+h.HomeHost, &http.Transport{
+		DialContext: h.dial(&h.httpsAddr), TLSClientConfig: config,
+		// As every browser does. When Caddy takes a new config it drops the
+		// first request on an HTTP/1 connection opened before, such as one
+		// left over from the handshakes below; over HTTP/2 it says that the
+		// request was not processed.
+		ForceAttemptHTTP2: true,
+	})
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		resp, err := client.http.Get(client.base + "/api/v1/setup")
@@ -217,4 +224,13 @@ func (h *Hub) Local(t testing.TB) *Client {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// LocalAt is Local at another of the Hub's addresses, such as hub.URL while
+// Local access serves the Admin's domain at home.
+func (h *Hub) LocalAt(t testing.TB, base string) *Client {
+	t.Helper()
+	c := h.Local(t)
+	c.base = base
+	return c
 }

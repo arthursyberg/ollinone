@@ -1,13 +1,24 @@
 // Client for the Hub API (/api/v1). Every front-end action goes through it.
 
+import type { CreationJSON, RequestJSON } from "./lib/passkey";
+
 export interface User {
   username: string;
   role: "admin" | "user";
   legacyAdmin?: boolean;
+  /** Whether their authenticator app is set up. */
   secondFactor: boolean;
+  /** Whether they have a Passkey that works at this address. */
+  passkey: boolean;
+  /** Either of the two. Until then the Hub only lets them set one up. */
+  enrolled: boolean;
 }
 
-export interface UserInfo extends User {
+export interface UserInfo {
+  username: string;
+  role: "admin" | "user";
+  secondFactor: boolean;
+  passkey: boolean;
   createdAt: string;
   lastSignInAt: string | null;
 }
@@ -60,7 +71,27 @@ export interface SignInRequest {
   username: string;
   password: string;
   code?: string;
+  /** The token of a sign-in link an Admin made. */
+  link?: string;
   recoveryCode?: string;
+}
+
+export interface Passkey {
+  id: number;
+  name: string;
+  domain: string;
+  /** Whether it works at this address. */
+  here: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** What finishing first-run setup hands out: links for each login's first sign-in elsewhere. */
+export interface SetupDone {
+  user: User;
+  personalLink: Link;
+  /** Present when the Hub is not served at the address setup ran at. */
+  adminLink?: Link;
 }
 
 /** What a sign-in that an App started is for; see internal/api/app_sign_in.go. */
@@ -73,8 +104,9 @@ export interface AppSignInQuestion {
 export interface SignedIn {
   user: User;
   // Present when the Recovery Kit's emergency code was used: its
-  // replacement, shown only once.
+  // replacement, shown only once and in force once typed back.
   recoveryKit?: RecoveryKit & { recoveryCode: string };
+  kitToken?: string;
 }
 
 /** A published application the tunnel needs in the Cloudflare dashboard. */
@@ -325,12 +357,24 @@ export interface TunnelChange {
   error?: string;
 }
 
-/** Tunnel Repair, at the Core's own address; see internal/api/tunnel_repair.go. */
+/** Tunnel Repair, at local HTTPS; see internal/api/tunnel_repair.go. */
 export interface TunnelRepairStatus {
   open: boolean;
+  /** Whether Home Network access is on. */
+  local?: boolean;
+  /** Where this was asked: at the Core's own address there is only the way to localUrl. */
+  door?: "core" | "local";
+  localUrl?: string;
   domain?: string;
   hubUrl?: string;
   change?: TunnelChange;
+}
+
+/** Home Network access once a repair turned it on; see internal/api/ingress_repair.go. */
+export interface LocalRepaired {
+  hubUrl: string;
+  /** The names to point at the Core at home. */
+  hostnames: string[];
 }
 
 /** The Repair Key: the one SSH key that may log in to the Core; see internal/api/ssh_key.go. */
@@ -452,7 +496,7 @@ export const api = {
   startSetup: (username: string, password: string, personalUsername: string, personalPassword: string) =>
     call<SetupStarted>("POST", "/setup", { username, password, personalUsername, personalPassword }),
   completeSetup: (setupToken: string, recoveryCode: string) =>
-    call<{ user: User }>("POST", "/setup/complete", { setupToken, recoveryCode }),
+    call<SetupDone>("POST", "/setup/complete", { setupToken, recoveryCode }),
   setupLocal: () => call<SetupStatus>("POST", "/setup/local"),
   setupTunnel: (token: string, local: boolean) => call<SetupStatus>("POST", "/setup/tunnel", { token, local }),
   setupDomain: (domain: string) => call<SetupStatus>("POST", "/setup/domain", { domain }),
@@ -465,6 +509,11 @@ export const api = {
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
   signIn: (req: SignInRequest) => call<SignedIn>("POST", "/session", req),
+  confirmRecoveryCode: (kitToken: string, recoveryCode: string) =>
+    call<void>("POST", "/session/recovery-code", { kitToken, recoveryCode }),
+  startPasskeySignIn: () => call<{ challenge: string; options: RequestJSON }>("POST", "/session/passkey/options"),
+  passkeySignIn: (answer: { challenge: string; credential: unknown }) =>
+    call<{ user: User }>("POST", "/session/passkey", answer),
   signOut: () => call<void>("DELETE", "/session"),
 
   join: (token: string, username: string, password: string) =>
@@ -477,12 +526,21 @@ export const api = {
   startSecondFactor: () => call<{ secret: string; uri: string }>("POST", "/me/second-factor"),
   confirmSecondFactor: (code: string) => call<void>("POST", "/me/second-factor/confirm", { code }),
   turnOffSecondFactor: (code: string) => call<void>("DELETE", "/me/second-factor", { code }),
+  passkeys: () =>
+    call<{ passkeys: Passkey[]; domain: string; temporaryDomain: boolean }>("GET", "/me/passkeys"),
+  startPasskey: (acceptTemporaryDomain: boolean) =>
+    call<{ challenge: string; options: CreationJSON }>("POST", "/me/passkeys/options", { acceptTemporaryDomain }),
+  finishPasskey: (answer: { challenge: string; credential: unknown; name: string }) =>
+    call<Passkey>("POST", "/me/passkeys", answer),
+  removePasskey: (id: number) => call<void>("DELETE", `/me/passkeys/${id}`),
   sessions: () => call<{ sessions: SessionInfo[] }>("GET", "/me/sessions"),
   revokeSession: (id: number) => call<void>("DELETE", `/me/sessions/${id}`),
 
   users: () => call<{ users: UserInfo[] }>("GET", "/users"),
   createPasswordReset: (username: string) =>
     call<Link>("POST", `/users/${encodeURIComponent(username)}/password-reset`),
+  createSignInLink: (username: string) =>
+    call<Link>("POST", `/users/${encodeURIComponent(username)}/sign-in-link`),
   resetSecondFactor: (username: string) => call<void>("DELETE", `/users/${encodeURIComponent(username)}/second-factor`),
   deleteUser: (username: string) => call<UserDeletion>("DELETE", `/users/${encodeURIComponent(username)}`),
   userDeletions: () => call<{ deletions: UserDeletion[] }>("GET", "/user-deletions"),
@@ -504,6 +562,7 @@ export const api = {
   tunnelRepair: () => call<TunnelRepairStatus>("GET", "/tunnel-repair"),
   repairTunnel: (recoveryCode: string, token: string, domain: string) =>
     call<{ change: TunnelChange }>("POST", "/tunnel-repair", { recoveryCode, token, domain }),
+  repairLocal: (recoveryCode: string) => call<LocalRepaired>("POST", "/ingress-repair/local", { recoveryCode }),
 
   /** hostManaged: OllinOne shares this machine, and takes no Repair Key. */
   repairKey: () => call<{ key: RepairKey | null; hostManaged?: boolean }>("GET", "/ssh-key"),

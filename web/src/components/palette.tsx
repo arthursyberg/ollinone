@@ -65,7 +65,7 @@ function useLines(): Line[] {
   const navigate = useNavigate();
   return React.useMemo(() => {
     const apps = mine.state === "loaded" ? mine.data : [];
-    const manages = user.role === "admin" && user.secondFactor;
+    const manages = user.role === "admin" && user.enrolled;
     const iconOf = (a: { id: string; name: string; icon: string }) => (
       <AppIcon name={a.name} src={a.icon} tone={appTone(statuses.get(a.id))} className="size-9" />
     );

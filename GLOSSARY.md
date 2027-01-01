@@ -25,7 +25,7 @@ A problem with a **Hub** that an **Admin** should know about, such as an **App**
 _Avoid_: Notification, warning, incident
 
 **Home Network**:
-The addresses a household's own devices use at home. First-run setup starts only from the **Home Network**, **Tunnel Repair** is only offered on it, and the **Repair Key** only works from it. A connection that comes through the **Tunnel** is never from the **Home Network**, whatever address it shows.
+The addresses a household's own devices use at home. First-run setup starts only from the **Home Network**, **Ingress Repair** is only offered on it, and the **Repair Key** only works from it. A connection that comes through the **Tunnel** is never from the **Home Network**, whatever address it shows.
 _Avoid_: LAN, local network, intranet
 
 **Repair Key**:
@@ -38,8 +38,16 @@ An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see 
 **Local access**:
 HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
 
+**Ingress**:
+A way devices reach a **Hub** and its **Apps**: **Local access** or the **Tunnel**. A remote **Ingress** works away from home too.
+_Avoid_: Entry point, connection, route
+
+**Ingress Repair**:
+Getting back into a **Hub** once every remote **Ingress** is down, from a page over local HTTPS that appears only then, only on the **Home Network**, and only for the recovery code from the **Recovery Kit**. It offers **Tunnel Repair**, or turns on **Local access**.
+_Avoid_: Recovery mode, fallback access
+
 **Tunnel Repair**:
-Giving a **Hub** a new tunnel token while its **Tunnel** is down and nobody can reach it, from a page at the **Core**'s own address that appears only then, only on the home network, and only for the recovery code from the **Recovery Kit**.
+The **Ingress Repair** that gives a **Hub** a new tunnel token.
 _Avoid_: Recovery mode, reconnect, fallback access
 
 ## People
@@ -51,6 +59,14 @@ _Avoid_: Account, member
 **Admin**:
 The one operator login that manages a configured **Hub** and its **Apps**. It can open App configuration under `/admin`. Personal records and exports require a separate **User** login. On upgrade, the chosen former Admin verifies the **Recovery Kit** and creates that separate operator login. All former Admin logins become personal **Users**.
 _Avoid_: Owner, superuser
+
+**Passkey**:
+A sign-in kept on a **User**'s device and unlocked with its PIN, fingerprint or face, with no password to type. It works only at the **Hub** address where it was registered. The fallback is a password plus a code from an authenticator app; a password alone never signs anyone in.
+_Avoid_: Security key, biometric login, WebAuthn credential
+
+**Sign-in Link**:
+A one-time link an **Admin** hands to a **User** who has neither a **Passkey** nor an authenticator app, or lost them. With the **User**'s password it lets them in once, to set up a new one.
+_Avoid_: Magic link, enrollment link, recovery link
 
 **Restriction**:
 An **Admin**'s choice that only the **Users** they name may open an **App**. Every other **User** doesn't see the **App** on their home screen and is refused when signing in to it. Without one, every **User** may open every **App**. Kept with the **App Data**, so it holds again if the **App** is **Uninstalled** and installed again, and goes with a **Purge**.
@@ -120,7 +136,7 @@ Removing an **App** from a **Hub**. The **Hub** keeps its **App Data**, secrets,
 _Avoid_: Remove, delete
 
 **Recovery Kit**:
-The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Tunnel Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored.
+The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Ingress Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored.
 _Avoid_: Backup key, recovery code, recovery sheet
 
 **Backup Destination**:

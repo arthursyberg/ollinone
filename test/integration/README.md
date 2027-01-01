@@ -40,12 +40,17 @@ package integration
 func TestSomething(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)                 // fresh Hub stack with its Tunnel, torn down after the test
-	admin := hub.Client(t)                  // a browser through the Tunnel, with its own cookie jar
-	setUpFirstAdmin(t, hub, "ana")          // helper in session_test.go
-	r := admin.Post("/api/v1/session", map[string]string{"username": "ana", "password": "..."})
+	admin := signedInAdmin(t, hub)          // first-run setup, with an authenticator app
+	bo := invite(t, hub, admin, "bo", "bo's long password")
+	r := bo.Get("/api/v1/apps")
 	if r.StatusCode != http.StatusOK { t.Fatalf("%s %s", r.Status, r.Body) }
 }
 ```
+
+A password alone never signs anyone in. `signedInClient` and `signInAs`
+(`users_helpers_test.go`) sign a User in again with the authenticator app the
+test set up for them, and `addAuthenticatorDevice` (`passkey_test.go`) gives a
+browser page a virtual device for Passkeys.
 
 What the harness gives you (`test/integration/harness`):
 
@@ -62,7 +67,8 @@ What the harness gives you (`test/integration/harness`):
   (default `hub.home.arpa`), `harness.WithDomain(domain)` and
   `harness.WithTunnelToken(harness.TunnelTokenFor(id, secret))` change the
   domain and token those steps type and paste (`hub.Domain` is the domain),
-  and `harness.WithoutTunnel()` stops at the first step of setup.
+  `harness.WithoutTunnel()` stops at the first step of setup, and
+  `harness.WithoutLocalAccess()` chooses the Tunnel alone.
 - `hub.Client(t)` is an edge client: it plays Cloudflare's edge, sending every
   request (for any name) over plain HTTP to Caddy's Tunnel listener with
   `Cf-Connecting-Ip` set, while keeping `https://` addresses so cookies and
@@ -78,10 +84,11 @@ What the harness gives you (`test/integration/harness`):
   `hub.MovedTo(domain)` records the move once it is verified, so `hub.URL`,
   new edge clients and the wait after a restart follow it.
 - `hub.Home(t)` is a client at the Core's own address over plain HTTP, from
-  the home network. Use it to enroll or start Tunnel Repair.
+  the home network. Use it to enroll, or to see whether Ingress Repair is open.
 - `hub.Local(t)` downloads this Core’s public root into an isolated certificate pool
   and verifies Caddy’s HTTPS certificate for the Hub and every App. This avoids
-  any changes to host DNS or system trust.
+  any changes to host DNS or system trust. `hub.LocalAt(t, hub.URL)` does so at
+  the Hub's address under the domain.
 - `hub.Inside(t)` plays an App's server inside the Core: plain HTTP to
   Caddy's listener there (`http://<hub.HomeHost>:8082`, which a Core never
   publishes), where the Hub serves only its OpenID Connect issuer.

@@ -18,7 +18,10 @@ All three options offer Hub Restore before creating accounts.
   (Caddy joins every App's network, and its admin API has no
   authentication, so it must not listen on a network.) Everything else
   (its servers and routes) is pushed by the Hub through Caddy's admin API (`POST /load` with the full config, built from Hub state)
-  on every Hub start and whenever an App is installed.
+  on every Hub start and whenever an App is installed. Each load replaces
+  Caddy's servers and can drop a request that arrives meanwhile, so what
+  changes while people work does not go through it: an App is held by a file
+  in the `app-holds` volume, which Caddy only reads (ADR 0025).
 - **Apps** are started by the Hub through the Docker socket, which is mounted
   into the Hub. Each App gets its own network, joined by its containers,
   Caddy and PostgreSQL, and is served at `https://<app>.<domain>` on the selected routes. Inside the Core, the Hub reaches every App (health checks, Notices),
@@ -102,7 +105,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_CLOUDFLARED_IMAGE` | a pinned `cloudflare/cloudflared` | The cloudflared image the Hub runs for the Tunnel. |
 | `OLLINONE_TUNNEL_CHECK_TIMEOUT` | `30s` | How long a new Cloudflare Tunnel may take to connect before the Hub gives up and saves nothing. |
 | `OLLINONE_SETUP_TOKEN_LIFETIME` | `10m` | How long the one-time link that carries the Admin's browser to the local HTTPS setup page works during first-run setup, and how long a change of token or domain, from settings or Tunnel Repair, waits for a browser to reach the Hub before everything goes back. |
-| `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Tunnel Repair at the Core's own address, on the home network. |
+| `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Ingress Repair over local HTTPS, on the home network. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup before it raises an Alert. |
 | `OLLINONE_NOTICE_RETRY_MIN` | `30s` | How long the Hub waits before sending an App a notice it did not acknowledge again; the wait doubles at each failure, up to an hour. |
@@ -169,6 +172,19 @@ Cloudflare and needs no published port. Cloudflare sends every request for
 `http://caddy:8081`, which is never published. Nothing turns the Tunnel
 off. Remove the cloudflared container before `docker compose down`, or the
 network cannot be removed.
+
+## When nobody can reach the Hub
+
+Once the Tunnel has been down for `OLLINONE_TUNNEL_REPAIR_AFTER`, open
+`http://<Core IP>/tunnel-repair` at home. It leads to
+`https://hub.home.arpa/tunnel-repair`, which a device can open once it finds
+that name and trusts the Core, as in local setup above. Only there, type the
+recovery code from the Recovery Kit: it can reset the Admin, so the Hub refuses
+it over plain HTTP. Local HTTPS needs port 443, which a Core installed before
+local access publishes only after `core/upgrade/upgrade.sh`. Either give the Tunnel a new token, or turn on local access,
+which needs neither the internet nor Cloudflare. Then point `hub.<domain>` and
+`*.<domain>` at the Core in the router's local DNS and trust the Core on each
+device, as above. Local access stays on once the Tunnel is back.
 
 ## The home network
 

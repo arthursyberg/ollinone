@@ -2,6 +2,11 @@ package router
 
 import (
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -249,5 +254,86 @@ func TestAppsWhoseIDsDifferOnlyInPunctuationGetTheirOwnRouteIDs(t *testing.T) {
 			t.Errorf("two routes have the @id %s", m[1])
 		}
 		seen[m[1]] = true
+	}
+}
+
+// Loading a config drops requests that arrive meanwhile, so holding an App
+// and releasing it must leave Caddy's config as it is.
+func TestHoldingAnAppLeavesCaddysConfigAlone(t *testing.T) {
+	dir := t.TempDir()
+	holds := filepath.Join(dir, "holds")
+	if err := os.Mkdir(holds, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", filepath.Join(dir, "admin.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var loaded []string
+	go http.Serve(l, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		loaded = append(loaded, string(raw))
+	}))
+	r := New(Config{CaddyAdmin: l.Addr().String(), HoldsDir: holds, HubHosts: []string{"hub.home.arpa"}, HubUpstream: "hub:8080"})
+	held := notes
+	held.Held = true
+	marked := func() bool {
+		_, err := os.Stat(filepath.Join(holds, notes.AppID))
+		return err == nil
+	}
+	for i, app := range []AppRoute{notes, held, held, notes} {
+		if err := r.Sync(t.Context(), "hub.example.com", []AppRoute{app}); err != nil {
+			t.Fatal(err)
+		}
+		if marked() != app.Held {
+			t.Fatalf("sync %d: App held = %v, marked for Caddy = %v", i, app.Held, marked())
+		}
+		if loaded[i] != loaded[0] {
+			t.Fatalf("sync %d changed Caddy's config:\n%s\nwas\n%s", i, loaded[i], loaded[0])
+		}
+	}
+	// An App removed while held leaves no mark for a later one.
+	if err := r.Sync(t.Context(), "hub.example.com", []AppRoute{held}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Sync(t.Context(), "hub.example.com", nil); err != nil || marked() {
+		t.Fatalf("a removed App is still marked as held (%v)", err)
+	}
+}
+
+// At every door the holding page comes before the App, for the same
+// requests; only the Hub's own health check goes ahead of it.
+func TestAMarkedAppShowsItsHoldingPageAtEveryDoor(t *testing.T) {
+	r := New(Config{HoldsDir: "/run/holds", HubHosts: []string{"hub.home.arpa"}, HubUpstream: "hub:8080"})
+	raw, err := json.Marshal(r.caddyConfig("hub.example.com", []AppRoute{notes}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct{ Routes []json.RawMessage }
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, door := range []string{"local", "tunnel", "internal"} {
+		page := false
+		for _, raw := range out.Apps.HTTP.Servers[door].Routes {
+			route := string(raw)
+			switch {
+			case strings.Contains(route, `"file":{"root":"/run/holds","try_files":["`+notes.AppID+`"]}`) && strings.Contains(route, `"status_code":503`):
+				page = true
+			case strings.Contains(route, `"match":[{"header":{"`+probeHeader+`":["`+r.probe) && door == "internal":
+			case strings.Contains(route, notes.Upstream) && !page:
+				t.Errorf("the %s door reaches the App ahead of its holding page: %s", door, route)
+			}
+		}
+		if !page {
+			t.Errorf("the %s door has no holding page", door)
+		}
 	}
 }

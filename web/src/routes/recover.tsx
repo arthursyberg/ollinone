@@ -47,8 +47,8 @@ export function RecoverPage() {
           confirm={async (typed) => {
             const { user } = await api.completeRecovery(started.recoveryToken, typed);
             signedIn(user);
-            // An Admin can do nothing before turning on a second factor.
-            navigate("/security", { replace: true });
+            // The Hub asks for a Passkey or an authenticator app next.
+            navigate("/", { replace: true });
           }}
         />
       </FlowScreen>

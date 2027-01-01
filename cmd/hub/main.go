@@ -96,6 +96,7 @@ func run(log *slog.Logger) error {
 		LocalHost:     cfg.HubName,
 		LocalAccess:   func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
 		CaddyAdmin:    cfg.CaddyAdmin,
+		HoldsDir:      cfg.AppHoldsDir,
 		HubHosts:      cfg.HubHosts,
 		HomeRanges:    home.Ranges(),
 		HubUpstream:   cfg.HubUpstream,
@@ -166,6 +167,7 @@ func run(log *slog.Logger) error {
 			}
 			return rt.SetTrialHub(ctx, tunnel.HubHost(domain))
 		},
+		ServeLocal: rt.Reload,
 		Apply: func(ctx context.Context, domain string) error {
 			if err := oidc.SetHubURL(hubURL(cfg.HubName, domain)); err != nil {
 				return err
