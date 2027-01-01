@@ -244,10 +244,25 @@ func TestRecoveryKitCodeGetsAnAdminPastALostSecondFactor(t *testing.T) {
 		t.Fatalf("recovery did not reset the same Admin: %+v", signed.User)
 	}
 	wantError(t, "Admin screens before a new second factor", c.Get("/api/v1/users"), http.StatusForbidden, "second_factor_required")
+
+	// She closed the browser before writing the new code down. The printed
+	// one still gets her in, and is used up once she types the new one back.
+	c = hub.Client(t)
+	r = signIn(c, map[string]string{"username": "ana", "password": admin.password, "recoveryCode": admin.recoveryCode})
+	wantStatus(t, "sign in with the recovery code again", r, http.StatusOK)
+	unsaved := signed
+	r.JSON(t, &signed)
+	wantError(t, "the code nobody saved", signIn(hub.Client(t), map[string]string{"username": "ana", "password": admin.password,
+		"recoveryCode": unsaved.RecoveryKit.RecoveryCode}), http.StatusUnauthorized, "bad_second_factor")
+	confirm := func(c *harness.Client, code string) *harness.Response {
+		return c.Post("/api/v1/session/recovery-code", map[string]string{"kitToken": signed.KitToken, "recoveryCode": code})
+	}
+	wantError(t, "a User confirms the code", confirm(bo, signed.RecoveryKit.RecoveryCode), http.StatusConflict, "recovery_not_started")
+	wantError(t, "typing the old code back", confirm(c, admin.recoveryCode), http.StatusUnprocessableEntity, "recovery_kit_not_confirmed")
+	wantStatus(t, "typing the new code back", confirm(c, signed.RecoveryKit.RecoveryCode), http.StatusNoContent)
 	turnOnSecondFactor(t, c)
 	wantStatus(t, "Admin screens with a new second factor", c.Get("/api/v1/users"), http.StatusOK)
 
-	// The old code is used up; the replacement works.
 	r = signIn(hub.Client(t), map[string]string{"username": "ana", "password": admin.password, "recoveryCode": admin.recoveryCode})
 	wantError(t, "reuse the old recovery code", r, http.StatusUnauthorized, "bad_second_factor")
 	r = signIn(hub.Client(t), map[string]string{"username": "ana", "password": admin.password, "recoveryCode": signed.RecoveryKit.RecoveryCode})

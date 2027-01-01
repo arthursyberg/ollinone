@@ -50,9 +50,8 @@ type Session struct {
 }
 
 // RecoveryKit is the set of emergency keys the Admin keeps outside the Hub.
-// Identity fills in the Admin recovery code; the API adds the disk's
-// recovery key left by the Core installer, and the Backup module will add
-// the backup encryption key.
+// Identity fills in the Admin recovery code; the API adds the backup key
+// and, where the Core manages disk encryption, the disk's recovery key.
 type RecoveryKit struct {
 	RecoveryCode string
 }
@@ -258,11 +257,11 @@ type Credentials struct {
 }
 
 // SignedIn is a successful sign-in. When the Admin got in with the
-// Recovery Kit's emergency code, that code is used up: NewRecoveryCode
-// replaces it, and is shown only this once.
+// Recovery Kit's emergency code, NewKit holds the code to replace it with,
+// shown only this once and in force after CompleteNewKit.
 type SignedIn struct {
 	Session
-	NewRecoveryCode string
+	NewKit *PendingKit
 }
 
 // SignIn checks a User's password and a second step, and starts a session.
@@ -297,11 +296,11 @@ func (s *Service) SignIn(ctx context.Context, c Credentials) (SignedIn, error) {
 		u.SecondFactor = secret != nil
 		switch {
 		case c.RecoveryCode != "":
-			code, err := useRecoveryCode(ctx, tx, u, c.RecoveryCode)
+			kit, err := useRecoveryCode(ctx, tx, u, c.RecoveryCode)
 			if err != nil {
 				return err
 			}
-			out.NewRecoveryCode = code
+			out.NewKit = &kit
 			u.SecondFactor = false
 		case c.Link != "":
 			if err := useSignInLink(ctx, tx, u.ID, c.Link); err != nil {

@@ -83,6 +83,7 @@ type userListing struct {
 
 type signInResponse struct {
 	sessionInfo
+	KitToken    string `json:"kitToken"`
 	RecoveryKit *struct {
 		RecoveryCode string `json:"recoveryCode"`
 	} `json:"recoveryKit"`

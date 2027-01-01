@@ -143,43 +143,43 @@ func (s *Service) recordWrongCode(ctx context.Context, username string) error {
 
 // useRecoveryCode lets an Admin who lost their Passkey and authenticator
 // app in with the Recovery Kit's emergency code (150 random bits, so
-// guessing it is hopeless without a counter). The code is then used up and
-// replaced, and everything the Admin signed in with is forgotten.
-func useRecoveryCode(ctx context.Context, tx pgx.Tx, u User, code string) (string, error) {
+// guessing it is hopeless without a counter), and forgets everything they
+// signed in with. It offers a new code. The one used keeps working until
+// the new one is typed back, or someone who closed the browser before
+// writing it down would be left with only a password.
+func useRecoveryCode(ctx context.Context, tx pgx.Tx, u User, code string) (PendingKit, error) {
 	if u.Role != RoleAdmin {
-		return "", ErrBadSecondFactor
+		return PendingKit{}, ErrBadSecondFactor
 	}
 	var stored []byte
 	err := tx.QueryRow(ctx, `SELECT code_hash FROM admin_recovery_code FOR UPDATE`).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrBadSecondFactor
+		return PendingKit{}, ErrBadSecondFactor
 	}
 	if err != nil {
-		return "", err
+		return PendingKit{}, err
 	}
 	if !equalHash(tokenHash(normalizeRecoveryCode(code)), stored) {
-		return "", ErrBadSecondFactor
+		return PendingKit{}, ErrBadSecondFactor
 	}
-	next := newRecoveryCode()
-	if _, err := tx.Exec(ctx, `UPDATE admin_recovery_code SET code_hash = $1, created_at = now()`,
-		tokenHash(normalizeRecoveryCode(next))); err != nil {
-		return "", err
+	if err := removeSecondFactors(ctx, tx, u.ID); err != nil {
+		return PendingKit{}, err
 	}
-	if err := forgetSecondSteps(ctx, tx, u.ID); err != nil {
-		return "", err
-	}
-	return next, nil
+	return createPendingKit(ctx, tx, u, nil)
 }
 
-// forgetSecondSteps removes a User's Passkeys and authenticator app, and
-// signs them out everywhere: a session left on a lost device could
-// otherwise register a Passkey of its own.
-func forgetSecondSteps(ctx context.Context, tx pgx.Tx, userID int64) error {
+// removeSecondFactors forgets everything but the password that could sign
+// a User in: their Passkeys, authenticator app and sign-in link. It also
+// signs them out everywhere, as a session left on a lost device could
+// register a Passkey of its own.
+func removeSecondFactors(ctx context.Context, tx pgx.Tx, userID int64) error {
 	if _, err := tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, userID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM passkeys WHERE user_id = $1`, userID); err != nil {
-		return err
+	for _, table := range []string{"passkeys", "sign_in_links"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
 	}
 	return signOutEverywhere(ctx, tx, userID)
 }

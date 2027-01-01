@@ -192,7 +192,7 @@ func (s *Service) ResetSecondFactor(ctx context.Context, username string) error 
 			WHERE username = $1 AND role = 'user' AND deleted_at IS NULL FOR UPDATE`, username).Scan(&userID); err != nil {
 			return err
 		}
-		return forgetSecondSteps(ctx, tx, userID)
+		return removeSecondFactors(ctx, tx, userID)
 	})
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err

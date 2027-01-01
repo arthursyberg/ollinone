@@ -7,6 +7,7 @@
 //
 //	GET  /healthz              200 once its PostgreSQL and Redis databases answer
 //	GET  /notes, POST /notes   list notes, add {"text": "...", "owner": "<subject>", "shared": true}
+//	POST /notes/later?seconds=n  have PostgreSQL itself add a note n seconds from now
 //	GET  /notes/owners         every note with its owner and whether it is shared
 //	POST /ollinone/notices     Core notices, such as User Deletion (see notices.go)
 //	GET  /whoami               the database and role it is connected as
@@ -194,6 +195,20 @@ func main() {
 		}
 		log.Printf("added note %.40q", in.Text)
 		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("POST /notes/later", func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.URL.Query().Get("seconds"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// One statement, so its backend writes even if the App is gone.
+		go func() {
+			_, err := db.Exec(context.Background(), fmt.Sprintf(
+				`DO $$ BEGIN PERFORM pg_sleep(%d); INSERT INTO notes (text) VALUES ('written late'); END $$`, n))
+			log.Printf("the late note: %v", err)
+		}()
+		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("POST /sick", func(w http.ResponseWriter, _ *http.Request) {
 		sick.Store(true)

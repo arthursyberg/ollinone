@@ -24,6 +24,11 @@ just joined, and to the Admin straight after first-run setup. Setup hands out
 a Sign-in Link for the personal User, and one for the Admin when the Hub is
 served only through the Tunnel, where the setup session does not reach.
 
+If that browser is closed before a second step is set up, the same proof has to
+work again. So a recovery code stays valid until its replacement is typed back,
+also when it is used at sign-in with the password. The Admin can make another
+Sign-in Link at any time.
+
 The last second step cannot be removed. Resetting a User who lost a device,
 or using the recovery code, forgets every Passkey and authenticator app of
 theirs and ends all their sessions. A session left on a lost device could

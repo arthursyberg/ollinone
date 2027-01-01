@@ -24,6 +24,7 @@ const AppsPage = lazyScreen(() => import("@/routes/apps"), "AppsPage");
 const BackupsPage = lazyScreen(() => import("@/routes/backups-page"), "BackupsPage");
 const EnrollPage = lazyScreen(() => import("@/routes/enroll"), "EnrollPage");
 const JoinPage = lazyScreen(() => import("@/routes/join"), "JoinPage");
+const RecoverPage = lazyScreen(() => import("@/routes/recover"), "RecoverPage");
 const RecoveryKitPage = lazyScreen(() => import("@/routes/recovery-kit"), "RecoveryKitPage");
 const ResetPasswordPage = lazyScreen(() => import("@/routes/join"), "ResetPasswordPage");
 const RestrictionsPage = lazyScreen(() => import("@/routes/restrictions"), "RestrictionsPage");
@@ -58,6 +59,7 @@ function App() {
           </SignedIn>
         }
       />
+      <Route path="/recover" element={<RecoverPage />} />
       <Route path="/join" element={<JoinPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/tunnel-repair" element={<TunnelRepairPage />} />

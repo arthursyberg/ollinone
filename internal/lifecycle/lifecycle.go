@@ -144,6 +144,8 @@ type Lifecycle struct {
 	// mu serialises installs, recovery and re-addressing, so the routes
 	// pushed to Caddy always match the apps table.
 	mu sync.Mutex
+	// running holds a *sync.Mutex per App id (see lockRunning).
+	running sync.Map
 	// Retry publication if Docker or Caddy failed after the database commit.
 	routesDirty bool
 	// domain is the Tunnel's domain, or "" before setup has it.
@@ -409,7 +411,8 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := l.db.Query(ctx, `SELECT id, host, upstream, state = 'installed' AND NOT replaying FROM apps
+	rows, err := l.db.Query(ctx, `SELECT id, name, host, upstream, state = 'installed' AND NOT replaying,
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id) FROM apps
 		WHERE state = 'installed' OR id = $1 ORDER BY id`, installing)
 	if err != nil {
 		return err
@@ -418,11 +421,11 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 		var a router.AppRoute
 		var upstream string
 		var public bool
-		if err := r.Scan(&a.AppID, &a.Host, &upstream, &public); err != nil {
+		if err := r.Scan(&a.AppID, &a.Name, &a.Host, &upstream, &public, &a.Held); err != nil {
 			return a, err
 		}
 		a.InternalOnly = !public
-		if public {
+		if public || a.Held {
 			a.TunnelHost = l.tunnelHost(a.Host)
 		}
 		container, port, err := net.SplitHostPort(upstream)

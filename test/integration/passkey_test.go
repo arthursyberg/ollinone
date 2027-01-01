@@ -274,9 +274,6 @@ func TestAdminWithOnlyAPasskeyRecoversWithTheKit(t *testing.T) {
 	const password = "a long admin password"
 	r := signIn(hub.Client(t), map[string]string{"username": "ana", "password": password, "recoveryCode": recoveryCode})
 	wantStatus(t, "sign in with the Recovery Kit", r, http.StatusOK)
-	var signed signInResponse
-	r.JSON(t, &signed)
-
 	b := hub.Browser(t)
 	b.Resize(1280, 800)
 	for _, ck := range r.Cookies() {
@@ -297,7 +294,7 @@ func TestAdminWithOnlyAPasskeyRecoversWithTheKit(t *testing.T) {
 	typeSignIn(t, fresh, "ana", password)
 	clickRole(t, fresh, "button", "Admin: use the Recovery Kit")
 	waitForRole(t, fresh, "textbox", "Recovery code")
-	fillAndSubmit(t, fresh, map[string]string{`input[name="recoveryCode"]`: signed.RecoveryKit.RecoveryCode}, `button[type="submit"]`)
+	fillAndSubmit(t, fresh, map[string]string{`input[name="recoveryCode"]`: recoveryCode}, `button[type="submit"]`)
 	waitForFlowText(t, fresh, "Your new recovery code")
 	var code string
 	fresh.Eval(`document.querySelector('.font-mono').innerText.trim()`, &code)
@@ -313,6 +310,36 @@ func TestAdminWithOnlyAPasskeyRecoversWithTheKit(t *testing.T) {
 	addAuthenticatorDevice(t, fresh)
 	clickRole(t, fresh, "button", "Add a Passkey")
 	waitForRole(t, fresh, "button", "Signed in as ana")
+
+	// Now everything is lost, the password too: the printed page alone
+	// recovers the Admin, and that Passkey goes with the rest.
+	const chosen = "chosen by the household"
+	recoverAdmin := func(code string) (*harness.Client, string) {
+		t.Helper()
+		c := hub.Client(t)
+		r := c.Post("/api/v1/recovery", map[string]string{"recoveryCode": code, "password": chosen})
+		wantStatus(t, "start recovery", r, http.StatusCreated)
+		var started kitResponse
+		r.JSON(t, &started)
+		wantStatus(t, "finish recovery", c.Post("/api/v1/recovery/complete", map[string]string{
+			"recoveryToken": started.RecoveryToken, "recoveryCode": started.RecoveryKit.RecoveryCode}), http.StatusOK)
+		wantError(t, "the Hub before a new second step", c.Get("/api/v1/me/sessions"), http.StatusForbidden, "second_factor_required")
+		return c, started.RecoveryKit.RecoveryCode
+	}
+	_, code = recoverAdmin(code)
+	fresh.Navigate("/sign-in")
+	clickRole(t, fresh, "button", "Sign in with a Passkey")
+	waitForFlowText(t, fresh, "that Passkey was not accepted")
+
+	// The browser was closed before a new second step was set up. The new
+	// password alone is no way in, and the saved code still is.
+	c := hub.Client(t)
+	wantError(t, "the new password alone", signIn(c, map[string]string{"username": "ana", "password": chosen}),
+		http.StatusUnauthorized, "recovery_code_required")
+	wantNoSession(t, "the new password alone", c)
+	again, _ := recoverAdmin(code)
+	turnOnSecondFactor(t, again)
+	wantStatus(t, "Admin screens after recovery", again.Get("/api/v1/users"), http.StatusOK)
 }
 
 func TestATemporaryAddressWarnsBeforeAPasskey(t *testing.T) {

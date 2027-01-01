@@ -71,6 +71,7 @@ func run(log *slog.Logger) error {
 		MaxAge:        cfg.BackupMaxAge,
 		TestEvery:     cfg.BackupTestEvery,
 		HostFolders:   cfg.BackupHostFolders,
+		UpdateReserve: cfg.UpdateReserve,
 	}
 	// A whole-Hub restore first-run setup started puts the Hub's state
 	// back now, before anything reads it; its Apps come back below.
@@ -239,6 +240,7 @@ func run(log *slog.Logger) error {
 		AppUpdates:          appupdates.New(db, shop, apps, backups, data, log),
 		Home:                home,
 		Proxies:             homenet.ResolvingProxies(cfg.TrustedProxies, time.Minute),
+		CoreManagesDisk:     cfg.CoreManagesDisk,
 		DiskRecoveryKeyFile: cfg.DiskRecoveryKeyFile,
 		SSHKey:              sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow),
 		Updates:             updateStatus,
