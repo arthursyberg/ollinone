@@ -70,6 +70,10 @@ type Change struct {
 	// rollback.
 	Restore  func(context.Context) error
 	BackupID string
+	// Done, if set, records the finished change. It commits together with
+	// the end of the hold, so a Hub that stops finds either both or
+	// neither; if it fails, the change has failed.
+	Done func(context.Context, pgx.Tx) error
 }
 
 // Replace moves the installed App to the version m describes, which must
@@ -87,7 +91,7 @@ type Change struct {
 //
 // changed reports whether the App was touched: when it is false, the old
 // version still runs as before. After a failure with changed true, the
-// App stays held, across restarts of the Hub, until a Replace with
+// App is stopped and stays held, across restarts of the Hub, until a Replace with
 // Restore succeeds (see Recovery). Replace carries on even if ctx is
 // cancelled once it starts.
 func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Manifest, c Change) (changed bool, err error) {
@@ -148,7 +152,7 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 		if recovering {
 			return false, err
 		}
-		return false, errors.Join(err, l.release(ctx, appID))
+		return false, errors.Join(err, l.release(ctx, appID, nil))
 	}
 	// Until changing is recorded, nothing of the App has changed.
 	unchanged := func(err error) (bool, error) {
@@ -180,14 +184,16 @@ func (l *Lifecycle) Replace(ctx context.Context, appID string, m *apppackage.Man
 		}
 	}
 	if err := l.swap(ctx, a, m, host, settings, manifest); err != nil {
-		return true, err
+		return true, errors.Join(err, l.stopWriters(ctx, appID))
 	}
-	err = l.release(ctx, appID)
+	if err := l.release(ctx, appID, c.Done); err != nil {
+		return true, errors.Join(err, l.stopWriters(ctx, appID))
+	}
 	if c.Restore != nil {
 		// A restore may bring back data of Users deleted since.
-		err = errors.Join(err, l.replay(ctx, appID))
+		return true, l.replay(ctx, appID)
 	}
-	return true, err
+	return true, nil
 }
 
 // swap replaces the stopped App's containers and route with those of m,

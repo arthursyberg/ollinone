@@ -14,8 +14,10 @@
 // the App as it was. Rolling the update back
 // restores that backup and starts the version it replaced again, so App
 // Data and version go back together. An update that fails to start is
-// rolled back the same way at once. An App whose update neither finished
-// nor was rolled back stays held, and Rollback brings it back.
+// rolled back the same way at once, and one the Hub stopped during is
+// rolled back when the Hub is back (Recover); either raises an Alert. An
+// App whose rollback fails stays held until Rollback, or the Hub's next
+// start, brings it back.
 //
 // A version whose data version is lower than that of the App's App Data
 // is never applied: it cannot read data a newer version wrote.
@@ -32,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/sources"
@@ -76,6 +79,9 @@ var (
 	ErrVersionChanged = errors.New("appupdates: the Source now offers another version than the one approved")
 	// ErrNoRollback means the App has no update to roll back.
 	ErrNoRollback = errors.New("appupdates: the App has no update to roll back")
+	// ErrRollbackChanged means that what a rollback returns the App to
+	// changed while the one asked for waited its turn.
+	ErrRollbackChanged = errors.New("appupdates: the App was updated or rolled back meanwhile")
 )
 
 // RefusedError means the new version's package failed the checker, or
@@ -109,6 +115,7 @@ type Apps interface {
 	Manifest(ctx context.Context, appID string) (*apppackage.Manifest, error)
 	Replace(ctx context.Context, appID string, m *apppackage.Manifest, c lifecycle.Change) (bool, error)
 	Recovery(ctx context.Context, appID string) (*lifecycle.Recovery, error)
+	Unfinished(ctx context.Context) ([]lifecycle.App, error)
 	PullImages(ctx context.Context, m *apppackage.Manifest) error
 }
 
@@ -130,6 +137,12 @@ type DataVersions interface {
 	DataBytes(ctx context.Context, appID string) (int64, error)
 }
 
+// Alerts is the list of problems as updates need it.
+type Alerts interface {
+	Raise(ctx context.Context, kind alerts.Kind, subject, message string) error
+	Clear(ctx context.Context, kind alerts.Kind, subject string) error
+}
+
 // Updates offers and applies App updates.
 type Updates struct {
 	db      *pgxpool.Pool
@@ -137,6 +150,7 @@ type Updates struct {
 	apps    Apps
 	backups Backups
 	data    DataVersions
+	alerts  Alerts
 	log     *slog.Logger
 
 	// mu serialises updates and rollbacks.
@@ -144,8 +158,8 @@ type Updates struct {
 }
 
 // New returns Updates.
-func New(db *pgxpool.Pool, shop Shop, apps Apps, backups Backups, data DataVersions, log *slog.Logger) *Updates {
-	return &Updates{db: db, shop: shop, apps: apps, backups: backups, data: data, log: log}
+func New(db *pgxpool.Pool, shop Shop, apps Apps, backups Backups, data DataVersions, al Alerts, log *slog.Logger) *Updates {
+	return &Updates{db: db, shop: shop, apps: apps, backups: backups, data: data, alerts: al, log: log}
 }
 
 // Offers lists the installed Apps with a newer version in their Source.
@@ -260,6 +274,22 @@ func (u *Updates) Update(ctx context.Context, appID, version string) (lifecycle.
 			}
 			snap = s
 			return s.ID, nil
+		}, Done: func(ctx context.Context, tx pgx.Tx) error {
+			if prev == nil {
+				return nil
+			}
+			raw, err := lifecycle.FormatManifest(prev)
+			if err == nil {
+				_, err = tx.Exec(ctx, `INSERT INTO app_updates (app_id, previous_version, previous_manifest, backup_id)
+					VALUES ($1, $2, $3, $4)
+					ON CONFLICT (app_id) DO UPDATE SET previous_version = excluded.previous_version,
+						previous_manifest = excluded.previous_manifest, backup_id = excluded.backup_id, updated_at = now()`,
+					appID, prev.Version, raw, snap.ID)
+			}
+			if err != nil {
+				return fmt.Errorf("appupdates: recording how to roll the update back: %w", err)
+			}
+			return nil
 		}})
 		return err
 	})
@@ -274,21 +304,15 @@ func (u *Updates) Update(ctx context.Context, appID, version string) (lifecycle.
 		} else {
 			failed.RollbackErr = u.restore(ctx, appID, prev, snap.ID)
 		}
+		if failed.RollbackErr == nil {
+			u.raise(ctx, appID, fmt.Sprintf("Updating %s to %s failed, so the Hub went back to %s, with its data as it was just before the update.",
+				prev.Name, next.Version, prev.Version))
+		}
 		return lifecycle.App{}, backup.Snapshot{}, failed
 	}
+	u.clear(ctx, appID)
 	keep := ""
 	if prev != nil {
-		raw, err := lifecycle.FormatManifest(prev)
-		if err == nil {
-			_, err = u.db.Exec(ctx, `INSERT INTO app_updates (app_id, previous_version, previous_manifest, backup_id)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (app_id) DO UPDATE SET previous_version = excluded.previous_version,
-					previous_manifest = excluded.previous_manifest, backup_id = excluded.backup_id, updated_at = now()`,
-				appID, prev.Version, raw, snap.ID)
-		}
-		if err != nil {
-			return lifecycle.App{}, snap, fmt.Errorf("appupdates: the App was updated, but recording how to roll it back failed: %w", err)
-		}
 		keep = snap.ID
 	}
 	// Only the backup before this update can be rolled back to now.
@@ -322,29 +346,78 @@ func (u *Updates) RollbackPoint(ctx context.Context, appID string) (*RollbackPoi
 // Rollback undoes the App's last update: it restores the backup taken
 // just before it, App Data and secrets together, and starts the version
 // the update replaced on it. For an App held since an update that did not
-// finish, that is the update it undoes.
+// finish, that is the update it undoes. If another update or rollback
+// that was under way changed what it would undo, it does nothing and
+// returns ErrRollbackChanged.
 func (u *Updates) Rollback(ctx context.Context, appID string) (lifecycle.App, error) {
 	ctx = context.WithoutCancel(ctx)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-
 	if _, err := u.installed(ctx, appID); err != nil {
 		return lifecycle.App{}, err
 	}
+	asked, askedBackup, err := u.goBackTo(ctx, appID)
+	if err != nil {
+		return lifecycle.App{}, err
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	prev, backupID, err := u.goBackTo(ctx, appID)
+	if errors.Is(err, ErrNoRollback) || err == nil && (prev.Version != asked.Version || backupID != askedBackup) {
+		return lifecycle.App{}, ErrRollbackChanged
+	}
 	if err != nil {
 		return lifecycle.App{}, err
 	}
 	if err := u.restore(ctx, appID, prev, backupID); err != nil {
 		return lifecycle.App{}, err
 	}
-	// An update that did not finish leaves the one before it on record,
-	// which can still be rolled back after this.
-	if _, err := u.db.Exec(ctx, `DELETE FROM app_updates WHERE app_id = $1 AND previous_version = $2 AND backup_id = $3`,
-		appID, prev.Version, backupID); err != nil {
-		return lifecycle.App{}, err
-	}
+	u.clear(ctx, appID)
 	return u.installed(ctx, appID)
+}
+
+// Recover rolls back the Apps whose update or rollback a stopped Hub left
+// unfinished, each to the version and App Data its hold names. One that
+// cannot be rolled back stays held, and the next start tries again. Run it
+// once, when the Hub starts; updates and rollbacks wait for it.
+func (u *Updates) Recover(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
+	// Holding mu, no update is under way: what is unfinished was left so.
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	apps, err := u.apps.Unfinished(ctx)
+	if err != nil {
+		u.log.Error("looking for Apps whose update did not finish", "err", err)
+		return
+	}
+	for _, a := range apps {
+		to, err := u.apps.Recovery(ctx, a.ID)
+		if err == nil && to == nil {
+			err = errors.New("the Hub did not keep the earlier version's package")
+		}
+		if err == nil {
+			u.log.Warn("rolling back an App whose update the Hub stopped during", "app", a.ID, "to", to.Manifest.Version)
+			err = u.restore(ctx, a.ID, to.Manifest, to.BackupID)
+		}
+		if err != nil {
+			u.log.Error("an App whose update did not finish stays shut: rolling it back failed", "app", a.ID, "err", err)
+			continue
+		}
+		u.raise(ctx, a.ID, fmt.Sprintf("The Hub stopped while %s was being updated or rolled back, so it went back to %s, with its data as it was just before that update.",
+			to.Manifest.Name, to.Manifest.Version))
+	}
+}
+
+// raise opens the Alert for an update the Hub rolled back by itself.
+func (u *Updates) raise(ctx context.Context, appID, message string) {
+	if err := u.alerts.Raise(ctx, alerts.AppUpdateRolledBack, appID, message); err != nil {
+		u.log.Error("raising the Alert for a rolled back App update", "app", appID, "err", err)
+	}
+}
+
+// clear closes that Alert.
+func (u *Updates) clear(ctx context.Context, appID string) {
+	if err := u.alerts.Clear(ctx, alerts.AppUpdateRolledBack, appID); err != nil {
+		u.log.Error("clearing the Alert for a rolled back App update", "app", appID, "err", err)
+	}
 }
 
 // goBackTo returns the version a rollback starts and the backup it restores.
@@ -370,15 +443,21 @@ func (u *Updates) goBackTo(ctx context.Context, appID string) (*apppackage.Manif
 }
 
 // restore puts the App's App Data back from the backup and starts
-// version prev on it.
+// version prev on it. The update this undoes can then no longer be rolled
+// back; the one before an update that did not finish still can.
 func (u *Updates) restore(ctx context.Context, appID string, prev *apppackage.Manifest, backupID string) error {
+	done := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM app_updates WHERE app_id = $1 AND previous_version = $2 AND backup_id = $3`,
+			appID, prev.Version, backupID)
+		return err
+	}
 	if backupID == "" {
-		_, err := u.apps.Replace(ctx, appID, prev, lifecycle.Change{Restore: func(context.Context) error { return nil }})
+		_, err := u.apps.Replace(ctx, appID, prev, lifecycle.Change{Restore: func(context.Context) error { return nil }, Done: done})
 		return err
 	}
 	return u.backups.RestoreThrough(ctx, backupID, appID,
 		func(ctx context.Context, appID string, _ apppackage.DataVersion, restore func(context.Context) error) error {
-			_, err := u.apps.Replace(ctx, appID, prev, lifecycle.Change{Restore: restore, BackupID: backupID})
+			_, err := u.apps.Replace(ctx, appID, prev, lifecycle.Change{Restore: restore, BackupID: backupID, Done: done})
 			return err
 		})
 }
