@@ -875,3 +875,30 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 	waitForFlowText(t, bRepairFinish, "The repair did not finish")
 	checkAllViewports(t, bRepairFinish, "repair_finish_failed")
 }
+
+func TestMissingHistoryReviewScreen(t *testing.T) {
+	t.Parallel()
+	h := harness.Start(t, harness.WithoutTunnel())
+	b := h.Browser(t)
+	stubFetch(t, b, `
+	if (url.endsWith("/api/v1/setup/restore")) {
+		const body = JSON.parse(init.body);
+		if (body.backup === "abc123" && body.review?.alex === "erase") {
+			return Response.json({error:{code:"test_complete",message:"Decision received"}},{status:409});
+		}
+		return Response.json({error:{code:"restore_review",message:"Review required"},backup:"abc123",backupTakenAt:"2025-01-01T12:00:00Z",historyAt:null,users:["alex"]},{status:409});
+	}
+	return origFetch(input,init);`)
+	b.NavigateURL("https://" + h.HomeHost + "/setup")
+	waitForFlowText(t, b, "Use Home Network only")
+	b.Eval(`Array.from(document.querySelectorAll('button')).find(el=>el.innerText.includes("Use Home Network only")).click()`, nil)
+	waitForFlowText(t, b, "Create two logins")
+	b.Eval(`Array.from(document.querySelectorAll('button')).find(el=>el.innerText.includes("Restore from a backup")).click()`, nil)
+	waitForFlowText(t, b, "Drive label")
+	setFieldAndSubmit(t, b, map[string]string{`input[name="backupKey"]`: "example", `input[name="label"]`: "drive"}, `button[type="submit"]`)
+	waitForFlowText(t, b, "Review restored Users")
+	waitForFlowText(t, b, "Unavailable")
+	waitForFlowText(t, b, "2025")
+	setFieldAndSubmit(t, b, map[string]string{`select[name="alex"]`: "erase"}, `button[type="submit"]`)
+	waitForFlowText(t, b, "Decision received")
+}
