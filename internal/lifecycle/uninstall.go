@@ -28,18 +28,8 @@ var (
 
 // ErrUninstallIncomplete means the App is Uninstalled (its record is
 // gone), but some of it could not be removed yet; the Hub finishes when it
-// next starts. A Purge asked for with it was not attempted.
+// next starts.
 var ErrUninstallIncomplete = errors.New("lifecycle: the App was Uninstalled, but removing it fully failed; the Hub finishes when it next starts")
-
-// PurgeFailedError means an Uninstall succeeded but the Purge asked for
-// with it did not: the App Data is still kept and can be Purged later.
-type PurgeFailedError struct{ Err error }
-
-func (e *PurgeFailedError) Error() string {
-	return "lifecycle: the App was Uninstalled, but Purging its App Data failed: " + e.Err.Error()
-}
-
-func (e *PurgeFailedError) Unwrap() error { return e.Err }
 
 // KeptData is the App Data of an Uninstalled App, kept until it is
 // installed again or Purged.
@@ -52,13 +42,16 @@ type KeptData struct {
 	UninstalledAt time.Time
 	// Bytes is the disk it takes, or -1 when it could not be measured.
 	Bytes int64
+	// Unsafe says the App Data may be half changed: installing the App
+	// again brings it back from its Recovery Point first.
+	Unsafe bool
 }
 
-// Uninstall removes an installed App and keeps its App Data, or destroys
-// that too when purge is set. Like Install, it carries on even if ctx is
+// Uninstall removes an installed App and keeps its App Data.
+// Like Install, it carries on even if ctx is
 // cancelled once it starts. A Hub stopped halfway finishes the removal
 // on its next start (Recover).
-func (l *Lifecycle) Uninstall(ctx context.Context, appID string, purge bool) error {
+func (l *Lifecycle) Uninstall(ctx context.Context, appID string) error {
 	ctx = context.WithoutCancel(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -75,6 +68,11 @@ func (l *Lifecycle) Uninstall(ctx context.Context, appID string, purge bool) err
 		if _, err := tx.Exec(ctx, `DELETE FROM apps WHERE id = $1 AND state = 'installed'`, appID); err != nil {
 			return err
 		}
+		// A Hold that says how to bring half-changed App Data back stays
+		// with that App Data (see unsafe.go).
+		if _, err := tx.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1 AND phase <> 'changing'`, appID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO uninstalled_apps (id, name) VALUES ($1, $2)
 			ON CONFLICT (id) DO UPDATE SET name = excluded.name, uninstalled_at = now()`, appID, a.Name)
 		return err
@@ -88,14 +86,7 @@ func (l *Lifecycle) Uninstall(ctx context.Context, appID string, purge bool) err
 		l.data.Release(ctx, appID),
 	}
 	if err := errors.Join(errs...); err != nil {
-		// Purging now could fail halfway on volumes its containers still
-		// use: the App Data stays kept, and can be Purged once it is.
 		return fmt.Errorf("%w: %w", ErrUninstallIncomplete, err)
-	}
-	if purge {
-		if err := l.purge(ctx, appID); err != nil {
-			return &PurgeFailedError{Err: err}
-		}
 	}
 	return nil
 }
@@ -139,6 +130,14 @@ func (l *Lifecycle) purge(ctx context.Context, appID string) error {
 	if _, err := l.db.Exec(ctx, `DELETE FROM app_restrictions WHERE app_id = $1`, appID); err != nil {
 		return err
 	}
+	// So does what would have brought it back.
+	if _, err := l.db.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, appID); err != nil {
+		return err
+	}
+	// So does how long to keep its backups.
+	if _, err := l.db.Exec(ctx, `DELETE FROM backup_retention WHERE app_id = $1`, appID); err != nil {
+		return err
+	}
 	// Notices waiting for it are moot: nothing of any User's is left.
 	_, err := l.db.Exec(ctx, `DELETE FROM notice_deliveries WHERE app_id = $1`, appID)
 	return err
@@ -162,6 +161,11 @@ func (l *Lifecycle) KeptData(ctx context.Context) ([]KeptData, error) {
 		if at != nil {
 			k.UninstalledAt = *at
 		}
+		damage, err := l.unsafeData(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		k.Unsafe = damage != nil
 		if k.Bytes, err = l.data.DataBytes(ctx, id); err != nil {
 			// One unmeasured size must not hide the list, and its Purge.
 			l.log.Warn("measuring kept App Data", "app", id, "err", err)

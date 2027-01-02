@@ -201,7 +201,7 @@ func (s *Service) startChange(ctx context.Context, pastedToken, typedDomain stri
 	if err != nil {
 		return nil, "", err
 	}
-	if !ok || !cur.verified || cur.domain == "" {
+	if !ok || !cur.verified || cur.token == "" || cur.domain == "" {
 		return nil, "", ErrNotSetUp
 	}
 	next, err := changed(cur, pastedToken, typedDomain, repair)
@@ -478,12 +478,21 @@ func (s *Service) arriveForChange(link, host string) (*change, error) {
 func (s *Service) saveChange(ctx context.Context, c *change) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := pgx.BeginFunc(ctx, s.cfg.DB, func(tx pgx.Tx) error {
+	// Local access may have been turned on since the change began.
+	cur, _, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	c.next.local = cur.local
+	err = pgx.BeginFunc(ctx, s.cfg.DB, func(tx pgx.Tx) error {
 		if err := s.saveIn(ctx, tx, c.next); err != nil {
 			return err
 		}
 		if !c.newDomain() {
 			return nil
+		}
+		if _, err := tx.Exec(ctx, "UPDATE tunnel SET canonical_sealed=NULL"); err != nil {
+			return err
 		}
 		if err := s.cfg.EndSessions(ctx, tx); err != nil {
 			return fmt.Errorf("tunnel: ending the old domain's sessions: %w", err)

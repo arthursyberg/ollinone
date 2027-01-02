@@ -34,6 +34,8 @@ export function stateText(st: Pick<AppStatus, "state" | "health">): string {
       return "Crashing, restarting";
     case "down":
       return "Not running";
+    case "updating":
+      return "Updating";
   }
 }
 
@@ -41,7 +43,7 @@ export function stateText(st: Pick<AppStatus, "state" | "health">): string {
 export function StateBadge({ status, className }: { status: Pick<AppStatus, "state" | "health">; className?: string }) {
   const good = status.state === "running" && status.health !== "unhealthy";
   const tone =
-    status.state === "stopped"
+    status.state === "stopped" || status.state === "updating"
       ? "border-2 border-quiet text-muted-foreground"
       : good
         ? "bg-primary text-primary-foreground"

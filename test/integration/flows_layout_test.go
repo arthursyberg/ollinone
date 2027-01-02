@@ -209,7 +209,6 @@ func toJSON(ss []string) string {
 }
 
 func TestSignInFlowFits(t *testing.T) {
-	t.Parallel()
 
 	hub := harness.Start(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "alexander-maximilian-von-longname")
@@ -284,7 +283,6 @@ func TestSignInFlowFits(t *testing.T) {
 }
 
 func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
-	t.Parallel()
 
 	const longUsername = "alexander-maximilian-von-longname"
 	const userName = "constantine-bartholomew-member"
@@ -333,6 +331,11 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 			`input[name="newPassword"]`:      "a long user password",
 			`input[name="newPasswordAgain"]`: "a long user password",
 		}, `button[type="submit"]`)
+		waitForFlowText(t, b2, "Protect your sign-in")
+		waitForRole(t, b2, "button", "Add a Passkey")
+		checkAllViewports(t, b2, "protect_sign_in")
+		addAuthenticatorDevice(t, b2)
+		clickRole(t, b2, "button", "Add a Passkey")
 		waitForFlowText(t, b2, "There are no Apps here yet")
 	})
 
@@ -522,20 +525,24 @@ func waitForAlert(t *testing.T, b *harness.Browser) {
 }
 
 func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
-	t.Parallel()
 
 	const longDomain = "very-long-household-domain-name-for-layout.ollinone-test.example"
 	const longRepairKey = repairKey + "-very-long-comment-on-laptop.local"
 
 	hub := harness.Start(t, harness.WithoutTunnel())
-	home := hub.Home(t)
+	home := hub.Local(t)
 
 	// 1. Core's own address (/setup): Connect, Your domain, Routes, Reachable.
 	b := hub.Browser(t)
 	b.Resize(1280, 800)
 	b.NavigateHome("/setup")
 	waitForFlowReady(t, b)
+	waitForFlowText(t, b, "Trust this Core")
+	checkAllViewports(t, b, "trust")
+	b.Resize(1280, 800)
+	b.Run(chromedp.Click(`a[href^="https://hub.home.arpa/setup"]`, chromedp.ByQuery))
 	waitForFlowText(t, b, "Connect your Tunnel")
+	b.Run(chromedp.Click(`input[type="checkbox"]`, chromedp.ByQuery))
 	checkAllViewports(t, b, "step1_connect")
 
 	// Open TokenGuide <details> and check it fits.
@@ -586,7 +593,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 		bUnclaimed.Resize(1280, 800)
 		bUnclaimed.Navigate("/setup")
 		waitForFlowReady(t, bUnclaimed)
-		waitForFlowText(t, bUnclaimed, "This Hub is not set up yet")
+		waitForFlowText(t, bUnclaimed, "Set your Hub up from home")
 		checkAllViewports(t, bUnclaimed, "unclaimed")
 	})
 	t.Run("not_home", func(t *testing.T) {
@@ -606,7 +613,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 		checkAllViewports(t, bNotHome, "not_home")
 	})
 
-	// Claim setup through the Tunnel using setup link.
+	// Claim setup on local HTTPS.
 	r := home.Post("/api/v1/setup/verify", nil)
 	wantStatus(t, "setup verify", r, http.StatusOK)
 	var link struct{ URL string }
@@ -617,14 +624,14 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	b2.Resize(1280, 800)
 	b2.Run(chromedp.Navigate(link.URL), chromedp.WaitReady("body", chromedp.ByQuery))
 	waitForFlowReady(t, b2)
-	waitForFlowText(t, b2, "Create the first Admin")
+	waitForFlowText(t, b2, "Create two logins")
 	checkAllViewports(t, b2, "step4_admin")
 
 	// Check ReachableStep on the first browser at Core's own address.
 	b.Resize(1280, 800)
-	b.NavigateHome("/setup")
+	b.NavigateURL("https://" + hub.HomeHost + "/setup")
 	waitForFlowReady(t, b)
-	waitForFlowText(t, b, "Your Hub is reachable")
+	waitForFlowText(t, b, "Continue setup")
 	checkAllViewports(t, b, "core_reachable")
 
 	// 4. Hub Restore (/setup -> Restore from a backup).
@@ -668,7 +675,7 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	stubFetch(t, bRestoreWait, `
 		if (url.endsWith("/api/v1/setup") && (!init || !init.method || init.method === "GET")) {
 			return new Response(JSON.stringify({
-				open: true, step: "admin", claimed: true, connected: true,
+				open: true, step: "admin", claimed: true, connected: true, door: "local", homeNetwork: true,
 				canRestore: true, restore: { state: "restoring", backupTakenAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
 			}), { status: 200, headers: { "Content-Type": "application/json" } });
 		}
@@ -683,22 +690,28 @@ func TestFirstRunSetupAndRestoreFlowsFit(t *testing.T) {
 	// Go back to First Admin form and test error + completion -> Recovery Kit -> Repair Key -> Finished.
 	b2.Resize(1280, 800)
 	b2.Run(chromedp.Click(`button[aria-label="Back"]`, chromedp.ByQuery))
-	waitForFlowText(t, b2, "Create the first Admin")
+	waitForFlowText(t, b2, "Create two logins")
 
 	// Error state on First Admin: mismatched passwords.
 	setFieldAndSubmit(t, b2, map[string]string{
-		`input[name="username"]`:         "alexander-maximilian-von-longname",
-		`input[name="newPassword"]`:      "a long admin password",
-		`input[name="newPasswordAgain"]`: "different admin password",
+		`input[name="username"]`:                  "alexander-maximilian-von-longname",
+		`input[name="personalUsername"]`:          "personal",
+		`input[name="personal-newPassword"]`:      personalPassword,
+		`input[name="personal-newPasswordAgain"]`: personalPassword,
+		`input[name="newPassword"]`:               "a long admin password",
+		`input[name="newPasswordAgain"]`:          "different admin password",
 	}, `button[type="submit"]`)
 	waitForFlowText(t, b2, "same")
 	checkAllViewports(t, b2, "step4_error")
 
 	// Valid First Admin -> Step 5 (Save your Recovery Kit).
 	setFieldAndSubmit(t, b2, map[string]string{
-		`input[name="username"]`:         "alexander-maximilian-von-longname",
-		`input[name="newPassword"]`:      "a long admin password",
-		`input[name="newPasswordAgain"]`: "a long admin password",
+		`input[name="username"]`:                  "alexander-maximilian-von-longname",
+		`input[name="personalUsername"]`:          "personal",
+		`input[name="personal-newPassword"]`:      personalPassword,
+		`input[name="personal-newPasswordAgain"]`: personalPassword,
+		`input[name="newPassword"]`:               "a long admin password",
+		`input[name="newPasswordAgain"]`:          "a long admin password",
 	}, `button[type="submit"]`)
 	waitForFlowText(t, b2, "Save your Recovery Kit")
 	checkAllViewports(t, b2, "step5_recovery_kit")
@@ -771,7 +784,6 @@ func waitForFlowTextOrRetry(t *testing.T, b *harness.Browser, substr, submitSel 
 }
 
 func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
-	t.Parallel()
 
 	const longDomain = "very-long-household-domain-name-for-repair.ollinone-test.example"
 
@@ -838,8 +850,7 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 	bRepair := hub.Browser(t)
 	bRepair.Resize(1280, 800)
 	bRepair.NavigateHome("/tunnel-repair")
-	waitForFlowReady(t, bRepair)
-	waitForFlowText(t, bRepair, "Repair your Tunnel")
+	toRepairForm(t, bRepair)
 	checkAllViewports(t, bRepair, "repair_step1")
 
 	// Error state: wrong recovery code.
@@ -867,4 +878,31 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 	waitForFlowReady(t, bRepairFinish)
 	waitForFlowText(t, bRepairFinish, "The repair did not finish")
 	checkAllViewports(t, bRepairFinish, "repair_finish_failed")
+}
+
+func TestMissingHistoryReviewScreen(t *testing.T) {
+	t.Parallel()
+	h := harness.Start(t, harness.WithoutTunnel())
+	b := h.Browser(t)
+	stubFetch(t, b, `
+	if (url.endsWith("/api/v1/setup/restore")) {
+		const body = JSON.parse(init.body);
+		if (body.backup === "abc123" && body.review?.alex === "erase") {
+			return Response.json({error:{code:"test_complete",message:"Decision received"}},{status:409});
+		}
+		return Response.json({error:{code:"restore_review",message:"Review required"},backup:"abc123",backupTakenAt:"2025-01-01T12:00:00Z",historyAt:null,users:["alex"]},{status:409});
+	}
+	return origFetch(input,init);`)
+	b.NavigateURL("https://" + h.HomeHost + "/setup")
+	waitForFlowText(t, b, "Use Home Network only")
+	b.Eval(`Array.from(document.querySelectorAll('button')).find(el=>el.innerText.includes("Use Home Network only")).click()`, nil)
+	waitForFlowText(t, b, "Create two logins")
+	b.Eval(`Array.from(document.querySelectorAll('button')).find(el=>el.innerText.includes("Restore from a backup")).click()`, nil)
+	waitForFlowText(t, b, "Drive label")
+	setFieldAndSubmit(t, b, map[string]string{`input[name="backupKey"]`: "example", `input[name="label"]`: "drive"}, `button[type="submit"]`)
+	waitForFlowText(t, b, "Review restored Users")
+	waitForFlowText(t, b, "Unavailable")
+	waitForFlowText(t, b, "2025")
+	setFieldAndSubmit(t, b, map[string]string{`select[name="alex"]`: "erase"}, `button[type="submit"]`)
+	waitForFlowText(t, b, "Decision received")
 }

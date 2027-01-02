@@ -2,11 +2,13 @@
 
 These tests start a real Hub with real Docker, PostgreSQL and Caddy and drive
 it only the way the outside world can: through the Hub API (`/api/v1/...`),
-the OIDC endpoints, and App routes, through the Tunnel as Cloudflare's edge
-would send them, or at the Core's own address for first-run setup. They never reach
+the OIDC endpoints and App routes over local HTTPS or through the Tunnel
+as Cloudflare's edge would send them. They never reach
 into a Hub module or assert on how Docker or Caddy were called.
 
 ## Running
+
+For a reproducible pre-MVP household, use the [historical baseline](../baseline/README.md). Its old role expectations run only against the pinned revision.
 
 Needs Docker (with Compose v2), Go and Node.js on the host. Where the Docker
 socket the Hub mounts belongs to another group than on the host (Docker
@@ -38,21 +40,26 @@ package integration
 func TestSomething(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)                 // fresh Hub stack with its Tunnel, torn down after the test
-	admin := hub.Client(t)                  // a browser through the Tunnel, with its own cookie jar
-	setUpFirstAdmin(t, hub, "ana")          // helper in session_test.go
-	r := admin.Post("/api/v1/session", map[string]string{"username": "ana", "password": "..."})
+	admin := signedInAdmin(t, hub)          // first-run setup, with an authenticator app
+	bo := invite(t, hub, admin, "bo", "bo's long password")
+	r := bo.Get("/api/v1/apps")
 	if r.StatusCode != http.StatusOK { t.Fatalf("%s %s", r.Status, r.Body) }
 }
 ```
+
+A password alone never signs anyone in. `signedInClient` and `signInAs`
+(`users_helpers_test.go`) sign a User in again with the authenticator app the
+test set up for them, and `addAuthenticatorDevice` (`passkey_test.go`) gives a
+browser page a virtual device for Passkeys.
 
 What the harness gives you (`test/integration/harness`):
 
 - `harness.Start(t, opts...)` starts `deploy/compose.yaml` as its own Compose
   project with a random name and random `127.0.0.1` ports (Caddy's Tunnel
   listener included, which a Core never publishes), waits until the Hub
-  answers, and completes the Tunnel steps of first-run setup with the
+  answers, and selects both Local access and a Tunnel using the
   cloudflared stand-in at `harness.Domain`: the Hub then waits for its first
-  Admin at `https://hub.<harness.Domain>` (`hub.URL`). It removes containers,
+  Admin on local HTTPS. It removes containers,
   networks and volumes when the test ends. If the test failed, the stack's
   logs are printed first. Options: `harness.WithEnv("OLLINONE_...", value)`
   sets a Hub setting (any variable `deploy/compose.yaml` passes through),
@@ -60,7 +67,11 @@ What the harness gives you (`test/integration/harness`):
   (default `hub.home.arpa`), `harness.WithDomain(domain)` and
   `harness.WithTunnelToken(harness.TunnelTokenFor(id, secret))` change the
   domain and token those steps type and paste (`hub.Domain` is the domain),
-  and `harness.WithoutTunnel()` stops at the first step of setup.
+  `harness.WithoutTunnel()` stops at the first step of setup, and
+  `harness.WithoutLocalAccess()` chooses the Tunnel alone.
+  The harness puts Automatic Updates twelve hours away
+  (`OLLINONE_APP_UPDATES_AT`), so a newer version waits until a test asks for
+  it; `updateAtNight` in `automatic_updates_test.go` brings the night on.
 - `hub.Client(t)` is an edge client: it plays Cloudflare's edge, sending every
   request (for any name) over plain HTTP to Caddy's Tunnel listener with
   `Cf-Connecting-Ip` set, while keeping `https://` addresses so cookies and
@@ -68,21 +79,24 @@ What the harness gives you (`test/integration/harness`):
   redirects. `Get`, `Post`, `Do`, `DoWithHeaders` and `DoURL` return a fully
   read `*harness.Response`; `r.JSON(t, &v)` decodes it. `Cookies`/`SetCookies`
   move a session between clients.
-- `hub.SetupClient(t)` is an edge client holding the setup claim of the
+- `hub.SetupClient(t)` is a local HTTPS client holding the setup claim of the
   browser that followed the setup link: only it may create the first Admin
-  or start a Hub Restore.
+  or start a Hub Restore. After `WithoutTunnel()`, it selects local-only setup.
 - `hub.ClientAt(t, base)` is an edge client at another address, such as
   `https://hub.<another domain>` while an Admin moves the Hub there;
   `hub.MovedTo(domain)` records the move once it is verified, so `hub.URL`,
   new edge clients and the wait after a restart follow it.
 - `hub.Home(t)` is a client at the Core's own address over plain HTTP, from
-  the home network. The Hub has no certificate authority and nothing in the
-  stack speaks HTTPS: Cloudflare's edge, which the edge client plays, ends it.
+  the home network. Use it to enroll, or to see whether Ingress Repair is open.
+- `hub.Local(t)` downloads this Core’s public root into an isolated certificate pool
+  and verifies Caddy’s HTTPS certificate for the Hub and every App. This avoids
+  any changes to host DNS or system trust. `hub.LocalAt(t, hub.URL)` does so at
+  the Hub's address under the domain.
 - `hub.Inside(t)` plays an App's server inside the Core: plain HTTP to
   Caddy's listener there (`http://<hub.HomeHost>:8082`, which a Core never
   publishes), where the Hub serves only its OpenID Connect issuer.
 - `hub.Browser(t)` launches a headless Chromium browser wired through a
-  local edge proxy to Caddy's Tunnel listener, so pages load at real
+  local proxy to Caddy's Home Network and Tunnel listeners, so pages load at real
   `https://` addresses with session cookies as a user's browser sees them.
   Chromium is a test-only dependency (never in the Hub's image), found via
   `OLLINONE_CHROMIUM`, `google-chrome`/`chromium` on `PATH`, or Playwright's
@@ -95,6 +109,19 @@ What the harness gives you (`test/integration/harness`):
   cloudflared does, and never connects with a token whose secret is
   `refused` (`harness.TunnelToken("refused")`). Tests cannot reach Cloudflare
   itself.
+- `harness.StartInternet(t, source)` stands in for what a Hub reaches
+  outside the home: a Git server for its Official Source, Cloudflare's edge
+  for its Tunnel and, with `StartBucket`, a bucket. Pass it to a Hub with
+  `harness.WithInternet(t, internet)`. `hub.CutInternet(t, internet)` then
+  drops everything this stack's containers send outside, as a dead line
+  does, and `hub.RestoreInternet` reconnects; no other stack notices.
+  `hub.LocalAt(t, hub.URL)` and `browser.AtHome()` open the Hub's own domain over local
+  HTTPS, without the Tunnel. Other test Hubs never look for the internet.
+- `harness.StartPushServices(t)` stands in for the browser makers' push
+  services (`test/pushfixture`): it checks the Hub's signature and decrypts
+  each message as the browser would. Pass it to a Hub with
+  `harness.WithPushServices(s)`. `browser.DeliverPush(data)` hands a push to
+  the Hub's service worker in Chromium.
 - `hub.ComposeErr(args...)` runs a `docker compose` command and returns its
   error instead of failing the test.
 - `hub.Restart(t, services...)`
@@ -102,16 +129,31 @@ What the harness gives you (`test/integration/harness`):
   `hub.SetEnv(t, key, value)` recreates the Hub with a changed setting, and
   `hub.Compose(t, args...)` runs any `docker compose` command on the stack.
 
+- `harness.StartMachine(t, "debian" or "ubuntu")` boots a disposable machine
+  with its own systemd and Docker, as a privileged container, for tests of
+  Scoped Host Mode: `m.Run(t, script)` runs a shell script there as root and
+  `m.Hub()` gives clients for the Hub it serves. Its image is built from the
+  distribution's packages (`test/fixtures/machine`). Where those cannot be
+  downloaded, `OLLINONE_DEBIAN_MACHINE_IMAGE` and
+  `OLLINONE_UBUNTU_MACHINE_IMAGE` name a ready one.
+
 Rules, because several runs share one Docker host:
 
-- Every test gets its own stack via `harness.Start`; mark tests
-  `t.Parallel()`.
+- Give each test its own stack via `harness.Start`. Use `t.Parallel()` for
+  API tests. Keep tests that launch Chromium sequential, including their
+  parents and subtests. Docker creates and removes host network interfaces
+  as stacks start and stop. Chromium can interpret those changes as a lost
+  connection during navigation or form submission. Go runs the sequential
+  tests before releasing the parallel tests in this package.
 - Never use fixed host ports, container names or Compose project names.
   Create Docker objects through the stack's Compose project, or label/name
   them with the project's random name and remove them in `t.Cleanup`.
 - Assert only on what an Admin, User or App could observe.
   `hub.Compose` is for setting up conditions (restarting, simulating a lost
-  volume), not for peeking at state.
+  volume), not for peeking at state. One exception: `recordAlerts` has a
+  trigger on the Hub's database copy every Alert. An Admin sees only open
+  Alerts, so no screen or API call can prove that none was raised and cleared
+  again between two looks.
 
 ## Fixture Apps and Sources
 
@@ -120,9 +162,13 @@ Fixture App Packages live in `test/fixtures/apps/<name>/`: a Go program, a
 with `{{IMAGE}}` where the image reference goes. `notes` is the fixture App:
 it keeps notes in its PostgreSQL database, signs Users in through the Hub
 (`/login`, then `/me` says who is signed in), and reports what it can see from
-inside its sandbox (see the routes in its `main.go`). Each fixture App is
-built in two variants: `harness.FixtureOK`, and `harness.FixtureCrash`,
-which writes a note and exits at start so its install fails late.
+inside its sandbox (see the routes in its `main.go`). `onPostgres("16")` in
+`postgres_versions_test.go` edits its manifest to declare a PostgreSQL major, and `onMain("isolated: true")`
+in `isolated_postgres_test.go` to ask for an instance of its own.
+Each fixture App is built in three variants: `harness.FixtureOK`;
+`harness.FixtureCrash`, which writes a note and exits at start so its install
+fails late; and `harness.FixtureMigrate`, which migrates its App Data to a
+schema the working one cannot read and then never passes its health check.
 
 ```go
 source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})

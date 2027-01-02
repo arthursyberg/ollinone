@@ -1,0 +1,10 @@
+{
+  "name": "OllinOne Hub",
+  "short_name": "Hub",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090d38",
+  "theme_color": "#2130db",
+  "icons": [{ "src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any" }]
+}

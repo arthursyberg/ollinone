@@ -37,7 +37,6 @@ type layoutReport struct {
 }
 
 func TestEverySignedInScreenFits(t *testing.T) {
-	t.Parallel()
 
 	const longUsername = "alexander-maximilian-von-longname"
 	const longAppID = "org.example.longapp"

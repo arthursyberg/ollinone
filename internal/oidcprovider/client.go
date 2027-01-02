@@ -36,9 +36,9 @@ func (c *client) DevMode() bool                                                {
 func (c *client) RestrictAdditionalIdTokenScopes() func([]string) []string     { return allScopes }
 func (c *client) RestrictAdditionalAccessTokenScopes() func([]string) []string { return allScopes }
 
-// allScopes keeps every scope: clients get only the standard ones anyway.
-func allScopes(s []string) []string          { return s }
-func (c *client) IsScopeAllowed(string) bool { return false }
+// allScopes keeps every scope: including the configuration scope.
+func allScopes(s []string) []string                { return s }
+func (c *client) IsScopeAllowed(scope string) bool { return scope == configurationScope }
 
 // IDTokenUserinfoClaimsAssertion puts the profile claims (the username)
 // into the ID token, so an App need not call the userinfo endpoint.

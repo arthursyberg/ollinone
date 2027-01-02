@@ -76,8 +76,9 @@ func (s *Service) ConfirmSecondFactor(ctx context.Context, u User, code string) 
 }
 
 // TurnOffSecondFactor turns two-factor sign-in off for u, who proves it is
-// them with a current code. Admins cannot.
-func (s *Service) TurnOffSecondFactor(ctx context.Context, u User, code string) error {
+// them with a current code. Admins cannot, nor can a User without a Passkey
+// at domain: they would be left with only a password.
+func (s *Service) TurnOffSecondFactor(ctx context.Context, u User, domain, code string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var role Role
 		var secret *string
@@ -95,7 +96,14 @@ func (s *Service) TurnOffSecondFactor(ctx context.Context, u User, code string) 
 		if _, ok := verify(*secret, code, lastStep); !ok {
 			return ErrBadSecondFactor
 		}
-		_, err := tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, u.ID)
+		passkey, err := hasPasskey(ctx, tx, u.ID, domain)
+		if err != nil {
+			return err
+		}
+		if !passkey {
+			return ErrLastSecondStep
+		}
+		_, err = tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, u.ID)
 		return err
 	})
 }
@@ -133,34 +141,47 @@ func (s *Service) recordWrongCode(ctx context.Context, username string) error {
 	return ErrBadSecondFactor
 }
 
-// useRecoveryCode lets an Admin past a lost second factor with the
-// Recovery Kit's emergency code (150 random bits, so guessing it is
-// hopeless without a counter). The code is then used up and replaced,
-// and the Admin's second factor is cleared so they set up a new one.
-func useRecoveryCode(ctx context.Context, tx pgx.Tx, u User, code string) (string, error) {
+// useRecoveryCode lets an Admin who lost their Passkey and authenticator
+// app in with the Recovery Kit's emergency code (150 random bits, so
+// guessing it is hopeless without a counter), and forgets everything they
+// signed in with. It offers a new code. The one used keeps working until
+// the new one is typed back, or someone who closed the browser before
+// writing it down would be left with only a password.
+func useRecoveryCode(ctx context.Context, tx pgx.Tx, u User, code string) (PendingKit, error) {
 	if u.Role != RoleAdmin {
-		return "", ErrBadSecondFactor
+		return PendingKit{}, ErrBadSecondFactor
 	}
 	var stored []byte
 	err := tx.QueryRow(ctx, `SELECT code_hash FROM admin_recovery_code FOR UPDATE`).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrBadSecondFactor
+		return PendingKit{}, ErrBadSecondFactor
 	}
 	if err != nil {
-		return "", err
+		return PendingKit{}, err
 	}
 	if !equalHash(tokenHash(normalizeRecoveryCode(code)), stored) {
-		return "", ErrBadSecondFactor
+		return PendingKit{}, ErrBadSecondFactor
 	}
-	next := newRecoveryCode()
-	if _, err := tx.Exec(ctx, `UPDATE admin_recovery_code SET code_hash = $1, created_at = now()`,
-		tokenHash(normalizeRecoveryCode(next))); err != nil {
-		return "", err
+	if err := removeSecondFactors(ctx, tx, u.ID); err != nil {
+		return PendingKit{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, u.ID); err != nil {
-		return "", err
+	return createPendingKit(ctx, tx, u, nil, nil)
+}
+
+// removeSecondFactors forgets everything but the password that could sign
+// a User in: their Passkeys, authenticator app and sign-in link. It also
+// signs them out everywhere, as a session left on a lost device could
+// register a Passkey of its own.
+func removeSecondFactors(ctx context.Context, tx pgx.Tx, userID int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET `+clearSecondFactor+` WHERE id = $1`, userID); err != nil {
+		return err
 	}
-	return next, nil
+	for _, table := range []string{"passkeys", "sign_in_links"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
+	}
+	return signOutEverywhere(ctx, tx, userID)
 }
 
 func verify(secret, code string, lastStep int64) (uint64, bool) {

@@ -61,6 +61,41 @@ test("a failed Test Restore carries its error", () => {
 
 const describe = (name: string) => ({ "hub-disk": "the Hub's disk", bucket: "your bucket" })[name] ?? name;
 
+test("a skipped Test Restore is not a pass", () => {
+  const skip = { lastTestSkippedAt: "2026-12-12T03:00:00Z", lastTestSkipped: "too little free space" };
+  assert.deepEqual(testRestoreGlance({ lastTestAt: "2026-12-05T03:00:00Z", lastTestApp: "notes", lastTestError: "", ...skip }), {
+    state: "skipped",
+    at: "2026-12-12T03:00:00Z",
+    reason: "too little free space",
+    lastPassedAt: "2026-12-05T03:00:00Z",
+  });
+  assert.equal(testRestoreGlance({ lastTestAt: null, lastTestApp: "", lastTestError: "", ...skip }).state, "skipped");
+  const told = testRestoreSummary(
+    [
+      { destination: "hub-disk", app: "notes", ok: false, skipped: "too little free space" },
+      { destination: "bucket", app: "notes", ok: true },
+    ],
+    describe,
+  );
+  assert.deepEqual(told, {
+    ok: false,
+    text: "Every other destination test-restored intact. The Hub did not test the Hub's disk: too little free space.",
+  });
+});
+
+test("a skipped Test Restore does not hide an earlier failure", () => {
+  assert.deepEqual(
+    testRestoreGlance({
+      lastTestAt: "2026-12-05T03:00:00Z",
+      lastTestApp: "notes",
+      lastTestError: "checksum mismatch",
+      lastTestSkippedAt: "2026-12-12T03:00:00Z",
+      lastTestSkipped: "too little free space",
+    }),
+    { state: "failed", at: "2026-12-05T03:00:00Z", error: "checksum mismatch", skipped: "too little free space" },
+  );
+});
+
 test("a Test Restore with nothing to test says there is no backup yet", () => {
   assert.deepEqual(testRestoreSummary([], describe), { ok: true, text: "There is no backup to test yet." });
 });
@@ -90,4 +125,23 @@ test("a Test Restore that failed somewhere names where", () => {
     ),
     { ok: false, text: "The test restore failed for the Hub's disk and your bucket." },
   );
+});
+
+test("a backup that waits for the internet is paused, not failed", () => {
+  const good = "2026-12-31T02:30:00Z";
+  const since = "2027-01-01T02:30:00Z";
+  assert.deepEqual(backupGlance({ lastSuccessAt: good, lastFailureAt: null, lastError: "", pausedSince: since }), {
+    state: "paused",
+    at: since,
+    lastSuccessAt: good,
+  });
+  const told = testRestoreSummary(
+    [
+      { destination: "hub-disk", app: "notes", ok: true },
+      { destination: "bucket", app: "", ok: false, paused: true },
+    ],
+    (d) => `the ${d}`,
+  );
+  assert.equal(told.ok, true);
+  assert.match(told.text, /could not test the bucket/);
 });

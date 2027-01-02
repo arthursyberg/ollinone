@@ -11,6 +11,8 @@ import (
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
 )
 
+const personalPassword = "private login phrase"
+
 type setupStatus struct {
 	Open bool `json:"open"`
 }
@@ -39,7 +41,7 @@ func errorCode(t *testing.T, r *harness.Response) string {
 func TestFirstRunSetupCreatesTheFirstAdminAndRecoveryKit(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	// The browser that arrived through the Tunnel with the setup link.
+	// The local HTTPS browser that claimed setup.
 	c := hub.SetupClient(t)
 
 	var status setupStatus
@@ -48,7 +50,14 @@ func TestFirstRunSetupCreatesTheFirstAdminAndRecoveryKit(t *testing.T) {
 		t.Fatalf("fresh Hub setup status = %+v, want open", status)
 	}
 
-	resp := c.Post("/api/v1/setup", map[string]string{"username": "ana", "password": "correct horse battery"})
+	for _, credentials := range []map[string]string{
+		{"username": "ana", "password": "correct horse battery"},
+		{"username": "ana", "password": "correct horse battery", "personalUsername": "ana", "personalPassword": personalPassword},
+		{"username": "ana", "password": personalPassword, "personalUsername": "personal", "personalPassword": personalPassword},
+	} {
+		wantStatus(t, "missing or shared credentials", c.Post("/api/v1/setup", credentials), http.StatusUnprocessableEntity)
+	}
+	resp := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": "ana", "password": "correct horse battery"})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("start setup: %s %s", resp.Status, resp.Body)
 	}
@@ -94,7 +103,7 @@ func TestFirstRunSetupCreatesTheFirstAdminAndRecoveryKit(t *testing.T) {
 	if status.Open {
 		t.Fatal("setup still open after the first Admin exists")
 	}
-	r = hub.SetupClient(t).Post("/api/v1/setup", map[string]string{"username": "mallory", "password": "another long password"})
+	r = hub.SetupClient(t).Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": "mallory", "password": "another long password"})
 	if r.StatusCode != http.StatusConflict || errorCode(t, r) != "setup_completed" {
 		t.Fatalf("second setup: %s %s", r.Status, r.Body)
 	}
@@ -122,7 +131,7 @@ func TestRecoveryKitHoldsTheDiskRecoveryKeyOnACore(t *testing.T) {
 	hub := harness.Start(t, harness.WithEnv("OLLINONE_CORE_DIR", coreDir))
 	c := hub.SetupClient(t)
 
-	r := c.Post("/api/v1/setup", map[string]string{"username": "ana", "password": "correct horse battery"})
+	r := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": "ana", "password": "correct horse battery"})
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("start setup: %s %s", r.Status, r.Body)
 	}
@@ -136,4 +145,47 @@ func TestRecoveryKitHoldsTheDiskRecoveryKeyOnACore(t *testing.T) {
 	if started.RecoveryKit.DiskRecoveryKey != diskKey || started.RecoveryKit.RecoveryCode == "" {
 		t.Fatalf("Recovery Kit = %s, want the recovery code and the disk recovery key", r.Body)
 	}
+}
+
+func TestConcurrentSetupFromTwoBrowsersSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t)
+	one, two := hub.SetupClient(t), hub.SetupClient(t)
+	setup := map[string]string{"username": "operator", "password": "management only password", "personalUsername": "personal", "personalPassword": personalPassword}
+	var started setupStarted
+	r := one.Post("/api/v1/setup", setup)
+	wantStatus(t, "start setup", r, http.StatusCreated)
+	r.JSON(t, &started)
+	confirm := map[string]string{"setupToken": started.SetupToken, "recoveryCode": started.RecoveryKit.RecoveryCode}
+	start := make(chan struct{})
+	results := make(chan *harness.Response, 2)
+	for _, client := range []*harness.Client{one, two} {
+		go func() {
+			var result *harness.Response
+			defer func() { results <- result }()
+			<-start
+			result = client.Post("/api/v1/setup/complete", confirm)
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a == nil || b == nil {
+		t.Fatal("setup completion failed")
+	}
+	if a.StatusCode != http.StatusOK {
+		a, b = b, a
+	}
+	wantStatus(t, "winning browser", a, http.StatusOK)
+	wantError(t, "second browser", b, http.StatusConflict, "setup_completed")
+	hub.Restart(t, "hub")
+	admin := hub.Client(t)
+	wantStatus(t, "sign in with the Recovery Kit", signIn(admin, map[string]string{
+		"username": "operator", "password": setup["password"], "recoveryCode": started.RecoveryKit.RecoveryCode}), http.StatusOK)
+	turnOnSecondFactor(t, admin)
+	var users userListing
+	admin.Get("/api/v1/users").JSON(t, &users)
+	if len(users.Users) != 2 || users.Users[0].Username != "operator" || users.Users[0].Role != "admin" || users.Users[1].Username != "personal" || users.Users[1].Role != "user" {
+		t.Fatalf("unexpected logins after restart: %+v", users.Users)
+	}
+	wantError(t, "removing Admin", admin.Do(http.MethodDelete, "/api/v1/users/operator", nil), http.StatusConflict, "delete_self")
 }

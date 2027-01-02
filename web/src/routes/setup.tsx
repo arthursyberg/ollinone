@@ -1,31 +1,33 @@
 import { CheckCircle2, Globe, History, House, KeyRound, LinkIcon, PartyPopper, Route, ShieldCheck, UserPlus, Waypoints } from "lucide-react";
 import * as React from "react";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 
-import { api, ApiError, type DestinationKind, type SetupStarted, type SetupStatus } from "@/api";
+import { api, ApiError, type DestinationKind, type Omission, omittedBy, type SetupDone, type SetupStarted, type SetupStatus } from "@/api";
 import { BucketFields, ExternalFields, externalKinds, Field } from "@/components/destination-fields";
 import { FlowScreen, Loading } from "@/components/flow-screen";
 import { FormFooter } from "@/components/form-footer";
 import { NewPasswordFields, newPassword } from "@/components/new-password";
+import { OneTimeLink } from "@/components/one-time-link";
 import { RecoveryKitSheet } from "@/components/recovery-kit-sheet";
 import { RepairKeyField } from "@/components/repair-key-field";
 import {
   CloudflareCosts,
   ConnectorLogs,
   connectorLogs,
-  ContinueAtHub,
   DomainField,
   openLink,
   RouteList,
   TokenGuide,
   TunnelTokenField,
 } from "@/components/tunnel-parts";
+import { TrustCore } from "@/components/trust-core";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Working } from "@/components/working";
+import { omittedText } from "@/lib/retention";
 import { setupScreen } from "@/lib/setup-screen";
 import { tidyDomain } from "@/lib/tunnel-change";
 import { useAction } from "@/lib/use-action";
@@ -35,7 +37,7 @@ import { errorText, useSession } from "@/session";
 // How often setup asks whether the browser arrived, or a restore ended.
 const watchEvery = 2000;
 
-const steps = ["Connect", "Your domain", "Routes", "First Admin", "Recovery Kit", "Repairs"] as const;
+const steps = ["Connect", "Your domain", "Routes", "Logins", "Recovery Kit", "Repairs"] as const;
 
 /** stepOf is what FlowScreen shows of where a step is in setup. */
 function stepOf(name: (typeof steps)[number]) {
@@ -48,14 +50,7 @@ type Answer =
   | { state: "failed"; title: string; message: string; retry?: () => void }
   | { state: "loaded"; status: SetupStatus };
 
-/**
- * SetupPage is /setup, first-run setup. At the Core's own address it sets
- * up the Tunnel: token, domain and routes. The one-time link then carries
- * the browser here at the Hub's address, through the Tunnel, where the
- * Admin creates the first Admin or starts a Hub Restore, saves the Recovery
- * Kit and may set a Repair Key. The Hub remembers the step, so a reload
- * goes on where setup was.
- */
+/** Setup always stays on local HTTPS after device enrollment. */
 export function SetupPage() {
   const { session, signedIn } = useSession();
   const [params, setParams] = useSearchParams();
@@ -63,6 +58,7 @@ export function SetupPage() {
   const [answer, setAnswer] = React.useState<Answer>({ state: "loading" });
   // What only this visit knows: the keys shown once, or that setup is over.
   const [started, setStarted] = React.useState<SetupStarted | null>(null);
+  const [done, setDone] = React.useState<SetupDone | null>(null);
   const [finished, setFinished] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -106,14 +102,23 @@ export function SetupPage() {
     void (token ? arrive(token) : load());
   }, [token, arrive, load]);
 
-  if (finished) return <FinishedStep />;
+  if (finished) {
+    if (answer.state === "loaded" && answer.status.hubUrl && !answer.status.local) {
+      return <FlowScreen icon={CheckCircle2} title="Setup complete" kicker="Tunnel only" lede="Sign in as Admin at your public Hub address: the button below opens it with a link that works once. You can now remove the local root from this device.">
+        {done && <PersonalLink link={done.personalLink} />}
+        <Button asChild size="lg" className="mt-6"><a href={done?.adminLink?.url ?? answer.status.hubUrl}>Open your Hub</a></Button>
+      </FlowScreen>;
+    }
+    return <FinishedStep done={done} />;
+  }
   if (started)
     return (
       <RecoveryKitStep
         started={started}
-        onDone={async (user) => {
+        onDone={async (done) => {
           const status = await api.setupStatus().catch(() => null);
-          signedIn(user);
+          signedIn(done.user);
+          setDone(done);
           setStarted(null);
           if (status?.sshKeyStep) setAnswer({ state: "loaded", status });
           else setFinished(true);
@@ -135,6 +140,7 @@ export function SetupPage() {
 
   const { status } = answer;
   const next = (status: SetupStatus) => setAnswer({ state: "loaded", status });
+  if (location.pathname === "/trust" && status.door === "core" && status.localUrl) return <TrustGuide status={status} />;
   const screen = setupScreen(status, session.state === "signed-in");
   switch (screen) {
     case "not-home":
@@ -151,18 +157,9 @@ export function SetupPage() {
     case "routes":
       return <TunnelSteps furthest={screen} status={status} next={next} />;
     case "reachable":
-      return <ReachableStep status={status} />;
-    case "unclaimed":
-      return (
-        <FlowScreen
-          icon={LinkIcon}
-          kicker="First-run setup"
-          title="This Hub is not set up yet"
-          lede="Open setup at the Core's own address, the one its screen shows, on the home network the Hub is on. Its link brings you back here."
-        >
-          <RestoreFailed status={status} />
-        </FlowScreen>
-      );
+      return <ReachableStep />;
+    case "trust":
+      return <TrustGuide status={status} />;
     case "admin":
       return <AdminStep status={status} onStarted={setStarted} next={next} />;
     case "restoring":
@@ -180,20 +177,30 @@ async function setupLink(): Promise<string> {
   return (await api.setupLink()).url;
 }
 
-/** ReachableStep is where setup ends at the Core's own address: the rest is at the Hub's. */
-function ReachableStep({ status }: { status: SetupStatus }) {
+function TrustGuide({ status }: { status: SetupStatus }) {
+  // Once setup is done, a Hub with a domain is at the same addresses at home.
+  const moved = !status.open && status.hubUrl && status.domain;
+  const hubUrl = moved ? status.hubUrl! : status.localUrl!;
+  const apps = moved ? status.domain : status.appDomain;
+  return (
+    <TrustCore
+      hubUrl={hubUrl}
+      apps={apps}
+      path={status.open ? "/setup" : "/"}
+      kicker="Home Network"
+      lede="Use local HTTPS for the Hub and its Apps. Setup and restore are available from your Home Network."
+    />
+  );
+}
+
+function ReachableStep() {
   const open = useAction(async () => void (await openLink(setupLink)));
   return (
     <FlowScreen
       icon={CheckCircle2}
       {...stepOf("Routes")}
-      title="Your Hub is reachable"
-      lede={
-        <>
-          The routes work. Setup goes on at <strong className="text-foreground [overflow-wrap:anywhere]">{status.hubUrl}</strong>, in
-          the tab that opened there. If you closed it, open it again.
-        </>
-      }
+      title="Continue setup"
+      lede="Open a new one-time link here on the Home Network to continue."
     >
       <div className="mt-auto flex flex-col gap-2">
         {open.error && <Alert variant="destructive">{open.error}</Alert>}
@@ -225,7 +232,7 @@ function TunnelSteps({
   };
   switch (back ?? furthest) {
     case "token":
-      return <TokenStep replacing={furthest !== "token"} onSaved={saved} onKeep={() => setBack(null)} />;
+      return <TokenStep status={status} replacing={furthest !== "token"} onSaved={saved} onKeep={() => setBack(null)} />;
     case "domain":
       return <DomainStep status={status} onSaved={saved} onBack={() => setBack("token")} />;
     case "routes":
@@ -234,20 +241,24 @@ function TunnelSteps({
 }
 
 function TokenStep({
+  status,
   replacing,
   onSaved,
   onKeep,
 }: {
+  status: SetupStatus;
   /** Whether a token is connected already, which this one would replace. */
   replacing: boolean;
   onSaved: (status: SetupStatus) => void;
   onKeep: () => void;
 }) {
+  const local = useAction(async () => onSaved(await api.setupLocal()));
+  const [both, setBoth] = React.useState(status.local ?? false);
   const [logs, setLogs] = React.useState<string[]>([]);
   const connect = useAction(async (token: string) => {
     setLogs([]);
     try {
-      onSaved(await api.setupTunnel(token));
+      onSaved(await api.setupTunnel(token, both));
     } catch (err) {
       setLogs(connectorLogs(err));
       throw err;
@@ -257,8 +268,8 @@ function TokenStep({
     <FlowScreen
       icon={Waypoints}
       {...stepOf("Connect")}
-      title="Connect your Tunnel"
-      lede="Every device reaches your Hub at your own domain, at home and away, through a Cloudflare Tunnel in your own Cloudflare account. Paste the tunnel's install command to start."
+      title="Choose how to connect"
+      lede="Local access works without internet or a public domain. Use a password and an authenticator app during setup."
     >
       <form
         className="flex flex-1 flex-col gap-4"
@@ -267,6 +278,13 @@ function TokenStep({
           void connect.run(String(new FormData(e.currentTarget).get("token")));
         }}
       >
+        {!replacing && <>
+          <Button type="button" size="lg" disabled={connect.pending || local.pending} onClick={() => void local.run()}>Use Home Network only</Button>
+          {local.error && <Alert variant="destructive">{local.error}</Alert>}
+        </>}
+        <h2 className="font-display text-xl font-bold">Connect your Tunnel</h2>
+        <p>For remote access, use a Cloudflare account and your own domain. No DNS API key is needed.</p>
+        <label className="flex gap-2"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} />Also keep Local access</label>
         <TunnelTokenField required readOnly={connect.pending} />
         <TokenGuide />
         <CloudflareCosts />
@@ -342,6 +360,7 @@ function RoutesStep({
   next: (status: SetupStatus) => void;
   onBack: () => void;
 }) {
+  const proceed = useAction(async () => { window.location.assign(await setupLink()); });
   useWatch(async () => {
     const now = await api.setupStatus();
     if (now.step !== "verify" || now.connected !== status.connected) next(now);
@@ -351,14 +370,16 @@ function RoutesStep({
       icon={Route}
       {...stepOf("Routes")}
       title="Send your names to the Hub"
-      lede="Add these two routes to your tunnel in the Cloudflare dashboard, then continue: your browser opens the Hub at its own address, which proves they work."
+      lede="Add these two routes to your tunnel in the Cloudflare dashboard, then check the public Hub from outside your network. Finish setup here."
       onBack={onBack}
     >
       <div className="flex flex-1 flex-col gap-4">
         <RouteList routes={status.routes ?? []} />
         <NotConnected status={status} />
         <div className="mt-auto pt-2">
-          <ContinueAtHub hubUrl={status.hubUrl ?? ""} link={setupLink} />
+          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For Local access, point both names at the Core IP in your router’s local DNS with a 30-second TTL."}</p>
+          {proceed.error && <Alert variant="destructive">{proceed.error}</Alert>}
+          <Button className="w-full" size="lg" disabled={proceed.pending} onClick={() => void proceed.run()}>Continue setup</Button>
         </div>
       </div>
     </FlowScreen>
@@ -399,15 +420,18 @@ function AdminStep({
   const [restoring, setRestoring] = React.useState(status.restore?.state === "failed");
   const create = useAction(async (form: HTMLFormElement) => {
     const d = new FormData(form);
-    onStarted(await api.startSetup(String(d.get("username")).trim(), newPassword(d)));
+    onStarted(await api.startSetup(
+      String(d.get("username")).trim(), newPassword(d),
+      String(d.get("personalUsername")).trim(), newPassword(d, "personal-"),
+    ));
   });
   if (restoring && status.canRestore) return <RestoreStep status={status} next={next} onBack={() => setRestoring(false)} />;
   return (
     <FlowScreen
       icon={UserPlus}
-      {...stepOf("First Admin")}
-      title="Create the first Admin"
-      lede="Your Hub is reachable. This is you: the first Admin installs Apps, invites Users and manages the Hub."
+      {...stepOf("Logins")}
+      title="Create two logins"
+      lede="Use the Admin login to manage the Hub and the personal login to open Apps. Choose different usernames and passwords."
     >
       <form
         className="flex flex-1 flex-col"
@@ -417,9 +441,15 @@ function AdminStep({
         }}
       >
         <div className="flex flex-col gap-3">
-          <Label htmlFor="username">Username</Label>
+          <Label htmlFor="username">Admin username</Label>
           <Input id="username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required autoFocus />
-          <NewPasswordFields />
+          <NewPasswordFields label="Admin password" />
+          <Label htmlFor="personalUsername" className="mt-3">Personal username</Label>
+          <Input id="personalUsername" name="personalUsername" autoComplete="section-personal username" autoCapitalize="none" spellCheck={false} required />
+          <NewPasswordFields label="Personal password" prefix="personal-" />
+          <p className="text-sm text-muted-foreground">
+            The Admin cannot open personal records through the Hub. Anyone with root access to the host or the backup keys may still read raw data.
+          </p>
         </div>
         <FormFooter error={create.error} pending={create.pending} label="Continue" pendingLabel="Creating…">
           {status.canRestore && (
@@ -449,21 +479,81 @@ function RestoreStep({
   onBack: () => void;
 }) {
   const [kind, setKind] = React.useState<DestinationKind>("drive");
+  // What the backup leaves out, once the Hub has looked: the Admin sees it
+  // before the restore goes ahead.
+  const [omitted, setOmitted] = React.useState<Omission[]>([]);
+  const [replaceIngress, setReplaceIngress] = React.useState(false);
+  const [review, setReview] = React.useState<{
+    request: Record<string, string | boolean>;
+    backupTakenAt: string;
+    historyAt: string | null;
+    users: string[];
+  }>();
   const restore = useAction(async (form: HTMLFormElement) => {
-    const body: Record<string, string> = {};
-    for (const [k, v] of new FormData(form).entries()) if (typeof v === "string") body[k] = v;
-    const { backup } = await api.restoreHub(body);
-    next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
+    const fields = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    const request = review?.request ?? { ...fields, withoutOmitted: omitted.length > 0, replaceIngress };
+    try {
+      const { backup } = await api.restoreHub(request, review ? fields : undefined);
+      next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
+    } catch (err) {
+      const left = omittedBy(err);
+      if (left) {
+        setOmitted(left);
+        return;
+      }
+      if (!(err instanceof ApiError) || err.code !== "restore_review") throw err;
+      const { backup, backupTakenAt, historyAt, users } = err.data;
+      setReview({
+        request: { ...request, backup: String(backup) },
+        backupTakenAt: String(backupTakenAt),
+        historyAt: historyAt ? String(historyAt) : null,
+        users: users as string[],
+      });
+    }
   });
+  if (review) {
+    return (
+      <FlowScreen
+        icon={History}
+        {...stepOf("Logins")}
+        title="Review restored Users"
+        lede="Deletion history may be incomplete. Check each User before sign-in resumes. Erasing a User removes their private data from the restored Hub."
+        onBack={restore.pending ? undefined : () => { setReview(undefined); setOmitted([]); restore.setError(""); }}
+      >
+        <dl className="mb-5 grid gap-1 text-sm">
+          <dt className="font-medium">Backup taken</dt>
+          <dd>{new Date(review.backupTakenAt).toLocaleString()}</dd>
+          <dt className="mt-2 font-medium">Deletion history synced</dt>
+          <dd>{review.historyAt ? new Date(review.historyAt).toLocaleString() : "Unavailable"}</dd>
+        </dl>
+        <form className="flex flex-1 flex-col gap-4" onSubmit={(e) => {
+          e.preventDefault();
+          void restore.run(e.currentTarget);
+        }}>
+          {review.users.length === 0 && <p>No personal accounts remain to review.</p>}
+          {review.users.map((name, index) => (
+            <div key={name} className="grid gap-2">
+              <Label htmlFor={`decision-${index}`}>{name}</Label>
+              <Select id={`decision-${index}`} name={name} defaultValue="" required>
+                <option value="" disabled>Choose an action</option>
+                <option value="keep">Keep this User</option>
+                <option value="erase">Erase this User</option>
+              </Select>
+            </div>
+          ))}
+          <FormFooter error={restore.error} pending={restore.pending} label="Confirm and restore" pendingLabel="Checking review…" />
+        </form>
+      </FlowScreen>
+    );
+  }
   return (
     <FlowScreen
       icon={History}
-      {...stepOf("First Admin")}
+      {...stepOf("Logins")}
       title="Restore from a backup"
       lede={
         <>
-          Bring back a Hub whose machine died: its Users, settings, Apps and their data. It keeps the Tunnel you just set up,
-          so every App moves to {status.domain ?? "this domain"}, even if the backup had another.
+          Bring back a Hub whose machine died: its Users, settings, Apps, their data and saved access settings.
         </>
       }
       onBack={restore.pending ? undefined : onBack}
@@ -471,6 +561,8 @@ function RestoreStep({
       <RestoreFailed status={status} />
       <form
         className="flex flex-1 flex-col"
+        // Another place may hold another backup: look again.
+        onChange={() => setOmitted([])}
         onSubmit={(e) => {
           e.preventDefault();
           void restore.run(e.currentTarget);
@@ -489,14 +581,24 @@ function RestoreStep({
             </Select>
           </div>
           {kind === "s3" ? <BucketFields /> : <ExternalFields kind={kind} filesystems={status.filesystems ?? []} />}
+          <label className="flex items-start gap-2.5 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 rounded border-input accent-primary"
+              checked={replaceIngress}
+              onChange={(e) => setReplaceIngress(e.target.checked)}
+            />
+            <span>Replace the backup’s saved access settings with the ones you just set up on this Core</span>
+          </label>
         </div>
-        <FormFooter error={restore.error} pending={restore.pending} label="Restore this Hub" pendingLabel="Looking for the backups…" />
+        {omitted.length > 0 && <Alert className="mt-4">{omittedText(omitted, (app) => app)}</Alert>}
+        <FormFooter error={restore.error} pending={restore.pending} label={omitted.length > 0 ? "Restore the rest" : "Restore this Hub"} pendingLabel="Looking for the backups…" />
       </form>
     </FlowScreen>
   );
 }
 
-/** Restoring follows a Hub Restore until it ends; the Hub restarts for it, and stays at this address. */
+/** Restoring follows a Hub Restore until it ends; the Hub restarts for it. */
 function Restoring({ next }: { next: (status: SetupStatus) => void }) {
   useWatch(async () => {
     const now = await api.setupStatus();
@@ -510,7 +612,7 @@ function Restoring({ next }: { next: (status: SetupStatus) => void }) {
       icon={History}
       kicker="Hub Restore"
       title="Bringing your Hub back"
-      lede="The Hub restarts, puts back its own state, then brings back each App with its data. It stays at this address, whatever domain the backup had."
+      lede="The Hub restarts, puts back its own state, then brings back each App with its data."
     >
       <Working>Restoring. This can take a while: keep this page open, and it moves on by itself.</Working>
     </FlowScreen>
@@ -522,11 +624,10 @@ function RecoveryKitStep({
   onDone,
 }: {
   started: SetupStarted;
-  onDone: (user: Awaited<ReturnType<typeof api.completeSetup>>["user"]) => Promise<void>;
+  onDone: (done: SetupDone) => Promise<void>;
 }) {
   const finish = useAction(async (typed: string) => {
-    const { user } = await api.completeSetup(started.setupToken, typed);
-    await onDone(user);
+    await onDone(await api.completeSetup(started.setupToken, typed));
   });
   return (
     <FlowScreen
@@ -604,8 +705,14 @@ function RepairKeyStep({ onDone }: { onDone: () => void }) {
   );
 }
 
-function FinishedStep() {
-  const navigate = useNavigate();
+/** PersonalLink is how the personal User signs in the first time, on a device of their own. */
+function PersonalLink({ link }: { link: SetupDone["personalLink"] }) {
+  const [hidden, setHidden] = React.useState(false);
+  if (hidden) return null;
+  return <OneTimeLink title="Sign-in link for your personal login" link={link} onDismiss={() => setHidden(true)} />;
+}
+
+function FinishedStep({ done }: { done: SetupDone | null }) {
   return (
     <FlowScreen
       icon={PartyPopper}
@@ -613,19 +720,19 @@ function FinishedStep() {
       title="Your Hub is ready"
       lede={
         <>
-          From now on, open it at <strong className="text-foreground [overflow-wrap:anywhere]">{location.origin}</strong>, at home
-          and away. Turn on two-factor sign-in next: Admins need it to install Apps and manage the Hub.
+          On your Home Network, open <strong className="text-foreground [overflow-wrap:anywhere]">{location.origin}</strong>. Next, set up a Passkey or an authenticator app for the Admin: a password alone cannot sign you in.
         </>
       }
     >
-      <div className="mt-auto flex flex-col gap-2">
+      {done && <PersonalLink link={done.personalLink} />}
+      <p className="mt-3 text-sm text-muted-foreground">
+        Open that link with your personal username and password. You can make a new one in Users at any time.
+      </p>
+      <div className="mt-auto flex flex-col gap-2 pt-6">
         <Button asChild size="lg" className="w-full">
           <Link to="/security" replace>
-            Turn on two-factor sign-in
+            Protect the Admin sign-in
           </Link>
-        </Button>
-        <Button variant="ghost" size="lg" className="w-full" onClick={() => navigate("/", { replace: true })}>
-          Later
         </Button>
       </div>
     </FlowScreen>

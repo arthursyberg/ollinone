@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/test/integration/harness"
 )
 
@@ -20,15 +21,21 @@ import (
 const rcloneImage = "rclone/rclone:1.76.0"
 
 type destinationInfo struct {
-	Name          string
-	Kind          string
-	Description   string
-	HasSecret     bool
-	LastSuccessAt *time.Time
-	LastError     string
-	LastTestAt    *time.Time
-	LastTestApp   string
-	LastTestError string
+	Name           string
+	Kind           string
+	Description    string
+	HasSecret      bool
+	LastSuccessAt  *time.Time
+	LastSnapshotID string
+	LastSnapshotAt *time.Time
+	LastError      string
+	LastTestAt     *time.Time
+	LastTestApp    string
+	LastTestError  string
+
+	LastTestSkippedAt *time.Time
+	LastTestSkipped   string
+	PausedSince       *time.Time
 }
 
 func destinationsOf(t *testing.T, admin *harness.Client) ([]destinationInfo, string) {
@@ -51,6 +58,10 @@ type testRestoreResult struct {
 	App         string
 	OK          bool
 	Error       string
+	Paused      bool
+	Skipped     string
+	SampleBytes int64
+	FreeBytes   int64
 }
 
 func testRestoreNow(t *testing.T, admin *harness.Client) map[string]testRestoreResult {
@@ -81,7 +92,7 @@ func onHost(t *testing.T, project, dir, script string) {
 
 // s3Server starts an S3-compatible server on Docker's default bridge and
 // returns its endpoint as the backup runner reaches it.
-func s3Server(t *testing.T, project string) string {
+func s3Server(t *testing.T, project string) (string, string) {
 	t.Helper()
 	// The bucket "hub" is made first, as an Admin makes theirs with the
 	// provider: a top-level folder is a bucket.
@@ -99,7 +110,7 @@ func s3Server(t *testing.T, project string) string {
 	if err != nil || ip == "" {
 		t.Fatalf("the S3 server's address: %v %s %s", err, out, stderrOf(err))
 	}
-	return "http://" + ip + ":9000"
+	return "http://" + ip + ":9000", id
 }
 
 func stderrOf(err error) string {
@@ -120,7 +131,7 @@ func TestBackupsGoOffTheMachineAndAreTestRestored(t *testing.T) {
 	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 	hub := harness.Start(t, harness.WithOfficialSource(source), harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders))
 	t.Cleanup(func() { onHost(t, hub.Project(), folders, "rm -rf /dest/*") })
-	endpoint := s3Server(t, hub.Project())
+	endpoint, _ := s3Server(t, hub.Project())
 	admin := signedInAdmin(t, hub)
 	installNotes(t, admin, notesID)
 	writeNotesData(t, hub.Client(t), notesURL)
@@ -192,7 +203,7 @@ func TestBackupsGoOffTheMachineAndAreTestRestored(t *testing.T) {
 	if results["external"].OK || !results["hub-disk"].OK || !results["bucket"].OK {
 		t.Fatalf("test restore with the drive's data gone = %+v", results)
 	}
-	if a, ok := findAlert(alerts(t, admin), "test_restore_failed", "external"); !ok || a.Message == "" {
+	if a, ok := findAlert(alerts(t, admin), "test_restore_failed", "external"); !ok || a.Severity != "critical" || a.Message == "" {
 		t.Fatalf("no test_restore_failed Alert: %+v", alerts(t, admin))
 	}
 
@@ -223,4 +234,111 @@ func TestBackupsGoOffTheMachineAndAreTestRestored(t *testing.T) {
 		}
 	}
 	takeBackup(t, admin)
+}
+
+func TestIncompleteDeletionLogSync(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t)
+	admin := signedInAdmin(t, hub)
+	disk := hub.Project() + "-backups"
+	first := takeBackup(t, admin)
+	before, _ := destinationsOf(t, admin)
+	if before[0].LastSnapshotID != first.ID || before[0].LastSnapshotAt == nil || !before[0].LastSnapshotAt.Equal(first.TakenAt.Truncate(time.Microsecond)) {
+		t.Fatalf("missing recovery point for %+v: %+v", first, before)
+	}
+	onHost(t, hub.Project(), disk, "rm -f /dest/deletions.enc && mkdir /dest/deletions.enc")
+	r := admin.WithTimeout(5*time.Minute).Post("/api/v1/backups", nil)
+	if r.StatusCode != http.StatusBadGateway || !strings.Contains(string(r.Body), "deletion log") {
+		t.Fatalf("blocked final sync: %s %s", r.Status, r.Body)
+	}
+	after, _ := destinationsOf(t, admin)
+	if after[0].LastSnapshotID != first.ID || !after[0].LastSuccessAt.Equal(*before[0].LastSuccessAt) || !strings.Contains(after[0].LastError, "incomplete") {
+		t.Fatalf("incomplete backup advanced success or hid failure: %+v", after)
+	}
+	if len(backupsOf(t, admin)) != 2 {
+		t.Fatal("expected both snapshots before final sync")
+	}
+	onHost(t, hub.Project(), disk, "rmdir /dest/deletions.enc")
+	takeBackup(t, admin)
+	onHost(t, hub.Project(), disk, "test -s /dest/deletions.enc")
+	if _, ok := findAlert(alerts(t, admin), "backup_failed", "hub-disk"); ok {
+		t.Fatal("backup failure stayed active after successful sync")
+	}
+}
+
+func TestBucketRecoversDespiteLocalSyncFailure(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithEnv("HUBTEST_DELETION_WINDOW", "1s"), harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
+	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	endpoint, server := s3Server(t, hub.Project())
+	bucket := map[string]string{"kind": "s3", "endpoint": endpoint, "bucket": "hub", "prefix": "home", "accessKeyId": "testkey", "secretAccessKey": "testsecret123"}
+	wantStatus(t, "save bucket", setDestination(admin.client, "bucket", bucket), http.StatusNoContent)
+	invite(t, hub, admin.client, "bo", "bo's long password")
+	bo := deleteUser(t, admin.client, "bo")
+	eventually(t, time.Minute, "bo erased", func() string {
+		bo = deletionOf(t, admin.client, bo.ID)
+		if bo.ErasedAt == nil {
+			return "still pending"
+		}
+		return ""
+	})
+	onHost(t, hub.Project(), hub.Project()+"-backups", "mkdir /dest/deletions.enc")
+	wantStatus(t, "local log blocked", admin.client.WithTimeout(5*time.Minute).Post("/api/v1/backups", nil), http.StatusBadGateway)
+	list, _ := destinationsOf(t, admin.client)
+	if len(list) != 2 || list[0].LastSuccessAt != nil || list[1].LastSuccessAt == nil || list[1].LastSnapshotID == "" || list[0].LastSnapshotID != "" {
+		t.Fatalf("bucket should succeed independently: %+v", list)
+	}
+	raw, err := exec.Command("docker", "exec", server, "cat", "/data/hub/home/deletions.enc").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := backup.OpenDeletionLog(raw, admin.backupKey)
+	if err != nil || len(log) != 1 || itoa(log[0].UserID) != bo.ID || !log[0].ErasedAt.Equal(*bo.ErasedAt) {
+		t.Fatalf("bucket deletion history: %v, %v", log, err)
+	}
+	if x := testRestoreNow(t, admin.client)["bucket"]; !x.OK || x.App != "hub" {
+		t.Fatalf("bucket restore: %+v", x)
+	}
+}
+
+// The selected snapshot includes bo's working credentials. Only the
+// separate log knows the later erasure.
+func TestBucketHistoryProtectsOlderSnapshot(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithEnv("HUBTEST_DELETION_WINDOW", "1s"), harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
+	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	// Enroll the retained account before backup so the restored Hub can verify its second factor.
+	signedInClient(t, hub, "personal", personalPassword)
+	endpoint, server := s3Server(t, hub.Project())
+	bucket := map[string]string{"kind": "s3", "endpoint": endpoint, "bucket": "hub", "prefix": "home", "accessKeyId": "testkey", "secretAccessKey": "testsecret123"}
+	wantStatus(t, "save bucket", setDestination(admin.client, "bucket", bucket), http.StatusNoContent)
+	invite(t, hub, admin.client, "bo", "bo's long password")
+	takeBackup(t, admin.client)
+	// Keep the earlier snapshot outside the daily pruning policy.
+	bucket["prefix"] = "later"
+	wantStatus(t, "save second prefix", setDestination(admin.client, "bucket", bucket), http.StatusNoContent)
+	bo := deleteUser(t, admin.client, "bo")
+	eventually(t, time.Minute, "bo erased", func() string {
+		if deletionOf(t, admin.client, bo.ID).ErasedAt == nil {
+			return "still pending"
+		}
+		return ""
+	})
+	takeBackup(t, admin.client)
+	if out, err := exec.Command("docker", "exec", server, "rclone", "copyto",
+		"/data/hub/later/deletions.enc", ":s3:hub/home/deletions.enc",
+		"--config=/dev/null", "--s3-provider=Other", "--s3-access-key-id=testkey",
+		"--s3-secret-access-key=testsecret123", "--s3-no-check-bucket",
+		"--s3-endpoint=http://127.0.0.1:9000", "--ignore-times", "--retries=1").CombinedOutput(); err != nil {
+		t.Fatalf("sync deletion history: %v %s", err, out)
+	}
+	fresh := harness.Start(t)
+	bucket["prefix"] = "home"
+	bucket["backupKey"] = admin.backupKey
+	wantStatus(t, "restore earlier snapshot", fresh.SetupClient(t).WithTimeout(3*time.Minute).Post("/api/v1/setup/restore", bucket), http.StatusAccepted)
+	if st := waitRestored(t, fresh); st.Restore.State != "restored" {
+		t.Fatalf("restore: %+v", st.Restore)
+	}
+	wantError(t, "later deletion", signIn(fresh.Client(t), map[string]string{"username": "bo", "password": "bo's long password"}), 401, "bad_credentials")
+	signedInClient(t, fresh, "personal", personalPassword)
 }

@@ -32,7 +32,7 @@ const DeletedUser = "deleted user"
 // against OLLINONE_NOTICE_KEY and it names this App; acting on one twice
 // does no harm, as the Hub may send it again.
 func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
-	var refusing atomic.Bool
+	var refusing, loseAck atomic.Bool
 	mux.HandleFunc("POST /ollinone/notices", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 		if err != nil {
@@ -57,7 +57,8 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			http.Error(w, "this notice is for another App", http.StatusBadRequest)
 			return
 		}
-		if refusing.Load() {
+		tag, err := db.Exec(r.Context(), `DELETE FROM refuse_next_notice`)
+		if err != nil || tag.RowsAffected() > 0 || refusing.Load() {
 			http.Error(w, "refusing notices on purpose", http.StatusServiceUnavailable)
 			return
 		}
@@ -68,6 +69,9 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			return
 		}
 		err = pgx.BeginFunc(r.Context(), db, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(r.Context(), `DELETE FROM personal_notes WHERE owner = $1`, n.Subject); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(r.Context(), `DELETE FROM notes WHERE owner = $1 AND NOT shared`, n.Subject); err != nil {
 				return err
 			}
@@ -82,6 +86,10 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 			return
 		}
 		log.Printf("erased deleted User %s", n.Subject)
+		if loseAck.Swap(false) {
+			http.Error(w, "lost acknowledgement after commit", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /ollinone/notices", func(w http.ResponseWriter, r *http.Request) {
@@ -105,11 +113,20 @@ func newNotices(mux *http.ServeMux, db *pgxpool.Pool) {
 		}
 		writeJSON(w, map[string]any{"notices": append([]received{}, out...)})
 	})
+	// Survives a restart and can be captured in a backup.
+	mux.HandleFunc("POST /notices/refuse-next", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := db.Exec(r.Context(), `INSERT INTO refuse_next_notice VALUES (true) ON CONFLICT DO NOTHING`); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /notices/refuse", func(w http.ResponseWriter, _ *http.Request) {
 		refusing.Store(true)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /notices/accept", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /notices/accept", func(w http.ResponseWriter, r *http.Request) {
+		loseAck.Store(r.URL.Query().Get("loseAck") == "1")
 		refusing.Store(false)
 		w.WriteHeader(http.StatusNoContent)
 	})

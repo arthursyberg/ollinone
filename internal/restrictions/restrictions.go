@@ -82,7 +82,7 @@ func (a *Restrictions) Set(ctx context.Context, appID string, r Restriction) (Re
 		if _, err := tx.Exec(ctx, `INSERT INTO app_restrictions (app_id) VALUES ($1)`, appID); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT username FROM users WHERE username = ANY($1)`, r.Users)
+		rows, err := tx.Query(ctx, `SELECT username FROM users WHERE role = 'user' AND deleted_at IS NULL AND username = ANY($1)`, r.Users)
 		if err != nil {
 			return err
 		}
@@ -100,7 +100,7 @@ func (a *Restrictions) Set(ctx context.Context, appID string, r Restriction) (Re
 			return &UnknownUsersError{Usernames: unknown}
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO app_restriction_users (app_id, user_id)
-			SELECT $1, id FROM users WHERE username = ANY($2)`, appID, r.Users)
+			SELECT $1, id FROM users WHERE role = 'user' AND deleted_at IS NULL AND username = ANY($2)`, appID, r.Users)
 		return err
 	})
 	var unknown *UnknownUsersError
@@ -121,8 +121,9 @@ func (a *Restrictions) Allowed(ctx context.Context, db interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }, appID string, userID int64) (bool, error) {
 	var ok bool
-	err := db.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM app_restrictions WHERE app_id = $1)
-		OR EXISTS (SELECT 1 FROM app_restriction_users WHERE app_id = $1 AND user_id = $2)`,
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $2 AND role = 'user' AND deleted_at IS NULL)
+ AND (NOT EXISTS (SELECT 1 FROM app_restrictions WHERE app_id = $1)
+		OR EXISTS (SELECT 1 FROM app_restriction_users WHERE app_id = $1 AND user_id = $2))`,
 		appID, userID).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("restrictions: %w", err)

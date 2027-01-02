@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 )
 
@@ -16,8 +17,11 @@ func (s *server) routesRunning(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/stop", s.adminOnly(s.appAction(s.Lifecycle.Stop)))
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/start", s.adminOnly(s.appAction(s.Lifecycle.Start)))
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/restart", s.adminOnly(s.appAction(s.Lifecycle.Restart)))
+	mux.HandleFunc("POST "+Prefix+"/apps/{id}/rotate-credentials", s.adminOnly(s.rotateCredentials))
 	mux.HandleFunc("GET "+Prefix+"/apps/{id}/logs", s.adminOnly(s.appLogs))
 	mux.HandleFunc("GET "+Prefix+"/alerts", s.adminOnly(s.listAlerts))
+	mux.HandleFunc("POST "+Prefix+"/alerts/acknowledge", s.adminOnly(s.respondAlert(false)))
+	mux.HandleFunc("POST "+Prefix+"/alerts/snooze", s.adminOnly(s.respondAlert(true)))
 }
 
 type appStatusJSON struct {
@@ -112,15 +116,23 @@ func (s *server) runningError(w http.ResponseWriter, r *http.Request, err error)
 		writeError(w, http.StatusNotFound, "not_installed", "no installed App has this id")
 		return
 	}
+	if errors.Is(err, lifecycle.ErrHeld) {
+		writeError(w, http.StatusConflict, "updating", "the App is being updated or rolled back")
+		return
+	}
 	s.internalError(w, r, err)
 }
 
 type alertJSON struct {
-	Kind      string    `json:"kind"`
-	Subject   string    `json:"subject"`
-	Message   string    `json:"message"`
-	RaisedAt  time.Time `json:"raisedAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Acknowledged bool       `json:"acknowledged"`
+	SnoozedUntil *time.Time `json:"snoozedUntil,omitempty"`
+	ID           int64      `json:"id"`
+	Severity     string     `json:"severity"`
+	Kind         string     `json:"kind"`
+	Subject      string     `json:"subject"`
+	Message      string     `json:"message"`
+	RaisedAt     time.Time  `json:"raisedAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 func (s *server) listAlerts(w http.ResponseWriter, r *http.Request) {
@@ -129,10 +141,40 @@ func (s *server) listAlerts(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	history, err := s.Alerts.History(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": alertList(list), "history": alertList(history)})
+}
+
+func alertList(list []alerts.Alert) []alertJSON {
 	out := make([]alertJSON, 0, len(list))
 	for _, a := range list {
-		out = append(out, alertJSON{Kind: string(a.Kind), Subject: a.Subject, Message: a.Message,
+		out = append(out, alertJSON{Acknowledged: a.Acknowledged, SnoozedUntil: a.SnoozedUntil, ID: a.ID, Severity: string(a.Severity), Kind: string(a.Kind), Subject: a.Subject, Message: a.Message,
 			RaisedAt: a.RaisedAt, UpdatedAt: a.UpdatedAt})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"alerts": out})
+	return out
+}
+
+func (s *server) respondAlert(snooze bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID int64 `json:"id"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		ok, err := s.Alerts.Respond(r.Context(), in.ID, snooze)
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusConflict, "alert_changed", "This Alert has changed or cannot be snoozed.")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

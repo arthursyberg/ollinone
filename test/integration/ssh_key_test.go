@@ -33,17 +33,25 @@ type setupSSHStep struct {
 
 // finishSetup runs first-run setup up to the first Admin, signed in on the
 // returned client without a second factor yet, as setup leaves them.
-func finishSetup(t *testing.T, hub *harness.Hub, username string) *harness.Client {
+func finishSetup(t *testing.T, hub *harness.Hub, username string) (*harness.Client, setupDone) {
 	t.Helper()
 	c := hub.SetupClient(t)
-	r := c.Post("/api/v1/setup", map[string]string{"username": username, "password": "a long admin password"})
+	r := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": username, "password": "a long admin password"})
 	wantStatus(t, "start setup", r, http.StatusCreated)
 	var started setupStarted
 	r.JSON(t, &started)
 	r = c.Post("/api/v1/setup/complete", map[string]string{
 		"setupToken": started.SetupToken, "recoveryCode": started.RecoveryKit.RecoveryCode})
 	wantStatus(t, "finish setup", r, http.StatusOK)
-	return c
+	var done setupDone
+	r.JSON(t, &done)
+	return c, done
+}
+
+// setupDone is what finishing setup hands out.
+type setupDone struct {
+	PersonalLink linkResponse  `json:"personalLink"`
+	AdminLink    *linkResponse `json:"adminLink"`
 }
 
 func sshStepOpen(t *testing.T, c *harness.Client) bool {
@@ -56,7 +64,7 @@ func sshStepOpen(t *testing.T, c *harness.Client) bool {
 func TestSetupOffersAnSSHKeyStepThatCanBeSkipped(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	stranger := hub.Client(t)
+	stranger := hub.Local(t)
 
 	if sshStepOpen(t, stranger) {
 		t.Fatal("the SSH step is offered before there is a first Admin")
@@ -64,10 +72,15 @@ func TestSetupOffersAnSSHKeyStepThatCanBeSkipped(t *testing.T) {
 	wantError(t, "set a key before setup", stranger.Post("/api/v1/setup/ssh-key", map[string]string{"key": repairKey}),
 		http.StatusUnauthorized, "not_signed_in")
 
-	admin := finishSetup(t, hub, "ana")
+	admin, done := finishSetup(t, hub, "ana")
 	if !sshStepOpen(t, admin) {
 		t.Fatal("the SSH step is not offered once the first Admin exists")
 	}
+	personal := hub.Local(t)
+	wantStatus(t, "local personal sign in", signIn(personal, map[string]string{
+		"username": "personal", "password": personalPassword, "link": done.PersonalLink.Token}), 200)
+	wantError(t, "personal User cannot take the SSH step", personal.Post("/api/v1/setup/ssh-key", map[string]string{"key": repairKey}),
+		http.StatusForbidden, "admin_only")
 	// Someone else on the network cannot take the step.
 	wantError(t, "skip without signing in", stranger.Post("/api/v1/setup/ssh-key/skip", nil),
 		http.StatusUnauthorized, "not_signed_in")
@@ -91,7 +104,7 @@ func TestSetupOffersAnSSHKeyStepThatCanBeSkipped(t *testing.T) {
 func TestSetupRefusesAMalformedSSHKeyAndAcceptsAGoodOne(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	admin := finishSetup(t, hub, "ana")
+	admin, _ := finishSetup(t, hub, "ana")
 
 	r := admin.Post("/api/v1/setup/ssh-key", map[string]string{"key": "hunter2"})
 	wantError(t, "set a malformed key", r, http.StatusUnprocessableEntity, "invalid_ssh_key")
@@ -212,7 +225,7 @@ func TestOnlyAdminsSeeOrChangeTheSSHKey(t *testing.T) {
 func TestTheSetupSSHStepClosesAfterItsWindow(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t, harness.WithEnv("OLLINONE_SSH_SETUP_WINDOW", "3s"))
-	admin := finishSetup(t, hub, "ana")
+	admin, _ := finishSetup(t, hub, "ana")
 	if !sshStepOpen(t, admin) {
 		t.Fatal("the SSH step is not offered right after setup")
 	}
@@ -222,4 +235,56 @@ func TestTheSetupSSHStepClosesAfterItsWindow(t *testing.T) {
 	}
 	wantError(t, "set a key after the window", admin.Post("/api/v1/setup/ssh-key", map[string]string{"key": repairKey}),
 		http.StatusConflict, "ssh_key_step_taken")
+}
+
+func TestRecoveryDoesNotReopenSetupSSHStep(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t)
+	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	recovered := hub.Local(t)
+	wantStatus(t, "recover before taking the SSH step", signIn(recovered, map[string]string{
+		"username": "ana", "password": admin.password, "recoveryCode": admin.recoveryCode,
+	}), http.StatusOK)
+	if sshStepOpen(t, recovered) {
+		t.Fatal("clearing the second factor reopened the setup SSH step")
+	}
+	wantError(t, "cannot bypass second factor after recovery", recovered.Post("/api/v1/setup/ssh-key", map[string]string{"key": repairKey}),
+		http.StatusConflict, "ssh_key_step_taken")
+}
+
+// In Scoped Host Mode the machine belongs to its own administrator: the Hub
+// offers no Repair Key anywhere, and giving it a directory to write one to
+// does not bring it back.
+func TestInScopedHostModeTheHubNeverTakesARepairKey(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithoutTunnel(), harness.WithEnv("OLLINONE_HOST_MODE", "scoped"))
+	check := func(when string, admin *harness.Client) {
+		t.Helper()
+		if sshStepOpen(t, admin) {
+			t.Fatalf("%s: setup offers the SSH step", when)
+		}
+		key := map[string]string{"key": repairKey}
+		for _, r := range []*harness.Response{
+			admin.Post("/api/v1/setup/ssh-key", key),
+			admin.Post("/api/v1/setup/ssh-key/skip", nil),
+			admin.Do(http.MethodPut, "/api/v1/ssh-key", key),
+			admin.Do(http.MethodDelete, "/api/v1/ssh-key", nil),
+		} {
+			wantError(t, when+": "+r.Request.Method+" "+r.Request.URL.Path, r, http.StatusConflict, "host_managed_ssh")
+		}
+		var state struct {
+			sshKeyState
+			HostManaged bool `json:"hostManaged"`
+		}
+		r := admin.Get("/api/v1/ssh-key")
+		wantStatus(t, when+": read the SSH screen", r, http.StatusOK)
+		r.JSON(t, &state)
+		if state.Key != nil || !state.HostManaged {
+			t.Fatalf("%s: the SSH screen says %s", when, r.Body)
+		}
+	}
+	admin := signedInAdmin(t, hub)
+	check("fresh", admin)
+	hub.SetEnv(t, "OLLINONE_SSH_DIR", t.TempDir())
+	check("with an SSH directory set", admin)
 }

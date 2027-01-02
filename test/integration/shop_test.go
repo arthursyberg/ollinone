@@ -171,7 +171,7 @@ func TestTheShopListsBothSourcesAndFindsApps(t *testing.T) {
 	}
 }
 
-func TestACommunityAppPromotedToOfficialKeepsItsAppData(t *testing.T) {
+func TestCommunityInstallKeepsItsSourceAndData(t *testing.T) {
 	t.Parallel()
 	official := harness.FixtureSource(t)
 	community := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
@@ -187,7 +187,7 @@ func TestACommunityAppPromotedToOfficialKeepsItsAppData(t *testing.T) {
 	before := readNotesData(t, hub.Client(t), appURL)
 
 	sourceOf := func() string {
-		r := admin.Get("/api/v1/apps")
+		r := admin.Get("/api/v1/apps?all=true")
 		var out struct{ Apps []struct{ ID, Source string } }
 		r.JSON(t, &out)
 		if len(out.Apps) != 1 {
@@ -199,23 +199,66 @@ func TestACommunityAppPromotedToOfficialKeepsItsAppData(t *testing.T) {
 		t.Fatalf("installed from %q, want community", s)
 	}
 
-	// OllinOne reviews it and promotes it; the Hub follows on its own.
-	harness.PublishToSource(t, official, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
-	deadline := time.Now().Add(time.Minute)
-	for sourceOf() != "official" {
-		if time.Now().After(deadline) {
-			t.Fatal("the installed App never switched to the Official Source")
-		}
-		time.Sleep(time.Second)
-	}
+	// A reviewed release changes the Shop, never the origin of installed code.
+	harness.PublishToSource(t, official, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: notesVersion("3.0.0", "1", "Reviewed")})
+	refreshShop(t, admin)
 	if apps, _ := shopQuery(t, admin, ""); listingIDs(apps) != "official:"+notesID || apps[0].Unreviewed || !apps[0].Installed {
 		t.Fatalf("shop after promotion = %+v", apps)
 	}
-
+	if sourceOf() != "community" || len(appUpdates(t, admin)) != 0 {
+		t.Fatal("promotion changed the installed Source or offered its release")
+	}
+	harness.PublishToSource(t, community, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: notesVersion("2.0.0", "1", "Community")})
+	refreshShop(t, admin)
+	if offers := appUpdates(t, admin); len(offers) != 1 || offers[0].Version != "2.0.0" || offers[0].Source != "community" {
+		t.Fatalf("wrong updates after promotion: %+v", offers)
+	}
+	if r := updateApp(admin, notesID, "2.0.0"); r.StatusCode != http.StatusOK {
+		t.Fatalf("community update: %s %s", r.Status, r.Body)
+	}
+	harness.PublishToSource(t, community)
+	harness.PublishToSource(t, official)
+	refreshShop(t, admin)
+	if apps, _ := shopQuery(t, admin, ""); len(apps) != 0 {
+		t.Fatalf("removed Apps still in Shop: %+v", apps)
+	}
+	if err := os.Rename(filepath.Join(community, "objects"), filepath.Join(community, "unavailable")); err != nil {
+		t.Fatal(err)
+	}
+	if r := admin.Post("/api/v1/shop/refresh", nil); r.StatusCode != http.StatusBadGateway {
+		t.Fatalf("unavailable source: %s %s", r.Status, r.Body)
+	}
+	hub.Restart(t, "hub")
+	if sourceOf() != "community" {
+		t.Fatal("lost installed Source after restart")
+	}
 	// Still running, on the same App Data.
 	after := readNotesData(t, hub.Client(t), appURL)
 	if strings.Join(after.notes, ",") != strings.Join(before.notes, ",") || after.redis != before.redis ||
 		after.file != before.file || after.key != before.key || len(after.notes) == 0 {
 		t.Fatalf("App Data after promotion = %+v, before = %+v", after, before)
+	}
+}
+
+func TestInstallCannotSubstituteCommunityForReviewedRelease(t *testing.T) {
+	t.Parallel()
+	fixture := harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK}
+	official := harness.FixtureSource(t, fixture)
+	community := harness.FixtureSource(t, fixture)
+	hub := harness.Start(t, harness.WithOfficialSource(official), harness.WithCommunitySource(community))
+	admin := signedInAdmin(t, hub)
+	r := admin.Get("/api/v1/shop/" + notesID)
+	var page struct {
+		App struct{ Source, Release string }
+	}
+	r.JSON(t, &page)
+	if page.App.Source != "official" || page.App.Release == "" {
+		t.Fatalf("missing reviewed release: %s", r.Body)
+	}
+	harness.PublishToSource(t, official)
+	refreshShop(t, admin)
+	r = admin.Post("/api/v1/apps", map[string]string{"appId": notesID, "release": page.App.Release})
+	if r.StatusCode != http.StatusConflict || len(installedApps(t, admin)) != 0 {
+		t.Fatalf("stale reviewed release: %s %s", r.Status, r.Body)
 	}
 }

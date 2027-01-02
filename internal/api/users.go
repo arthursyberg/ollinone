@@ -3,9 +3,11 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
 )
 
 // Users and Admins: invites, roles, password resets and the User list
@@ -15,6 +17,7 @@ func (s *server) routesUsers(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/users", s.adminOnly(s.listUsers))
 	mux.HandleFunc("PUT "+Prefix+"/users/{username}/role", s.adminOnly(s.setRole))
 	mux.HandleFunc("POST "+Prefix+"/users/{username}/password-reset", s.adminOnly(s.createPasswordReset))
+	mux.HandleFunc("POST "+Prefix+"/users/{username}/sign-in-link", s.adminOnly(s.createSignInLink))
 	mux.HandleFunc("DELETE "+Prefix+"/users/{username}/second-factor", s.adminOnly(s.resetSecondFactor))
 	mux.HandleFunc("GET "+Prefix+"/invites", s.adminOnly(s.listInvites))
 	mux.HandleFunc("POST "+Prefix+"/invites", s.adminOnly(s.createInvite))
@@ -28,12 +31,13 @@ type userInfoJSON struct {
 	Username     string     `json:"username"`
 	Role         string     `json:"role"`
 	SecondFactor bool       `json:"secondFactor"`
+	Passkey      bool       `json:"passkey"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastSignInAt *time.Time `json:"lastSignInAt"`
 }
 
 func toUserInfoJSON(u identity.UserInfo) userInfoJSON {
-	return userInfoJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor,
+	return userInfoJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor, Passkey: u.Passkey,
 		CreatedAt: u.CreatedAt, LastSignInAt: u.LastSignInAt}
 }
 
@@ -46,14 +50,15 @@ type linkJSON struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-// toLinkJSON builds the link on the address the Admin reached the Hub at;
-// Caddy only routes the Hub's own host names here.
-func toLinkJSON(r *http.Request, page string, l identity.Link) linkJSON {
-	return linkJSON{ID: l.ID, Token: l.Token, URL: "https://" + r.Host + page + "#" + l.Token, ExpiresAt: l.ExpiresAt}
+// Share the public Hub origin used by OIDC, even if the Admin is still
+// signed in at the bootstrap hostname.
+func (s *server) toLinkJSON(page string, l identity.Link) linkJSON {
+	origin := strings.TrimSuffix(s.OIDC.Issuer(), oidcprovider.Path)
+	return linkJSON{ID: l.ID, Token: l.Token, URL: origin + page + "#" + l.Token, ExpiresAt: l.ExpiresAt}
 }
 
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.Identity.ListUsers(r.Context())
+	users, err := s.Identity.ListUsers(r.Context(), s.passkeySite(r).Domain)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -65,19 +70,9 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
 
+// Reject stale clients explicitly. Roles are fixed at creation.
 func (s *server) setRole(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Role string `json:"role"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	u, err := s.Identity.SetRole(r.Context(), r.PathValue("username"), identity.Role(in.Role))
-	if err != nil {
-		s.identityError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toUserInfoJSON(u))
+	writeError(w, http.StatusConflict, "fixed_role", "the Admin and personal Users have separate, fixed roles")
 }
 
 func (s *server) createPasswordReset(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +81,18 @@ func (s *server) createPasswordReset(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toLinkJSON(r, "/reset-password", l))
+	writeJSON(w, http.StatusCreated, s.toLinkJSON("/reset-password", l))
+}
+
+// createSignInLink makes a link that gets a User past the second step
+// once, with their password, to set up a Passkey or an authenticator app.
+func (s *server) createSignInLink(w http.ResponseWriter, r *http.Request) {
+	l, err := s.Identity.CreateSignInLink(r.Context(), currentUser(r), r.PathValue("username"))
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.toLinkJSON("/sign-in", l))
 }
 
 func (s *server) resetSecondFactor(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +128,7 @@ func (s *server) createInvite(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toLinkJSON(r, "/join", l))
+	writeJSON(w, http.StatusCreated, s.toLinkJSON("/join", l))
 }
 
 func (s *server) revokeInvite(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +144,8 @@ func (s *server) revokeInvite(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// join creates a User from an invite link and signs them in.
+// join creates a User from an invite link and signs them in, to set up a
+// Passkey or an authenticator app.
 func (s *server) join(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token    string `json:"token"`

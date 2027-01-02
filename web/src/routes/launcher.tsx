@@ -15,7 +15,7 @@ import { byteSize } from "@/lib/format";
 import { angleOf, pointOn, ringMax } from "@/lib/ring";
 import { useScreenTitle } from "@/lib/use-screen-title";
 import { cn } from "@/lib/utils";
-import { useUser } from "@/session";
+import { managesHub, useUser } from "@/session";
 
 function greeting(now = new Date()): string {
   const h = now.getHours();
@@ -35,7 +35,7 @@ const stateWords: Record<Tone, string> = { ok: "Running", bad: "Not answering", 
 export function Launcher() {
   const { mine, statuses, checked, reload } = useHubApps();
   const user = useUser();
-  const manages = user.role === "admin" && user.secondFactor;
+  const manages = managesHub(user);
   React.useEffect(() => void reload(), [reload]);
 
   // Only an Admin is told how Apps are doing; for anyone else a segment is just an App.
@@ -234,7 +234,7 @@ function NoApps({ admin }: { admin: boolean }) {
     <div className="flex flex-col items-start gap-4">
       <p className="max-w-sm text-lg leading-relaxed text-muted-foreground">
         {admin
-          ? "Your Hub is ready. Add an App from the Shop and it takes its place on the ring, for you and everyone you invite."
+          ? "Use Settings to manage Apps. Sign out and use your personal login to open them."
           : "There are no Apps here yet. When an Admin adds Apps for you, they show up right here."}
       </p>
       {admin && (
@@ -253,7 +253,7 @@ const problemsShown = 2;
 function Needs() {
   const user = useUser();
   const problems = useProblems();
-  const manages = user.role === "admin" && user.secondFactor;
+  const manages = managesHub(user);
   const [kitOutdated, setKitOutdated] = React.useState(false);
   React.useEffect(() => {
     if (!manages) return;

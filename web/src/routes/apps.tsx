@@ -1,4 +1,4 @@
-import { ChevronRight, ExternalLink, FileText, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
+import { ChevronRight, FileText, KeyRound, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
 import * as React from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
@@ -180,7 +180,7 @@ function KeptDataSection() {
       <SectionHeading
         id="kept-data"
         title="Kept App Data"
-        lede="An Uninstalled App keeps its App Data, so installing it again from the Shop picks up where it left off. Purge it to destroy it for good."
+        lede="An Uninstalled App keeps its App Data, so installing it again from the Shop picks up where it left off. Purge removes kept data. Historical backups expire according to your retention policy."
       />
       <div ref={said} className="empty:hidden">
         {purged && <Alert>{purged}</Alert>}
@@ -200,6 +200,11 @@ function KeptDataSection() {
                   {k.bytes === null ? "Size unknown" : byteSize(k.bytes)}
                   {k.uninstalledAt && ` · Uninstalled ${when(k.uninstalledAt)}`}
                 </span>
+                {k.unsafe && (
+                  <span className="block text-sm text-muted-foreground">
+                    A change to this App Data did not finish. Installing the App again first brings it back as it was before.
+                  </span>
+                )}
               </span>
               <span className="flex gap-2">
                 <Button asChild variant="secondary" size="sm">
@@ -244,9 +249,9 @@ function PurgeDialog({ kept, onClose, onPurged }: { kept: KeptData; onClose: () 
       title={`Purge the App Data of ${kept.name}?`}
       description={
         <>
-          This destroys the App Data {kept.name} kept{kept.bytes === null ? "" : ` (${byteSize(kept.bytes)})`} for good: its
-          databases, files and secrets, and who may open it. <strong className="text-foreground">It cannot be brought back</strong>,
-          and installing {kept.name} again starts it empty.
+          Purge deletes the databases, files and secrets kept for {kept.name}{kept.bytes === null ? "" : ` (${byteSize(kept.bytes)})`}.
+          It also removes its Restrictions and queued Notices. <strong className="text-foreground">The next install starts empty.</strong>{" "}
+          Historical backups expire separately under your backup retention policy.
         </>
       }
     >
@@ -376,19 +381,12 @@ function OneApp({ id }: { id: string }) {
             </div>
           </>
         }
-        actions={
-          <Button asChild variant="secondary" className="w-full sm:w-auto">
-            <a href={st.url}>
-              Open
-              <ExternalLink aria-hidden="true" />
-            </a>
-          </Button>
-        }
       />
       {error && <Alert variant="destructive">The state shown may be out of date. {error.text}</Alert>}
       <RunningCard st={st} onChange={setSt} />
       <VersionCard st={st} onChange={load} />
       <RestrictionCard app={st} />
+      <PasswordsCard st={st} onChange={load} />
       <LogsCard appId={st.id} onLoaded={() => void load()} />
       <UninstallCard st={st} />
     </div>
@@ -447,12 +445,12 @@ function RunningCard({ st, onChange }: { st: AppStatus; onChange: (st: AppStatus
             Start
           </Button>
         ) : (
-          <Button variant="secondary" onClick={() => void act.run("stop")} disabled={act.pending}>
+          <Button variant="secondary" onClick={() => void act.run("stop")} disabled={act.pending || st.state === "updating"}>
             <Square aria-hidden="true" />
             Stop
           </Button>
         )}
-        <Button variant="secondary" onClick={() => void act.run("restart")} disabled={act.pending}>
+        <Button variant="secondary" onClick={() => void act.run("restart")} disabled={act.pending || st.state === "updating"}>
           <RotateCw aria-hidden="true" />
           Restart
         </Button>
@@ -462,9 +460,9 @@ function RunningCard({ st, onChange }: { st: AppStatus; onChange: (st: AppStatus
 }
 
 /**
- * VersionCard offers a newer version of the App for the Admin to approve,
- * with what changed, and rolling back its last update. Nothing updates
- * without the Admin pressing the button.
+ * VersionCard offers a newer version of the App, with what changed and why
+ * it waits for the Admin if the Hub does not install it by itself, and
+ * rolling back the last update.
  */
 function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<void> }) {
   const [confirmRollback, setConfirmRollback] = React.useState(false);
@@ -507,8 +505,11 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
             {st.update.changes || "The App Author did not say what changed."}
           </div>
           <p className="text-sm text-muted-foreground">
-            The Hub backs {st.name} up just before updating it, so you can roll the update back.
+            The Hub backs {st.name} up just before updating it, so you can roll the update back. Nobody can use{" "}
+            {st.name} until the update is done.
           </p>
+          {st.update.waits && <Alert>Not installed automatically. {st.update.waits}</Alert>}
+          {st.update.warning && <Alert>{st.update.warning}</Alert>}
           {update.pending && (
             <Working>
               Backing {st.name} up, then updating it to {st.update.version}. This can take a few minutes.
@@ -523,7 +524,9 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
       {st.rollback && (
         <div className="flex flex-col gap-3">
           <p>
-            Updated from {st.rollback.version} on {when(st.rollback.updatedAt)}.
+            {st.state === "updating"
+              ? `The update from ${st.rollback.version} on ${when(st.rollback.updatedAt)} has not finished.`
+              : `Updated from ${st.rollback.version} on ${when(st.rollback.updatedAt)}.`}
           </p>
           <Button
             variant="outline"
@@ -577,6 +580,53 @@ function RestrictionCard({ app }: { app: AppStatus }) {
   );
 }
 
+/** PasswordsCard gives the App new database passwords and a new sign-in secret, which nobody ever types. */
+function PasswordsCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<void> }) {
+  const [asking, setAsking] = React.useState(false);
+  const [done, setDone] = React.useState(false);
+  return (
+    <CardSection title="Passwords">
+      {done && <Alert>{st.name} has new passwords.</Alert>}
+      <p className="text-muted-foreground">
+        {st.name} signs in to its databases with passwords only it and the Hub know. Every update replaces them. Replace
+        them now if they may have leaked.
+      </p>
+      <Button
+        variant="secondary"
+        className="self-start"
+        onClick={() => {
+          setDone(false);
+          setAsking(true);
+        }}
+        disabled={st.state === "updating"}
+      >
+        <KeyRound aria-hidden="true" />
+        Replace passwords…
+      </Button>
+      <ConfirmDialog
+        open={asking}
+        onClose={() => setAsking(false)}
+        title={`Replace the passwords of ${st.name}?`}
+        confirmLabel="Replace passwords"
+        pendingLabel="Replacing…"
+        confirm={async () => {
+          try {
+            await api.rotateCredentials(st.id);
+            setDone(true);
+          } finally {
+            await onChange();
+          }
+        }}
+      >
+        <p>
+          Nobody can use {st.name} for a moment while it restarts. Its App Data stays as it is, and nobody has to do
+          anything.
+        </p>
+      </ConfirmDialog>
+    </CardSection>
+  );
+}
+
 /** LogsCard shows the App's recent log lines, from all its containers. */
 function LogsCard({ appId, onLoaded }: { appId: string; onLoaded: () => void }) {
   const [lines, setLines] = React.useState<LogLine[] | null>(null);
@@ -623,37 +673,27 @@ function LogsCard({ appId, onLoaded }: { appId: string; onLoaded: () => void }) 
   );
 }
 
-/**
- * UninstallCard Uninstalls the App, keeping its App Data unless the Admin
- * also chooses to Purge it and types the App's name.
- */
 function UninstallCard({ st }: { st: AppStatus }) {
   const navigate = useNavigate();
   const [open, setOpen] = React.useState(false);
-  const [purge, setPurge] = React.useState(false);
-  const [typed, setTyped] = React.useState("");
   const leave = (outcome: Outcome) => navigate("/settings/apps", { state: { outcome } });
   const uninstall = useAction(async () => {
     try {
-      await api.uninstall(st.id, purge, purge ? typed : "");
+      await api.uninstall(st.id);
     } catch (err) {
       // The App is Uninstalled all the same: show where it now stands.
-      if (err instanceof ApiError && (err.code === "purge_failed" || err.code === "uninstall_incomplete")) {
+      if (err instanceof ApiError && err.code === "uninstall_incomplete") {
         leave({ text: `${st.name} was Uninstalled, but: ${err.message}`, error: true });
         return;
       }
       throw err;
     }
     leave({
-      text: purge
-        ? `${st.name} was Uninstalled and its App Data Purged.`
-        : `${st.name} was Uninstalled. Its App Data is kept below until you install it again or Purge it.`,
+      text: `${st.name} was Uninstalled. Its App Data is kept below until you install it again or Purge it.`,
     });
   });
   const close = () => {
     setOpen(false);
-    setPurge(false);
-    setTyped("");
     uninstall.setError("");
   };
   const size = byteSize(st.dataBytes);
@@ -678,7 +718,7 @@ function UninstallCard({ st }: { st: AppStatus }) {
         description={
           <>
             {st.name} stops and leaves everyone's home screen, and its settings go. Its App Data (
-            {size}) is kept unless you Purge it.
+            {size}) is kept along with its secrets, Restrictions and pending Notices.
           </>
         }
       >
@@ -689,30 +729,14 @@ function UninstallCard({ st }: { st: AppStatus }) {
             void uninstall.run();
           }}
         >
-          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border-2 border-border p-3">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-5 shrink-0 accent-attention"
-              checked={purge}
-              disabled={uninstall.pending}
-              onChange={(e) => setPurge(e.target.checked)}
-            />
-            <span>
-              <span className="block font-semibold">Also Purge its App Data</span>
-              <span className="block text-sm text-muted-foreground">
-                Destroys {size} of databases, files and secrets, and who may open it, for good. It cannot be brought back.
-              </span>
-            </span>
-          </label>
-          {purge && <ConfirmName name={st.name} value={typed} onChange={setTyped} disabled={uninstall.pending} />}
-          {uninstall.pending && <Working>{purge ? "Uninstalling and Purging" : "Uninstalling"} {st.name}…</Working>}
+          {uninstall.pending && <Working>Uninstalling {st.name}…</Working>}
           {uninstall.error && <Alert variant="destructive">{uninstall.error}</Alert>}
           <DialogActions>
             <Button type="button" variant="secondary" onClick={close} disabled={uninstall.pending}>
               Cancel
             </Button>
-            <Button type="submit" variant="destructive" disabled={uninstall.pending || (purge && typed !== st.name)}>
-              {purge ? "Uninstall and Purge" : "Uninstall, keep App Data"}
+            <Button type="submit" variant="destructive" disabled={uninstall.pending}>
+              Uninstall, keep App Data
             </Button>
           </DialogActions>
         </form>

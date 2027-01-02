@@ -1,14 +1,14 @@
 import {
   Clock,
+  Fingerprint,
   KeyRound,
+  Link as LinkIcon,
   MoreHorizontal,
   ShieldCheck,
   ShieldOff,
   Trash2,
   Undo2,
-  UserCog,
   UserPlus,
-  UserRound,
 } from "lucide-react";
 import * as React from "react";
 
@@ -34,7 +34,7 @@ import { useAction } from "@/lib/use-action";
 import { useNow } from "@/lib/use-now";
 import { useReveal } from "@/lib/use-reveal";
 import { cn } from "@/lib/utils";
-import { errorText, useSession, useUser } from "@/session";
+import { errorText, useUser } from "@/session";
 
 type Data =
   | { state: "loading" }
@@ -45,8 +45,7 @@ type Data =
 type Shown = { title: string; link: Link };
 
 /**
- * UsersPage is where Admins manage people: invite them, make them Admins
- * or not, reset their password or second factor, and delete
+ * UsersPage is where Admins manage people: invite them, reset their password or lost device, and delete
  * them, with each User Deletion's 24-hour undo shown until it ends.
  */
 export function UsersPage() {
@@ -95,7 +94,7 @@ export function UsersPage() {
   const header = (
     <PageHeader
       title="Users"
-      lede="Everyone who can sign in to this Hub. Admins also manage the Hub."
+      lede="The Admin manages the Hub. Personal Users open Apps."
       actions={
         data.state === "loaded" && (
           <Button onClick={() => void invite()} disabled={action.pending}>
@@ -360,7 +359,6 @@ function UserRow({
   onLink: (s: Shown) => void;
   onDelete: () => void;
 }) {
-  const { userChanged } = useSession();
   const admin = u.role === "admin";
 
   return (
@@ -377,41 +375,32 @@ function UserRow({
             <span className="font-bold break-all">{u.username}</span>
             {me && <span className="text-sm text-muted-foreground">(you)</span>}
             {admin && <Badge>Admin</Badge>}
-            {u.secondFactor ? (
+            {u.passkey && (
+              <Badge>
+                <Fingerprint className="size-3.5 text-primary" aria-hidden="true" />
+                Passkey
+              </Badge>
+            )}
+            {u.secondFactor && (
               <Badge>
                 <ShieldCheck className="size-3.5 text-primary" aria-hidden="true" />
                 Two-factor on
               </Badge>
-            ) : (
-              <Badge muted>Two-factor off</Badge>
             )}
+            {!u.passkey && !u.secondFactor && <Badge muted>{admin ? "Password only" : "Needs a sign-in link"}</Badge>}
           </span>
           <span className="block text-sm text-muted-foreground">
             {u.lastSignInAt ? <>Last signed in <Ago iso={u.lastSignInAt} /></> : "Never signed in"}
           </span>
         </span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={`Actions for ${u.username}`} disabled={busy}>
-              <MoreHorizontal aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onSelect={() =>
-                void run(async () => {
-                  const { role } = await api.setRole(u.username, admin ? "user" : "admin");
-                  // No longer an Admin: the shell leaves the settings area.
-                  if (me) return userChanged({ username: u.username, role, secondFactor: u.secondFactor });
-                  await reload();
-                  return admin ? `${u.username} is no longer an Admin.` : `${u.username} is now an Admin.`;
-                })
-              }
-            >
-              {admin ? <UserRound aria-hidden="true" /> : <UserCog aria-hidden="true" />}
-              {admin ? "Make a User, not an Admin" : "Make Admin"}
-            </DropdownMenuItem>
-            {!me && (
+        {!admin && !me && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label={`Actions for ${u.username}`} disabled={busy}>
+                <MoreHorizontal aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
               <DropdownMenuItem
                 onSelect={() =>
                   void run(async () => {
@@ -422,32 +411,40 @@ function UserRow({
                 <KeyRound aria-hidden="true" />
                 Reset password
               </DropdownMenuItem>
-            )}
-            {!me && u.secondFactor && !admin && (
               <DropdownMenuItem
                 onSelect={() =>
                   void run(async () => {
-                    await api.resetSecondFactor(u.username);
-                    await reload();
-                    return `Two-factor sign-in is off for ${u.username}. They can turn it on again.`;
+                    onLink({ title: `Sign-in link for ${u.username}`, link: await api.createSignInLink(u.username) });
                   })
                 }
               >
-                <ShieldOff aria-hidden="true" />
-                Clear two-factor sign-in
+                <LinkIcon aria-hidden="true" />
+                Make a sign-in link
               </DropdownMenuItem>
-            )}
-            {!me && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={onDelete} className="text-destructive [&_svg]:text-destructive">
-                  <Trash2 aria-hidden="true" />
-                  Delete…
+              {(u.secondFactor || u.passkey) && (
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void run(async () => {
+                      await api.resetSecondFactor(u.username);
+                      const link = await api.createSignInLink(u.username);
+                      await reload();
+                      onLink({ title: `Sign-in link for ${u.username}`, link });
+                      return `${u.username} is signed out everywhere, and their Passkeys and authenticator app no longer work. Send them the link to set up new ones.`;
+                    })
+                  }
+                >
+                  <ShieldOff aria-hidden="true" />
+                  Lost device: reset sign-in
                 </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onDelete} className="text-destructive [&_svg]:text-destructive">
+                <Trash2 aria-hidden="true" />
+                Delete…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
     </li>
   );

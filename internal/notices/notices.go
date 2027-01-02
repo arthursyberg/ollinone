@@ -68,6 +68,9 @@ type Notice struct {
 
 // Config is how Notices reaches Apps and how patiently it retries.
 type Config struct {
+	// SyncDeletionLog makes the selected committed erasures durable outside
+	// snapshots before any App can acknowledge them.
+	SyncDeletionLog func(context.Context) error
 	// CaddyInternal is where the Hub reaches Caddy's plain-HTTP server
 	// inside the Core (router.InternalPort); every notice goes through it
 	// to the App's home address.
@@ -161,25 +164,20 @@ func QueueDeletion(ctx context.Context, tx pgx.Tx, userID int64) error {
 	return err
 }
 
-// Replay queues every erased User's deletion notice for appID again, as
-// if it had never been acknowledged, and delivers them now if the App is
-// installed. Run it after restoring the App's App Data from a backup,
-// which may hold data of Users deleted since. A failed delivery is
-// retried like any other.
-func (n *Notices) Replay(ctx context.Context, appID string) error {
-	_, err := n.db.Exec(ctx, `INSERT INTO notice_deliveries (user_id, app_id)
-		SELECT user_id, $1 FROM user_deletions WHERE erased_at IS NOT NULL
-		ON CONFLICT (user_id, app_id) DO UPDATE SET queued_at = now(), attempts = 0,
-			next_attempt_at = now(), last_error = NULL, confirmed_at = NULL`, appID)
-	if err != nil {
+// QueueReplay runs while the App is stopped or absent. Wait out any
+// in-flight acknowledgement for the old data before resetting the queue.
+func (n *Notices) QueueReplay(ctx context.Context, appID string) error {
+	defer n.lockApp(appID)()
+	return pgx.BeginFunc(ctx, n.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE apps SET replaying = true WHERE id = $1`, appID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO notice_deliveries (user_id, app_id)
+			SELECT user_id, $1 FROM user_deletions WHERE erased_at IS NOT NULL
+			ON CONFLICT (user_id, app_id) DO UPDATE SET queued_at = now(), attempts = 0,
+				next_attempt_at = now(), last_error = NULL, confirmed_at = NULL`, appID)
 		return err
-	}
-	var installed bool
-	if err := n.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE id = $1 AND state = 'installed')`,
-		appID).Scan(&installed); err != nil || !installed {
-		return err
-	}
-	return n.Deliver(ctx, appID)
+	})
 }
 
 // ErrUnconfirmed means an App did not acknowledge every notice it was
@@ -233,7 +231,8 @@ func (n *Notices) Run(ctx context.Context, interval time.Duration, erase func(co
 // due, each App in turn of its own, so one App that does not answer holds
 // up no other.
 func (n *Notices) deliverDue(ctx context.Context) error {
-	due, err := n.pending(ctx, `a.state = 'installed' AND d.next_attempt_at <= now()`)
+	due, err := n.pending(ctx, `a.state = 'installed' AND NOT a.stopped
+		AND NOT EXISTS (SELECT 1 FROM app_holds h WHERE h.app_id = a.id) AND d.next_attempt_at <= now()`)
 	if err != nil {
 		return err
 	}
@@ -283,7 +282,7 @@ func (n *Notices) pending(ctx context.Context, where string, args ...any) ([]del
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (delivery, error) {
+	due, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (delivery, error) {
 		var d delivery
 		var hasEndpoint bool
 		err := r.Scan(&d.userID, &d.appID, &d.url, &hasEndpoint, &d.deletedAt, &d.attempts)
@@ -292,6 +291,15 @@ func (n *Notices) pending(ctx context.Context, where string, args ...any) ([]del
 		}
 		return d, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Read the queue first so a concurrent commit cannot bypass the log.
+	// Also flush when no Apps are installed.
+	if err := n.cfg.SyncDeletionLog(ctx); err != nil {
+		return nil, err
+	}
+	return due, nil
 }
 
 // attempt sends one notice and records how it went.

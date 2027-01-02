@@ -30,7 +30,7 @@ func restrict(t *testing.T, admin *harness.Client, r restriction) restriction {
 // seesNotes says whether the App is on c's home screen.
 func seesNotes(t *testing.T, c *harness.Client) bool {
 	t.Helper()
-	return slices.ContainsFunc(installedApps(t, c), func(a installedApp) bool { return a.ID == notesID })
+	return slices.ContainsFunc(launcher(t, c), func(a launcherApp) bool { return a.ID == notesID })
 }
 
 func TestAnAdminRestrictsAnAppToChosenUsers(t *testing.T) {
@@ -68,9 +68,9 @@ func TestAnAdminRestrictsAnAppToChosenUsers(t *testing.T) {
 		t.Fatal("a refused restriction hid the App from bo")
 	}
 
-	got = restrict(t, admin, restriction{Restricted: true, Users: []string{"cy", "ana"}})
-	if !got.Restricted || strings.Join(got.Users, ",") != "ana,cy" {
-		t.Fatalf("restriction = %+v, want ana and cy", got)
+	got = restrict(t, admin, restriction{Restricted: true, Users: []string{"cy", "personal"}})
+	if !got.Restricted || strings.Join(got.Users, ",") != "cy,personal" {
+		t.Fatalf("restriction = %+v, want personal and cy", got)
 	}
 
 	// bo no longer sees the App; those chosen still do, and the Admin's
@@ -78,8 +78,8 @@ func TestAnAdminRestrictsAnAppToChosenUsers(t *testing.T) {
 	if seesNotes(t, bo) {
 		t.Fatal("bo still sees the App after being restricted out")
 	}
-	if !seesNotes(t, cy) || !seesNotes(t, admin) {
-		t.Fatal("a chosen User no longer sees the App")
+	if !seesNotes(t, cy) || seesNotes(t, admin) {
+		t.Fatal("incorrect personal App visibility")
 	}
 	wantError(t, "a User listing every App", bo.Get("/api/v1/apps?all=true"), http.StatusForbidden, "admin_only")
 	r = admin.Get("/api/v1/apps?all=true")
@@ -92,11 +92,7 @@ func TestAnAdminRestrictsAnAppToChosenUsers(t *testing.T) {
 
 	// What the App already holds for bo stops working at once.
 	r = bo.DoURL(http.MethodGet, notesURL+"/me", nil)
-	var who appUser
-	r.JSON(t, &who)
-	if who.UserinfoUsername != "" || who.UserinfoError == "" {
-		t.Fatalf("the App still reaches bo's userinfo after the restriction: %s %s", r.Status, r.Body)
-	}
+	wantStatus(t, "restricted session", r, http.StatusForbidden)
 
 	// bo is refused at sign-in, before reaching the App.
 	request := openApp(t, bo)
@@ -127,7 +123,7 @@ func TestARestrictionStaysWithAppDataUntilPurged(t *testing.T) {
 	admin := signedInAdmin(t, hub)
 	installNotes(t, admin, notesID)
 	bo := invite(t, hub, admin, "bo", "bo's long password")
-	restrict(t, admin, restriction{Restricted: true, Users: []string{"ana"}})
+	restrict(t, admin, restriction{Restricted: true, Users: []string{"personal"}})
 
 	// Uninstalled with its App Data kept, then installed again, the App is
 	// still restricted.
@@ -138,8 +134,8 @@ func TestARestrictionStaysWithAppDataUntilPurged(t *testing.T) {
 	}
 
 	// Purged, it starts over open to every User.
-	wantStatus(t, "Uninstall and Purge", uninstall(admin, notesID, map[string]any{"purge": true, "confirm": "Fixture Notes"}),
-		http.StatusNoContent)
+	wantStatus(t, "Uninstall", uninstall(admin, notesID, nil), http.StatusNoContent)
+	wantStatus(t, "Purge", purgeKept(admin, notesID, "Fixture Notes"), http.StatusNoContent)
 	installNotes(t, admin, notesID)
 	if !seesNotes(t, bo) {
 		t.Fatal("bo does not see the App installed after a Purge")

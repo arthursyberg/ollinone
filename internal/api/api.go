@@ -12,16 +12,17 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/appupdates"
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/homenet"
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
+	"github.com/arthursyberg/OllinOne/internal/push"
 	"github.com/arthursyberg/OllinOne/internal/restrictions"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/internal/sshkey"
@@ -48,11 +49,10 @@ type Deps struct {
 	// Notices delivers User Deletion notices to Apps; Admins see which
 	// Apps have confirmed each. Nil shows none.
 	Notices *notices.Notices
-	// UserDeletionGrace is how long an Admin may undo a User Deletion;
-	// zero means identity.UserDeletionGrace.
-	UserDeletionGrace time.Duration
 	// Alerts is the list of Hub problems Admins see.
 	Alerts *alerts.Alerts
+	// Push sends Critical Alerts to the Admin's browsers.
+	Push *push.Service
 	// Backup takes and restores backups and holds the backup key for the
 	// Recovery Kit. Nil leaves backups out of the API.
 	Backup *backup.Backup
@@ -61,23 +61,29 @@ type Deps struct {
 	AppUpdates *appupdates.Updates
 	// Home defines the home network; Proxies says whose X-Forwarded-For
 	// to believe when telling where a request comes from.
-	Home    *homenet.Policy
-	Proxies homenet.Proxies
+	LocalURL, AppDomain string
+	RootCertificate     func(context.Context) (string, error)
+	Home                *homenet.Policy
+	Proxies             homenet.Proxies
+	// CoreManagesDisk says the Core encrypts the data disk itself; where
+	// the host's administrator does, the Recovery Kit never holds a disk
+	// key, whatever DiskRecoveryKeyFile names.
+	CoreManagesDisk bool
 	// DiskRecoveryKeyFile is where the Core installer leaves the data
-	// disk's recovery key. When the file exists, first-run setup adds the
-	// key to the Recovery Kit.
+	// disk's recovery key for the Recovery Kit.
 	DiskRecoveryKeyFile string
 	// Updates is the Core's update status.
 	Updates updates.Reader
 	// UpdateRequests asks the Core to update now; nil where it cannot be
 	// asked.
 	UpdateRequests *updates.Requester
-	// Tunnel is how every device reaches the Hub; first-run setup sets it
-	// up first.
+	// Tunnel stores the access choice and manages optional cloudflared.
 	Tunnel *tunnel.Service
-	// SSHKey is the Repair Key that may log in to the Core over SSH; nil
-	// leaves it out of the API.
+	// SSHKey is the Repair Key that may log in to the Core over SSH; nil in
+	// Scoped Host Mode, where the API refuses one.
 	SSHKey *sshkey.Store
+	// Internet says whether the Core reaches the internet.
+	Internet *internet.Monitor
 	// Restart ends the Hub so Docker starts it again, as a whole-Hub
 	// restore needs. Nil means the Hub cannot restore a backup of a whole
 	// Hub.
@@ -95,19 +101,23 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+Prefix+"/health", s.health)
 	s.routesIdentity(mux)
+	s.routesRecoveryKit(mux)
 	s.routesApps(mux)
 	s.routesAppSignIn(mux)
 	s.routesRestrictions(mux)
 	s.routesAppUpdates(mux)
 	s.routesRunning(mux)
+	s.routesPush(mux)
 	s.routesUpdates(mux)
 	s.routesUninstall(mux)
 	s.routesTunnel(mux)
 	s.routesTunnelChange(mux)
 	s.routesTunnelRepair(mux)
+	s.routesIngressRepair(mux)
 	s.routesBackups(mux)
 	s.routesUserDeletion(mux)
 	s.routesSSHKey(mux)
+	s.routesInternet(mux)
 	mux.Handle(Prefix+"/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such API endpoint")
 	}))

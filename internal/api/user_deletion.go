@@ -70,11 +70,7 @@ func toUserDeletionJSON(d identity.Deletion, apps []notices.AppNotice, now time.
 // deleteUser starts a User Deletion: the User is signed out everywhere
 // now, and erased once the undo window ends.
 func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) {
-	grace := s.UserDeletionGrace
-	if grace <= 0 {
-		grace = identity.UserDeletionGrace
-	}
-	d, err := s.Identity.DeleteUser(r.Context(), currentUser(r), r.PathValue("username"), grace)
+	d, err := s.Identity.DeleteUser(r.Context(), currentUser(r), r.PathValue("username"))
 	switch {
 	case errors.Is(err, identity.ErrDeleteSelf):
 		writeError(w, http.StatusConflict, "delete_self", err.Error())
@@ -115,7 +111,7 @@ func (s *server) undoUserDeletion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such User Deletion")
 		return
 	}
-	u, err := s.Identity.UndoDeletion(r.Context(), id)
+	u, err := s.Identity.UndoDeletion(r.Context(), id, s.passkeySite(r).Domain)
 	switch {
 	case errors.Is(err, identity.ErrUndoTooLate):
 		writeError(w, http.StatusConflict, "too_late", err.Error())

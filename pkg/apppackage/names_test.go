@@ -55,6 +55,20 @@ func TestCheckKeepsDatabaseServersNames(t *testing.T) {
 		_, problems := apppackage.Check(edited(t, "- name: worker", "- name: "+name))
 		expectProblem(t, problems, "images[1].name", "reaches its "+name+" databases by")
 	}
+	// A PostgreSQL server of a declared major answers to its own name.
+	sixteen := edited(t, "- name: worker", "- name: postgres16").(fstest.MapFS)
+	if _, problems := apppackage.Check(sixteen); len(problems) != 0 {
+		t.Errorf("postgres16 refused to an App on PostgreSQL 17:\n%s", apppackage.FormatProblems(problems))
+	}
+	m := string(sixteen[apppackage.ManifestFile].Data)
+	sixteen[apppackage.ManifestFile].Data = []byte(strings.Replace(m, "version: 17", "version: 16", 1))
+	_, problems := apppackage.Check(sixteen)
+	expectProblem(t, problems, "images[1].name", "reaches its postgres databases by")
+
+	// So does an isolated instance, which an extension may bring.
+	_, problems = apppackage.Check(edited(t, "- name: worker", "- name: postgres17-isolated"))
+	expectProblem(t, problems, "images[1].name", "reaches its postgres databases by")
+
 	// Without a redis database from the Hub, the App may run its own.
 	own := strings.NewReplacer("- name: worker", "- name: redis", "    - name: cache\n      engine: redis\n", "")
 	files := edited(t, "- name: worker", "- name: worker").(fstest.MapFS)

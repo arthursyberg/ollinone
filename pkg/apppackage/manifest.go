@@ -76,13 +76,21 @@ type Needs struct {
 
 // Database is one database the Hub creates for the App.
 type Database struct {
-	Name   string `yaml:"name"`
-	Engine string `yaml:"engine"`
+	Name       string   `yaml:"name"`
+	Engine     string   `yaml:"engine"`
+	Version    string   `yaml:"version,omitempty"`
+	Extensions []string `yaml:"extensions,omitempty"`
+	Isolated   bool     `yaml:"isolated,omitempty"`
+	// Retention is how long backups are kept by default: standard or
+	// critical.
+	Retention string `yaml:"retention,omitempty"`
 }
 
 // Storage is one named file-storage area the Hub creates for the App.
 type Storage struct {
-	Name string `yaml:"name"`
+	Class     string `yaml:"class,omitempty"`
+	Retention string `yaml:"retention,omitempty"`
+	Name      string `yaml:"name"`
 }
 
 // Secret is one random key the Hub generates for the App, such as a key

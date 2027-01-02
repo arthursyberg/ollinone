@@ -16,8 +16,10 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
+	"github.com/arthursyberg/OllinOne/internal/secrets"
+	"github.com/arthursyberg/OllinOne/internal/store"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
-	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
 // Whole-Hub restore: after a dead machine, an Admin installs a fresh Core
@@ -97,23 +99,32 @@ type HubRestoreStatus struct {
 // hubRestorePlan is what StartHubRestore decided, for the Hub's next
 // start.
 type hubRestorePlan struct {
+	Deletions []Tombstone `json:"deletions"`
 	// Destination is External or Bucket.
 	Destination string              `json:"destination"`
 	Settings    DestinationSettings `json:"settings"`
 	Secret      string              `json:"secret,omitempty"`
 	Snapshot    Snapshot            `json:"snapshot"`
-	// Tunnel is the fresh Hub's Tunnel, which the restored Hub keeps.
-	Tunnel tunnel.Settings `json:"tunnel"`
+	// ReplaceIngress is non-nil only when the Admin explicitly chose to
+	// replace the backup's saved Ingress with this Core's access settings.
+	ReplaceIngress *tunnel.Settings `json:"replaceIngress,omitempty"`
+	// RecoveryCode is the hash of the typed Kit's recovery code, when the
+	// Kit may be newer than the snapshot.
+	RecoveryCode []byte `json:"recoveryCode,omitempty"`
 }
 
 // HubRestore is a whole-Hub restore whose Hub state is back in place,
 // waiting for FinishHubRestore.
 type HubRestore struct{ plan hubRestorePlan }
 
-// Tunnel is the Tunnel set up on the fresh Core before the restore, which
-// the restored Hub runs on in place of the backup's: put it in place
-// (tunnel.Service.Adopt) before anything reads the Tunnel's domain.
-func (hr *HubRestore) Tunnel() tunnel.Settings { return hr.plan.Tunnel }
+// ReplaceIngress returns the fresh Core's access settings when the Admin
+// explicitly asked to replace the backup's saved Ingress.
+func (hr *HubRestore) ReplaceIngress() (tunnel.Settings, bool) {
+	if hr.plan.ReplaceIngress == nil {
+		return tunnel.Settings{}, false
+	}
+	return *hr.plan.ReplaceIngress, true
+}
 
 // HubRebuilder is App Lifecycle as a whole-Hub restore needs it.
 type HubRebuilder interface {
@@ -123,7 +134,7 @@ type HubRebuilder interface {
 	// puts back the App's App Data, then makes the containers of an
 	// installed App and starts it; and it replays the deleted-User list
 	// to the App.
-	Rebuild(ctx context.Context, appID string, dataVersion apppackage.DataVersion, restore func(context.Context) error) error
+	Rebuild(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error
 }
 
 // canonicalKey writes a backup key typed from a Recovery Kit exactly as
@@ -152,11 +163,14 @@ func destinationName(kind string) string {
 // StartHubRestore readies a whole-Hub restore from the destination s
 // (with its password or secret key), opened with the backup key typed from
 // the Recovery Kit: the backup with id backupID, or the latest when it is
-// empty. keep is the fresh Hub's Tunnel, which the restored Hub keeps in
-// place of the backup's. Nothing changes yet: the Hub must restart, and
-// the restore runs as it starts again (ResumeHubRestore). It is for a
-// fresh Hub only, which the caller checks.
-func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, secret, key, backupID string, keep tunnel.Settings) (Snapshot, error) {
+// empty. replaceIngress, when non-nil, explicitly replaces the backup's
+// saved Ingress with the fresh Core's access settings; when nil, the
+// restored Hub keeps the backup's saved Ingress. Nothing changes yet: the
+// Hub must restart, and the restore runs as it starts again
+// (ResumeHubRestore). It is for a fresh Hub only, which the caller checks.
+// A backup that does not hold everything is an *OmitsError unless
+// withoutOmitted, as for Restore.
+func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, secret, key, backupID string, withoutOmitted bool, replaceIngress *tunnel.Settings, review map[string]string) (Snapshot, error) {
 	ctx = context.WithoutCancel(ctx)
 	key, err := canonicalKey(key)
 	if err != nil {
@@ -181,10 +195,20 @@ func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, sec
 	}
 	r := b.repositoryFor(name, s, secret)
 	r.keyFile = restoreKeyFile
-	snap, err := b.pickHubBackup(ctx, r, backupID)
+	var h history
+	snap, err := b.pickHubBackup(ctx, r, backupID, key, &h)
+	if err == nil && !withoutOmitted {
+		err = b.hubOmissions(ctx, r, snap)
+	}
+	if err == nil && (h.SyncedAt.Before(snap.TakenAt) || h.SyncedAt.After(time.Now()) || review != nil) {
+		err = b.reviewRestore(ctx, r, snap, &h, backupID, review)
+	}
+	if h.SyncedAt.Before(snap.TakenAt) {
+		h.RecoveryCode = nil // the snapshot knows better
+	}
 	if err == nil {
 		err = writeJSON(filepath.Join(b.cfg.HubSecretsDir, planFile),
-			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, Tunnel: keep})
+			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, ReplaceIngress: replaceIngress, Deletions: h.Records, RecoveryCode: h.RecoveryCode})
 	}
 	if err != nil {
 		os.Remove(keyPath)
@@ -196,7 +220,7 @@ func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, sec
 
 // pickHubBackup opens r and finds the backup to restore: the one with id
 // (or the only one it starts), or the latest.
-func (b *Backup) pickHubBackup(ctx context.Context, r repository, id string) (Snapshot, error) {
+func (b *Backup) pickHubBackup(ctx context.Context, r repository, id, key string, h *history) (Snapshot, error) {
 	release, err := b.attach(ctx, r)
 	if err != nil {
 		return Snapshot{}, &DestinationTestError{Err: err}
@@ -218,17 +242,12 @@ func (b *Backup) pickHubBackup(ctx context.Context, r repository, id string) (Sn
 	case res.Code != 0:
 		return Snapshot{}, &DestinationTestError{Err: fmt.Errorf("backup: could not reach %s: %w", r.label, res.err("cat config"))}
 	}
-	res, err = b.resticOn(ctx, r, nil, "snapshots", "--host", "ollinone", "--tag", tagAll, "--json")
-	if err == nil {
-		err = res.err("snapshots")
-	}
+	*h = b.destinationHistory(ctx, r, key)
+	snaps, err := b.listOn(ctx, r)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	snaps, err := parseSnapshots(res.Stdout)
-	if err != nil {
-		return Snapshot{}, err
-	}
+	snaps = slices.DeleteFunc(snaps, func(s Snapshot) bool { return s.Kind == PreUpdate })
 	if len(snaps) == 0 {
 		return Snapshot{}, ErrNoHubBackup
 	}
@@ -246,6 +265,24 @@ func (b *Backup) pickHubBackup(ctx context.Context, r repository, id string) (Sn
 		return Snapshot{}, ErrNoBackup
 	}
 	return found[0], nil
+}
+
+// hubOmissions returns an *OmitsError if the backup snap in r lacks any
+// App Data the Hub had.
+func (b *Backup) hubOmissions(ctx context.Context, r repository, snap Snapshot) error {
+	release, err := b.attach(ctx, r)
+	if err != nil {
+		return err
+	}
+	defer release()
+	what, err := b.contentsOf(ctx, r, snap)
+	if err != nil {
+		return err
+	}
+	if omitted := what.omissions(""); len(omitted) > 0 {
+		return &OmitsError{Omitted: omitted}
+	}
+	return nil
 }
 
 // HubRestorePending reports whether a whole-Hub restore is under way: the
@@ -323,6 +360,7 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 	// The typed key is in place of the backup key once a start got that
 	// far, and the restore carries on from the top.
 	r := b.repositoryFor(plan.Destination, plan.Settings, plan.Secret)
+	r.keyFile = filepath.Base(cfg.KeyFile)
 	if _, err := os.Stat(filepath.Join(cfg.HubSecretsDir, restoreKeyFile)); err == nil {
 		r.keyFile = restoreKeyFile
 	}
@@ -334,12 +372,46 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 	if err != nil {
 		return fail(err)
 	}
-	if err := b.loadHubDatabase(ctx, databaseURL, filepath.Join(dir, "hub.dump")); err != nil {
+	var stagedBox *secrets.Box
+	for _, k := range keys {
+		rawKey, err := os.ReadFile(k + ".restoring")
+		if err != nil {
+			return fail(err)
+		}
+		if len(rawKey) == 32 {
+			if stagedBox, err = secrets.NewBox(rawKey); err != nil {
+				return fail(err)
+			}
+			break
+		}
+	}
+	if stagedBox == nil {
+		return fail(errors.New("backup: the backup holds no valid secrets key"))
+	}
+	if err := b.loadHubDatabase(ctx, databaseURL, r, plan.Snapshot, dir, true, func(c *pgx.Conn) error {
+		if plan.RecoveryCode != nil {
+			if _, err := c.Exec(ctx, `UPDATE admin_recovery_code SET code_hash = $1`, plan.RecoveryCode); err != nil {
+				return err
+			}
+		}
+		if err := applyDeletions(ctx, c, plan.Deletions); err != nil {
+			return err
+		}
+		if err := secrets.VerifyAll(ctx, c, stagedBox); err != nil {
+			return err
+		}
+		if plan.ReplaceIngress == nil {
+			if err := tunnel.ValidateRestored(ctx, c, stagedBox); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		var placed *replacedError
 		if errors.As(err, &placed) {
 			return nil, err
 		}
-		return fail(fmt.Errorf("backup: loading the Hub's database: %w", err))
+		return fail(fmt.Errorf("backup: loading the Hub's database: %w", r.redact(err)))
 	}
 	// Renames, once the database is in place: the state and the keys
 	// that open its secrets change together.
@@ -348,7 +420,7 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 			return nil, fmt.Errorf("backup: putting the Hub's keys back: %w", err)
 		}
 	}
-	if r.keyFile != "" {
+	if r.keyFile == restoreKeyFile {
 		if err := os.Rename(filepath.Join(cfg.HubSecretsDir, restoreKeyFile), cfg.KeyFile); err != nil {
 			return nil, fmt.Errorf("backup: putting the backup key back: %w", err)
 		}
@@ -357,8 +429,8 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 	return &HubRestore{plan: plan}, nil
 }
 
-// fetchHubState restores the Hub's state (its database's dump and its
-// keys folder) and the backup's description from snap into dir.
+// fetchHubState restores the Hub's keys folder and the backup's description
+// from snap into dir. loadHubDatabase streams the Hub's database itself.
 func (b *Backup) fetchHubState(ctx context.Context, r repository, snap Snapshot, dir string) error {
 	if err := resetDir(dir); err != nil {
 		return err
@@ -373,7 +445,7 @@ func (b *Backup) fetchHubState(ctx context.Context, r repository, snap Snapshot,
 		return err
 	}
 	res, err := b.resticOn(ctx, r, []volumeMount{{Volume: stagingVolume, Subpath: hubRestoreDir, Target: restoreMount}},
-		"restore", snap.ID+":"+root+"/hub", "--target", restoreMount, "--verify")
+		"restore", snap.ID+":"+root+"/hub", "--exclude", "/hub.dump", "--target", restoreMount, "--verify")
 	if err == nil {
 		err = res.err("restore")
 	}
@@ -398,7 +470,7 @@ func (b *Backup) stageKeys(dir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup: the backup holds no keys of the Hub: %w", err)
 	}
-	skip := []string{filepath.Base(b.cfg.KeyFile), planFile, restoreKeyFile}
+	skip := []string{filepath.Base(b.cfg.KeyFile), planFile, restoreKeyFile, DeletionLogFile, DeletionLogFile + ".new"}
 	var out []string
 	for _, e := range entries {
 		name := e.Name()
@@ -434,13 +506,24 @@ type replacedError struct{ err error }
 func (e *replacedError) Error() string { return e.err.Error() }
 func (e *replacedError) Unwrap() error { return e.err }
 
-// loadHubDatabase loads the dump into a database of its own and, only once
-// that succeeded, puts it in place of the Hub's database. A failed load
+// loadHubDatabase streams the Hub's database from snap, which
+// fetchHubState described in dir, into a database of its own and, only once
+// that succeeded, swaps it in if requested. A preview or failed load
 // leaves the Hub's database as it was.
-func (b *Backup) loadHubDatabase(ctx context.Context, databaseURL, dump string) error {
-	if _, err := os.Stat(dump); err != nil {
-		return fmt.Errorf("the backup holds no dump of it: %w", err)
+func (b *Backup) loadHubDatabase(ctx context.Context, databaseURL string, r repository, snap Snapshot, dir string, replace bool, prepare func(*pgx.Conn) error) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "backup.json"))
+	if err != nil {
+		return err
 	}
+	var what contents
+	if err := json.Unmarshal(raw, &what); err != nil {
+		return fmt.Errorf("reading what the backup holds: %w", err)
+	}
+	release, err := b.attach(ctx, r)
+	if err != nil {
+		return err
+	}
+	defer release()
 	cc, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return err
@@ -453,7 +536,7 @@ func (b *Backup) loadHubDatabase(ctx context.Context, databaseURL, dump string) 
 		return err
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	staging := restoringName(hubDB)
+	staging := provisioner.RestoringName(hubDB)
 	tmp, db := pgx.Identifier{staging}.Sanitize(), pgx.Identifier{hubDB}.Sanitize()
 	drop := func() error {
 		_, err := conn.Exec(context.WithoutCancel(ctx), `DROP DATABASE IF EXISTS `+tmp+` WITH (FORCE)`)
@@ -465,16 +548,24 @@ func (b *Backup) loadHubDatabase(ctx context.Context, databaseURL, dump string) 
 	if _, err := conn.Exec(ctx, `CREATE DATABASE `+tmp); err != nil {
 		return err
 	}
-	f, err := os.Open(dump)
-	if err != nil {
-		return errors.Join(err, drop())
-	}
-	defer f.Close()
+	dump := b.open(ctx, r, what.holding(snap, hubDump), hubDump)
+	defer dump.Close()
 	err = b.docker.execIn(ctx, "postgres", []string{"PGPASSWORD=" + password},
 		[]string{"pg_restore", "--username", user, "--dbname", staging,
 			"--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"},
-		f, nil)
+		dump, nil)
 	if err != nil {
+		return errors.Join(err, drop())
+	}
+	cc.Database = staging
+	staged, err := pgx.ConnectConfig(ctx, cc)
+	if err == nil {
+		if err = store.Migrate(ctx, staged); err == nil {
+			err = prepare(staged)
+		}
+		staged.Close(context.WithoutCancel(ctx))
+	}
+	if err != nil || !replace {
 		return errors.Join(err, drop())
 	}
 	if _, err := conn.Exec(ctx, `DROP DATABASE IF EXISTS `+db+` WITH (FORCE)`); err != nil {
@@ -519,6 +610,7 @@ func (b *Backup) FinishHubRestore(ctx context.Context, hr *HubRestore, apps HubR
 	defer b.mu.Unlock()
 	plan := hr.plan
 	r := b.repositoryFor(plan.Destination, plan.Settings, plan.Secret)
+	r.keyFile = filepath.Base(b.cfg.KeyFile) // the one typed
 	problems := map[string]error{}
 
 	var what contents
@@ -537,7 +629,14 @@ func (b *Backup) FinishHubRestore(ctx context.Context, hr *HubRestore, apps HubR
 	if err != nil {
 		problems["hub"] = errors.Join(problems["hub"], err)
 	} else {
+		if err := b.markExpired(ctx, r, &what); err != nil {
+			problems["hub"] = errors.Join(problems["hub"], err)
+		}
 		for _, a := range what.Apps {
+			if a.gone {
+				problems[a.ID] = errors.New("the backup no longer held its App Data, so it starts empty")
+				continue
+			}
 			restored[a.ID] = true
 			b.log.Info("restoring an App", "app", a.ID)
 			if err := b.restoreFrom(ctx, r, plan.Snapshot, a.ID, apps.Rebuild); err != nil {
@@ -556,7 +655,7 @@ func (b *Backup) FinishHubRestore(ctx context.Context, hr *HubRestore, apps HubR
 			continue
 		}
 		b.log.Info("restoring an App", "app", id)
-		if err := apps.Rebuild(ctx, id, 0, func(context.Context) error { return nil }); err != nil {
+		if err := apps.Rebuild(ctx, id, provisioner.Saved{}, func(context.Context) error { return nil }); err != nil {
 			problems[id] = err
 		}
 	}

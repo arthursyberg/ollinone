@@ -25,7 +25,7 @@ const watchEvery = 2000;
 /** Watched is a change under way: link is its one-time link, known only to the page that asked for it. */
 type Watched = { change: TunnelChange; link?: string };
 
-/** TunnelPage shows how every device reaches the Hub, and changes the Tunnel's token or domain. */
+/** TunnelPage shows optional remote access and changes the Tunnel's token or domain. */
 export function TunnelPage() {
   const [data, reload] = useLoad(async () => {
     const [tunnel, last] = await Promise.all([
@@ -41,10 +41,13 @@ export function TunnelPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Tunnel"
-        lede="Every device reaches the Hub and every App through a Cloudflare Tunnel in your own Cloudflare account, at home and away alike."
+        lede="A Cloudflare Tunnel provides remote access to the Hub and Apps."
       />
       <LoadedView value={data} retry={reload}>
-        {(d) => <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
+        {(d) => <>
+          {!d.tunnel.tunnelId ? <p>Home Network only. No Tunnel is configured.</p> : <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
+          {d.tunnel.local && <CanonicalDomain tunnel={d.tunnel} />}
+        </>}
       </LoadedView>
     </div>
   );
@@ -75,7 +78,7 @@ function TunnelBody({ tunnel, last, reload }: { tunnel: Tunnel; last: TunnelChan
   return (
     <>
       {ended && <ChangeEnded outcome={ended} />}
-      <TunnelStatus tunnel={tunnel} />
+      <TunnelStatus tunnel={tunnel} reload={reload} />
       <ChangeForm
         tunnel={tunnel}
         onStarted={(change) => {
@@ -87,7 +90,11 @@ function TunnelBody({ tunnel, last, reload }: { tunnel: Tunnel; last: TunnelChan
   );
 }
 
-function TunnelStatus({ tunnel }: { tunnel: Tunnel }) {
+function TunnelStatus({ tunnel, reload }: { tunnel: Tunnel; reload: () => Promise<void> }) {
+  const toggleLocal = useAction(async () => {
+    await api.setLocalAccess(!tunnel.local);
+    await reload();
+  });
   return (
     <Card className="flex flex-col gap-4 p-4">
       <div className="flex items-center gap-3">
@@ -111,7 +118,38 @@ function TunnelStatus({ tunnel }: { tunnel: Tunnel }) {
         <Fact name="Domain" value={tunnel.domain ?? ""} />
         <Fact name="Tunnel id" value={tunnel.tunnelId ?? ""} mono copy />
         <Fact name="Its routes lead to" value={tunnel.origin} mono copy />
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3">
+          <dt className="text-sm text-muted-foreground">Local access</dt>
+          <dd className="col-start-1 font-semibold">
+            {tunnel.local ? "On (Home Network and Tunnel share this domain)" : "Off (Tunnel only)"}
+          </dd>
+          <dd className="col-start-2 row-span-2 row-start-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={toggleLocal.pending}
+              onClick={() => void toggleLocal.run()}
+            >
+              {toggleLocal.pending ? "Saving…" : tunnel.local ? "Turn off" : "Turn on"}
+            </Button>
+          </dd>
+        </div>
       </dl>
+      {toggleLocal.error && <Alert variant="destructive">{toggleLocal.error}</Alert>}
+      {tunnel.local && (
+        <details className="rounded-2xl bg-secondary px-4 py-3 text-[15px] leading-relaxed">
+          <summary className="cursor-pointer font-semibold">
+            If switching between Wi-Fi and mobile data stalls
+          </summary>
+          <p className="mt-2 text-muted-foreground">
+            Browsers keep your session when moving between your Home Network and the Tunnel on the same domain, but
+            persistent stalls can happen over HTTP/3 (QUIC). Disable <strong>HTTP/3 (with QUIC)</strong> in your
+            Cloudflare dashboard under <strong>Speed → Optimization → Protocol Optimization</strong>, or turn off
+            HTTP/3 in your browser&apos;s settings if stalls persist.
+          </p>
+        </details>
+      )}
     </Card>
   );
 }
@@ -356,4 +394,44 @@ function ChangeEnded({ outcome }: { outcome: TunnelChange | "dropped" }) {
         </div>
       );
   }
+}
+
+function CanonicalDomain({ tunnel }: { tunnel: Tunnel }) {
+  const [domain, setDomain] = React.useState(tunnel.domain ?? "");
+  const [address, setAddress] = React.useState("");
+  const [records, setRecords] = React.useState("");
+  const [subdomain, setSubdomain] = React.useState("");
+  const [hub, setHub] = React.useState("");
+  const plan = useAction(async () => setRecords((await api.localRecords(domain, address)).records));
+  const issue = useAction(async (form: FormData) => {
+    const result = await api.canonicalDomain(domain, subdomain, String(form.get("username")), String(form.get("password")));
+    setHub(result.hubUrl ?? "");
+  });
+  if (hub) return <Alert>Certificate installed. <a className="underline" href={hub}>Continue at {hub}</a></Alert>;
+  return (
+    <Card className="flex flex-col gap-4 p-4 [overflow-wrap:anywhere]">
+      <h2 className="font-semibold">Use your own domain at home</h2>
+      <p>Recommended for a shared HTTPS address on all devices. Open this page from your Home Network. The original local Hub address stays available.</p>
+      <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void plan.run(); }}>
+        <DomainField label="Domain for the Hub and Apps" required value={domain} readOnly={!!tunnel.tunnelId || issue.pending} onChange={(e) => { setDomain(e.target.value); setRecords(""); }} />
+        <DomainField label="Core IP on the Home Network" name="address" required value={address} readOnly={issue.pending} onChange={(e) => { setAddress(e.target.value); setRecords(""); }} />
+        <Button disabled={plan.pending || issue.pending}>Show local DNS records</Button>
+        {plan.error && <Alert variant="destructive">{plan.error}</Alert>}
+      </form>
+      {records && (
+        <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void issue.run(new FormData(e.currentTarget)); }}>
+          <p>Add these records only to your home DNS resolver with a 30-second TTL. Keep public Tunnel routes unchanged.</p>
+          <pre className="whitespace-pre-wrap text-sm">{records}</pre>
+          <p>Register one record at auth.acme-dns.io. In public DNS, point _acme-challenge.{tidyDomain(domain)} by CNAME to the returned fulldomain. Keep it for automatic renewal. Use only that record’s credentials.</p>
+          <DomainField label="acme-dns subdomain" name="subdomain" required value={subdomain} onChange={(e) => setSubdomain(e.target.value)} />
+          <DomainField label="acme-dns username" name="username" required />
+          <DomainField label="acme-dns password" name="password" type="password" autoComplete="new-password" required />
+          <p>Changing domains signs everyone out. Users and App Data stay on the Core.</p>
+          <label><input type="checkbox" required /> I verified local DNS and agree to the <a className="underline" href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">Let’s Encrypt terms</a>.</label>
+          {issue.error && <Alert variant="destructive">{issue.error}</Alert>}
+          <Button disabled={issue.pending}>{issue.pending ? "Checking DNS and issuing…" : "Issue certificate and use domain"}</Button>
+        </form>
+      )}
+    </Card>
+  );
 }

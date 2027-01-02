@@ -51,8 +51,8 @@ func setupLink(t *testing.T, hub *harness.Hub, home *harness.Client) string {
 	var link struct{ URL string }
 	r.JSON(t, &link)
 	u, err := url.Parse(link.URL)
-	if err != nil || u.Scheme != "https" || u.Host != hub.Host || u.Path != "/setup" || u.Query().Get("token") == "" {
-		t.Fatalf("the setup link is %q, want https://%s/setup?token=...", link.URL, hub.Host)
+	if err != nil || u.Scheme != "https" || u.Host != hub.HomeHost || u.Path != "/setup" || u.Query().Get("token") == "" {
+		t.Fatalf("the setup link is %q, want https://%s/setup?token=...", link.URL, hub.HomeHost)
 	}
 	return u.Query().Get("token")
 }
@@ -61,10 +61,10 @@ func claim(c *harness.Client, token string) *harness.Response {
 	return c.Post("/api/v1/setup/claim", map[string]string{"token": token})
 }
 
-func TestAFreshHubIsSetUpThroughItsTunnel(t *testing.T) {
+func TestAFreshHubChoosesTunnelOverLocalTLS(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t, harness.WithoutTunnel(), harness.WithEnv("OLLINONE_SETUP_TOKEN_LIFETIME", "3s"))
-	home := hub.Home(t).WithTimeout(time.Minute)
+	home := hub.Local(t).WithTimeout(time.Minute)
 	edge := hub.Client(t)
 
 	// A fresh Hub opens at the Core's own address, at the first step; the
@@ -112,41 +112,45 @@ func TestAFreshHubIsSetUpThroughItsTunnel(t *testing.T) {
 		t.Fatalf("setup after the domain = %+v", st)
 	}
 
-	// Nobody can create the first Admin before arriving through the
-	// Tunnel with the setup link: not at home, not through the Tunnel.
-	first := map[string]string{"username": "ana", "password": "correct horse battery"}
-	wantError(t, "creating the first Admin at the Core's address", home.Post("/api/v1/setup", first), http.StatusForbidden, "not_through_tunnel")
-	wantError(t, "creating the first Admin without the setup link", edge.Post("/api/v1/setup", first), http.StatusForbidden, "setup_not_claimed")
-
-	// The setup link works only through the Tunnel, once, and not late.
+	first := map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": "ana", "password": "correct horse battery"}
+	plain := hub.Home(t)
+	wantError(t, "without the setup link", home.Post("/api/v1/setup", first), 403, "setup_not_claimed")
 	token := setupLink(t, hub, home)
-	wantError(t, "the setup link at the Core's address", claim(home, token), http.StatusForbidden, "not_through_tunnel")
-	wantError(t, "a made-up setup token", claim(edge, "not-the-token"), http.StatusGone, "setup_token_invalid")
+	for _, c := range []*harness.Client{plain, edge} {
+		for _, path := range []string{"", "/complete", "/restore", "/local", "/claim", "/verify", "/tunnel", "/domain"} {
+			wantError(t, path, c.DoWithHeaders("POST", "/api/v1/setup"+path, map[string]string{"token": token}, http.Header{"X-Ollinone-Door": {"local"}, "X-Forwarded-For": {"192.168.0.4"}, "X-Forwarded-Proto": {"https"}}), 403, "local_https_required")
+		}
+	}
+	wantError(t, "invalid", claim(home, "made-up"), 410, "setup_token_invalid")
 	time.Sleep(4 * time.Second)
-	wantError(t, "an expired setup token", claim(edge, token), http.StatusGone, "setup_token_invalid")
-	wantStep(t, "before arriving through the Tunnel", home, "verify")
+	wantError(t, "expired", claim(home, token), 410, "setup_token_invalid")
 	token = setupLink(t, hub, home)
-	wantStatus(t, "arriving through the Tunnel", claim(edge, token), http.StatusOK)
-	wantError(t, "a used setup token", claim(hub.Client(t), token), http.StatusGone, "setup_token_invalid")
-	if st := wantStep(t, "after arriving", edge, "admin"); !st.Claimed || st.HomeNetwork {
-		t.Fatalf("setup through the Tunnel = %+v", st)
+	wantStatus(t, "local HTTPS", claim(home, token), 200)
+	wantError(t, "used", claim(hub.Local(t), token), 410, "setup_token_invalid")
+	if st := wantStep(t, "local claim", home, "admin"); !st.Claimed || !st.HomeNetwork {
+		t.Fatalf("claim %+v", st)
 	}
-	if st := setupAt(t, hub.Client(t)); st.Claimed {
-		t.Fatal("another browser holds the setup claim")
-	}
-
-	// A restart keeps the step and the browser's claim.
+	edge.SetCookies(home.Cookies())
+	wantError(t, "replayed claim", edge.Post("/api/v1/setup", first), 403, "local_https_required")
 	hub.Restart(t, "hub")
-	wantStep(t, "after a restart", home, "admin")
-	r = edge.Post("/api/v1/setup", first)
-	wantStatus(t, "creating the first Admin through the Tunnel", r, http.StatusCreated)
+	r = home.Post("/api/v1/setup", first)
+	wantStatus(t, "creating first Admin", r, 201)
 	var started setupStarted
 	r.JSON(t, &started)
 	if len(started.RecoveryKit.RecoveryCode) < 20 {
 		t.Fatalf("no Recovery Kit: %s", r.Body)
 	}
-	wantStatus(t, "finishing setup", edge.Post("/api/v1/setup/complete", map[string]string{
-		"setupToken": started.SetupToken, "recoveryCode": started.RecoveryKit.RecoveryCode}), http.StatusOK)
+	r = home.Post("/api/v1/setup/complete", map[string]string{
+		"setupToken": started.SetupToken, "recoveryCode": started.RecoveryKit.RecoveryCode})
+	wantStatus(t, "finishing setup", r, http.StatusOK)
+	var done setupDone
+	r.JSON(t, &done)
+	if done.AdminLink == nil || !strings.HasPrefix(done.AdminLink.URL, hub.URL+"/sign-in#") {
+		t.Fatalf("setup without Local access gave the Admin no link to sign in through the Tunnel: %s", r.Body)
+	}
+	wantStatus(t, "no local session in Tunnel-only mode", home.Get("/api/v1/session"), 404)
+	wantError(t, "password alone via Tunnel", edge.Post("/api/v1/session", map[string]string{"username": "ana", "password": first["password"]}), 401, "recovery_code_required")
+	wantStatus(t, "sign in via Tunnel", edge.Post("/api/v1/session", map[string]string{"username": "ana", "password": first["password"], "link": done.AdminLink.Token}), 200)
 	var me sessionInfo
 	edge.Get("/api/v1/session").JSON(t, &me)
 	if me.User.Username != "ana" || me.User.Role != "admin" {
@@ -157,12 +161,12 @@ func TestAFreshHubIsSetUpThroughItsTunnel(t *testing.T) {
 	// The Core's address no longer serves setup: it sends browsers to the
 	// Hub's address.
 	for _, path := range []string{"/", "/api/v1/setup"} {
-		r := home.Get(path)
+		r := plain.Get(path)
 		if r.StatusCode != http.StatusPermanentRedirect || r.Header.Get("Location") != hub.URL+path {
 			t.Fatalf("GET %s at the Core's address after setup: %s, Location %q", path, r.Status, r.Header.Get("Location"))
 		}
 	}
-	if r := home.Post("/api/v1/setup/tunnel", map[string]string{"token": harness.TunnelToken("other")}); r.StatusCode < 300 || r.StatusCode >= 400 && r.StatusCode != http.StatusNotFound {
+	if r := plain.Post("/api/v1/setup/tunnel", map[string]string{"token": harness.TunnelToken("other")}); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("pasting a token at the Core's address after setup: %s %s", r.Status, r.Body)
 	}
 }

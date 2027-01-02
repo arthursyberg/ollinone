@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,6 +88,10 @@ func (h *Hub) Browser(t testing.TB) *Browser {
 		proxy:  proxy,
 	}
 }
+
+// AtHome takes the browser home, for good: the Hub's own domain then leads
+// it to local HTTPS, as a home's DNS does, and no longer to the Tunnel.
+func (b *Browser) AtHome() { b.proxy.home.Store(true) }
 
 // Run executes chromedp actions against this browser.
 func (b *Browser) Run(actions ...chromedp.Action) {
@@ -261,6 +266,7 @@ type edgeProxy struct {
 	SPKI string
 	ln   net.Listener
 	srv  *http.Server
+	home atomic.Bool
 }
 
 func (p *edgeProxy) Close() {
@@ -288,6 +294,11 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 		Transport:     h.Transport(),
 		FlushInterval: -1,
 	}
+	localRP := &httputil.ReverseProxy{
+		Director:      edgeRP.Director,
+		Transport:     h.Local(t).http.Transport,
+		FlushInterval: -1,
+	}
 	homeRP := &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
 			req.URL.Scheme = "http"
@@ -303,6 +314,7 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 		t.Fatalf("listening for edge proxy: %v", err)
 	}
 
+	p := &edgeProxy{URL: "http://" + ln.Addr().String(), SPKI: spki, ln: ln}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodConnect {
@@ -333,7 +345,16 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 				_ = buf
 			}
 			tlsConn := tls.Server(conn, tlsCfg)
-			inner := &http.Server{Handler: edgeRP}
+			inner := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if p.home.Load() {
+					localRP.ServeHTTP(w, r)
+					return
+				}
+				edgeRP.ServeHTTP(w, r)
+			})}
+			if strings.HasPrefix(r.Host, h.HomeHost+":") {
+				inner.Handler = localRP
+			}
 			_ = inner.Serve(&singleConnListener{conn: tlsConn})
 		}),
 	}
@@ -341,12 +362,8 @@ func (h *Hub) newEdgeProxy(t testing.TB) *edgeProxy {
 		_ = srv.Serve(ln)
 	}()
 
-	return &edgeProxy{
-		URL:  "http://" + ln.Addr().String(),
-		SPKI: spki,
-		ln:   ln,
-		srv:  srv,
-	}
+	p.srv = srv
+	return p
 }
 
 func generateEdgeCert(domain string) (tls.Certificate, string, error) {

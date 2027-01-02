@@ -48,7 +48,8 @@ func TestAdminInvitesAUserWhoSetsTheirOwnPassword(t *testing.T) {
 	wantError(t, "reuse an invite", r, http.StatusGone, "invite_invalid")
 
 	// The password bo chose is theirs to sign in with.
-	wantStatus(t, "sign in as bo", signIn(hub.Client(t), map[string]string{"username": "bo", "password": userPassword}), http.StatusOK)
+	turnOnSecondFactor(t, bo)
+	wantStatus(t, "sign in as bo", signInAs(t, hub.Client(t), "bo", userPassword), http.StatusOK)
 
 	// Admins see Users with their role and last sign-in.
 	var users userListing
@@ -56,12 +57,12 @@ func TestAdminInvitesAUserWhoSetsTheirOwnPassword(t *testing.T) {
 	got := map[string]string{}
 	for _, u := range users.Users {
 		got[u.Username] = u.Role
-		if u.LastSignInAt == nil {
+		if u.Username != "personal" && u.LastSignInAt == nil {
 			t.Errorf("%s has no last sign-in", u.Username)
 		}
 	}
-	if len(got) != 2 || got["ana"] != "admin" || got["bo"] != "user" {
-		t.Fatalf("users = %s, want Admin ana and User bo", r.Body)
+	if len(got) != 3 || got["personal"] != "user" || got["ana"] != "admin" || got["bo"] != "user" {
+		t.Fatalf("users = %s, want Admin ana and Users personal and bo", r.Body)
 	}
 
 	// An Admin can revoke an invite before it is used.
@@ -85,9 +86,9 @@ func TestAdminInvitesAUserWhoSetsTheirOwnPassword(t *testing.T) {
 func TestAdminsMustUseASecondFactor(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	password := setUpFirstAdmin(t, hub, "ana")
+	password, recoveryCode := setUpFirstAdmin(t, hub, "ana")
 	c := hub.Client(t)
-	wantStatus(t, "sign in", signIn(c, map[string]string{"username": "ana", "password": password}), http.StatusOK)
+	wantStatus(t, "sign in", signIn(c, map[string]string{"username": "ana", "password": password, "recoveryCode": recoveryCode}), http.StatusOK)
 
 	// Until the Admin turns on a second factor, Admin screens stay shut.
 	wantError(t, "list users without a second factor", c.Get("/api/v1/users"), http.StatusForbidden, "second_factor_required")
@@ -128,7 +129,7 @@ func TestAdminsMustUseASecondFactor(t *testing.T) {
 	wantError(t, "Admin turns off second factor", r, http.StatusConflict, "second_factor_required_for_admins")
 }
 
-func TestUsersMayTurnSecondFactorOnAndOff(t *testing.T) {
+func TestUsersKeepASecondStep(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
@@ -140,8 +141,11 @@ func TestUsersMayTurnSecondFactorOnAndOff(t *testing.T) {
 
 	r := bo.Do(http.MethodDelete, "/api/v1/me/second-factor", map[string]string{"code": "000000"})
 	wantError(t, "turn off with a wrong code", r, http.StatusUnauthorized, "bad_second_factor")
-	wantStatus(t, "turn off", bo.Do(http.MethodDelete, "/api/v1/me/second-factor", map[string]string{"code": auth.code()}), http.StatusNoContent)
-	wantStatus(t, "sign in without a code", signIn(hub.Client(t), map[string]string{"username": "bo", "password": userPassword}), http.StatusOK)
+	// Without a Passkey, only the password would be left.
+	wantError(t, "turn off the only second step", bo.Do(http.MethodDelete, "/api/v1/me/second-factor", map[string]string{"code": auth.code()}),
+		http.StatusConflict, "last_second_step")
+	wantError(t, "sign in without a code after trying", signIn(hub.Client(t), map[string]string{"username": "bo", "password": userPassword}),
+		http.StatusUnauthorized, "second_factor_required")
 }
 
 func TestWrongCodesPauseSecondFactorSignIn(t *testing.T) {
@@ -198,37 +202,17 @@ func TestAdminOnlyEndpointsRefuseEveryoneElse(t *testing.T) {
 	}
 }
 
-func TestAdminsPromoteAndDemoteButKeepOneAdmin(t *testing.T) {
+func TestAdminCannotTransferOrShareTheirRole(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
-	admin := setUpAdminWithSecondFactor(t, hub, "ana")
-	bo := invite(t, hub, admin.client, "bo", userPassword)
-
-	r := admin.client.Do(http.MethodPut, "/api/v1/users/ana/role", map[string]string{"role": "user"})
-	wantError(t, "demote the only Admin", r, http.StatusConflict, "last_admin")
-	r = admin.client.Do(http.MethodPut, "/api/v1/users/bo/role", map[string]string{"role": "owner"})
-	wantError(t, "unknown role", r, http.StatusUnprocessableEntity, "invalid_role")
-	r = admin.client.Do(http.MethodPut, "/api/v1/users/nobody/role", map[string]string{"role": "admin"})
-	wantError(t, "unknown User", r, http.StatusNotFound, "not_found")
-
-	r = admin.client.Do(http.MethodPut, "/api/v1/users/bo/role", map[string]string{"role": "admin"})
-	wantStatus(t, "promote bo", r, http.StatusOK)
-	// bo's session is an Admin's now, but Admin screens wait for a second
-	// factor.
-	var me sessionInfo
-	bo.Get("/api/v1/session").JSON(t, &me)
-	if me.User.Role != "admin" {
-		t.Fatalf("bo after promotion is %s", me.User.Role)
-	}
-	wantError(t, "new Admin without second factor", bo.Get("/api/v1/users"), http.StatusForbidden, "second_factor_required")
+	admin := setUpAdminWithSecondFactor(t, hub, "ana").client
+	bo := invite(t, hub, admin, "bo", userPassword)
 	turnOnSecondFactor(t, bo)
-	wantStatus(t, "new Admin with second factor", bo.Get("/api/v1/users"), http.StatusOK)
-
-	// With two Admins, either may be demoted, even by themselves.
-	wantStatus(t, "ana demotes herself", admin.client.Do(http.MethodPut, "/api/v1/users/ana/role", map[string]string{"role": "user"}), http.StatusOK)
-	wantError(t, "demoted Admin", admin.client.Get("/api/v1/users"), http.StatusForbidden, "admin_only")
-	wantError(t, "demote the last Admin", bo.Do(http.MethodPut, "/api/v1/users/bo/role", map[string]string{"role": "user"}),
-		http.StatusConflict, "last_admin")
+	for username, role := range map[string]string{"ana": "user", "bo": "admin"} {
+		wantError(t, "changing role", admin.Do(http.MethodPut, "/api/v1/users/"+username+"/role", map[string]string{"role": role}), http.StatusConflict, "fixed_role")
+	}
+	wantStatus(t, "Admin retained", admin.Get("/api/v1/users"), http.StatusOK)
+	wantError(t, "User still unprivileged", bo.Get("/api/v1/users"), http.StatusForbidden, "admin_only")
 }
 
 func TestRecoveryKitCodeGetsAnAdminPastALostSecondFactor(t *testing.T) {
@@ -256,14 +240,29 @@ func TestRecoveryKitCodeGetsAnAdminPastALostSecondFactor(t *testing.T) {
 	}
 	// The lost second factor is gone, so she sets up a new one before
 	// using Admin screens again.
-	if signed.User.SecondFactor {
-		t.Fatalf("the lost second factor is still on: %s", r.Body)
+	if signed.User.Username != "ana" || signed.User.Role != "admin" || signed.User.SecondFactor {
+		t.Fatalf("recovery did not reset the same Admin: %+v", signed.User)
 	}
 	wantError(t, "Admin screens before a new second factor", c.Get("/api/v1/users"), http.StatusForbidden, "second_factor_required")
+
+	// She closed the browser before writing the new code down. The printed
+	// one still gets her in, and is used up once she types the new one back.
+	c = hub.Client(t)
+	r = signIn(c, map[string]string{"username": "ana", "password": admin.password, "recoveryCode": admin.recoveryCode})
+	wantStatus(t, "sign in with the recovery code again", r, http.StatusOK)
+	unsaved := signed
+	r.JSON(t, &signed)
+	wantError(t, "the code nobody saved", signIn(hub.Client(t), map[string]string{"username": "ana", "password": admin.password,
+		"recoveryCode": unsaved.RecoveryKit.RecoveryCode}), http.StatusUnauthorized, "bad_second_factor")
+	confirm := func(c *harness.Client, code string) *harness.Response {
+		return c.Post("/api/v1/session/recovery-code", map[string]string{"kitToken": signed.KitToken, "recoveryCode": code})
+	}
+	wantError(t, "a User confirms the code", confirm(bo, signed.RecoveryKit.RecoveryCode), http.StatusConflict, "recovery_not_started")
+	wantError(t, "typing the old code back", confirm(c, admin.recoveryCode), http.StatusUnprocessableEntity, "recovery_kit_not_confirmed")
+	wantStatus(t, "typing the new code back", confirm(c, signed.RecoveryKit.RecoveryCode), http.StatusNoContent)
 	turnOnSecondFactor(t, c)
 	wantStatus(t, "Admin screens with a new second factor", c.Get("/api/v1/users"), http.StatusOK)
 
-	// The old code is used up; the replacement works.
 	r = signIn(hub.Client(t), map[string]string{"username": "ana", "password": admin.password, "recoveryCode": admin.recoveryCode})
 	wantError(t, "reuse the old recovery code", r, http.StatusUnauthorized, "bad_second_factor")
 	r = signIn(hub.Client(t), map[string]string{"username": "ana", "password": admin.password, "recoveryCode": signed.RecoveryKit.RecoveryCode})
@@ -307,28 +306,30 @@ func TestAdminResetsAUsersPassword(t *testing.T) {
 	wantError(t, "reset an unknown User's second factor", admin.client.Do(http.MethodDelete, "/api/v1/users/nobody/second-factor", nil),
 		http.StatusNotFound, "not_found")
 	wantStatus(t, "reset bo's second factor", admin.client.Do(http.MethodDelete, "/api/v1/users/bo/second-factor", nil), http.StatusNoContent)
-	wantStatus(t, "sign in without a code", signIn(hub.Client(t), map[string]string{"username": "bo", "password": newPassword}), http.StatusOK)
+	wantError(t, "password alone after the reset", signIn(hub.Client(t), map[string]string{"username": "bo", "password": newPassword}),
+		http.StatusUnauthorized, "sign_in_link_required")
+	wantError(t, "bo's session after the reset", c.Get("/api/v1/session"), http.StatusUnauthorized, "not_signed_in")
+	wantStatus(t, "sign in with a link", signIn(hub.Client(t), map[string]string{"username": "bo", "password": newPassword,
+		"link": signInLink(t, admin.client, "bo")}), http.StatusOK)
 
 	// No one strips an Admin's second factor, not even another Admin: Admins
 	// use the Recovery Kit.
 	wantError(t, "Admin resets own second factor", admin.client.Do(http.MethodDelete, "/api/v1/users/ana/second-factor", nil),
 		http.StatusUnprocessableEntity, "use_recovery_kit")
-	wantStatus(t, "promote bo", admin.client.Do(http.MethodPut, "/api/v1/users/bo/role", map[string]string{"role": "admin"}), http.StatusOK)
-	turnOnSecondFactor(t, signedInClient(t, hub, "bo", newPassword))
-	wantError(t, "Admin resets another Admin's second factor", admin.client.Do(http.MethodDelete, "/api/v1/users/bo/second-factor", nil),
-		http.StatusUnprocessableEntity, "use_recovery_kit")
+
 }
 
 func TestUsersSeeAndSignOutTheirSessions(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
-	laptop := invite(t, hub, admin.client, "bo", userPassword)
+	laptop := join(t, hub, admin.client, "bo", userPassword)
+	auth := turnOnSecondFactor(t, laptop)
 	phone := hub.Client(t)
 	wantStatus(t, "sign in on phone", phone.DoWithHeaders(http.MethodPost, "/api/v1/session",
-		map[string]string{"username": "bo", "password": userPassword}, http.Header{"User-Agent": {"Bo's phone"}}), http.StatusOK)
+		map[string]string{"username": "bo", "password": userPassword, "code": auth.code()}, http.Header{"User-Agent": {"Bo's phone"}}), http.StatusOK)
 	tablet := hub.Client(t)
-	wantStatus(t, "sign in on tablet", signIn(tablet, map[string]string{"username": "bo", "password": userPassword}), http.StatusOK)
+	wantStatus(t, "sign in on tablet", signInAs(t, tablet, "bo", userPassword), http.StatusOK)
 
 	type sessionList struct {
 		Sessions []struct {

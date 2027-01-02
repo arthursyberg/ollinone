@@ -1,6 +1,6 @@
 # App Package format
 
-An App Package is a folder holding `ollinone.yaml`, the manifest, plus the icon and screenshots it names. Its container images live in a registry and are named in the manifest by digest. [`pkg/apppackage/testdata/valid`](../pkg/apppackage/testdata/valid/ollinone.yaml) is a complete example, and [The manifest](#the-manifest) lists every field.
+An App Package is a folder holding `ollinone.yaml`, the manifest, plus the icon and screenshots it names. Published packages include a signed file inventory. Its container images live in a registry and are named in the manifest by digest. [`pkg/apppackage/testdata/valid`](../pkg/apppackage/testdata/valid/ollinone.yaml) is a complete example, and [The manifest](#the-manifest) lists every field.
 
 ## Security rules
 
@@ -8,7 +8,7 @@ The Hub does not guard an App's pages. Through the Tunnel every App is on the pu
 
 1. **Check sign-in itself, on every route** except the health check, the sign-in routes, the notice endpoint and anything you mean the whole internet to see. Anyone can read the health check's answer, so leave out versions, error details and anything about Users.
 2. **Verify the signature of every notice.** Anyone can send a request to the notice endpoint, through the Tunnel or from another App. The Hub's signature is the only thing that tells a real notice from a forged one that would erase a User's data; see [Notices](#notices-and-user-deletion).
-3. **End its own sessions when the Hub refuses the User.** The Hub cannot end a session the App keeps, such as a cookie, so a deleted or restricted User stays in the App until the App ends it; see [Sessions and signing out](#sessions-and-signing-out).
+3. **End its own sessions when the Hub refuses the User.** The Hub cannot end a session the App keeps, such as a cookie, so a deleted or restricted User stays in the App until the App ends it; see [Sessions and signing out](#personal-sessions-and-signing-out).
 
 ## Screens
 
@@ -38,7 +38,7 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `changes` | No | What is new in this version; see [Updates](#updates) |
 | `dataVersion` | Yes | A whole number, 1 or more; see [Data version](#data-version). An App that stores nothing writes `1`. |
 | `images` | Yes | At least one, with exactly one marked `web: true` |
-| `images[].name` | Yes | Lower-case letters, digits and hyphens, at most 63, starting with a letter; each name once. Not `postgres` or `redis` if `needs.databases` asks for that engine: the App reaches its databases at that name. |
+| `images[].name` | Yes | Lower-case letters, digits and hyphens, at most 63, starting with a letter; each name once. Not `postgres` or `redis` if `needs.databases` asks for that engine, nor `postgres16` if it asks for PostgreSQL 16 (and so on), nor `postgres17-isolated` and the like if it asks for any PostgreSQL: the App reaches its databases at that name. |
 | `images[].image` | Yes | Pinned by digest, as `name@sha256:<64 hex digits>`; see [Images](#images) |
 | `images[].web` | On one image | `true` on the image that answers at the App's address |
 | `images[].mounts` | No | List of `storage`, the name of an area in `needs.storage`, and `path`, an absolute path in the container; see [File storage](#file-storage) |
@@ -46,7 +46,13 @@ Required fields are required of every App, even one that stores nothing. Those i
 | `web.port` | Yes | The port the web image listens on, 1 to 65535 |
 | `web.healthCheck` | Yes | A path starting with `/` |
 | `needs.databases` | No | List of `name` and `engine`, which is `postgres` or `redis`; see [Databases](#databases) |
-| `needs.storage`, `needs.secrets` | No | Lists of `name` |
+| `needs.databases[].version` | No | Major version. Use `16` or `17` for PostgreSQL and `9` for Valkey (engine `redis`). Omit to use the Core default. See [Databases](#databases). |
+| `needs.databases[].isolated` | No | Set to `true` for a PostgreSQL instance no other App uses; see [Databases](#databases) |
+| `needs.databases[].extensions` | No | Unique PostgreSQL extension names such as `[pg_trgm, uuid-ossp]`. Start with a lowercase letter and use up to 63 lowercase letters, digits, underscores or dashes. Validation checks the names; the Hub refuses to install or update to a version that declares one it does not offer. See [Databases](#databases) |
+| `needs.databases[].retention` | No | `standard` (default) or `critical`; see [How long backups are kept](#how-long-backups-are-kept) |
+| `needs.storage`, `needs.secrets` | No | Lists of named areas and keys respectively |
+| `needs.storage[].class` | No | `data` (default), `configuration`, `database` (including SQLite files, see [Backups of SQLite databases](#backups-of-sqlite-databases)), `cache` or `media` |
+| `needs.storage[].retention` | No | `standard` (default), `critical` or `exclude`. Only cache and media may use `exclude`. See [How long backups are kept](#how-long-backups-are-kept) |
 | `needs.databases[].name`, `needs.storage[].name`, `needs.secrets[].name` | Yes | Lower-case letters, digits and hyphens, starting with a letter; each name once in its list |
 | `settings` | No | What the Admin fills in at install; see [Settings](#settings) |
 | `settings[].key` | Yes | Upper-case letters, digits and underscores, starting with a letter; each key once. Not starting with `OLLINONE_`, which the Hub keeps for its own variables, and not `PATH`, `HOME`, `HOSTNAME`, `USER`, `PWD`, `SHELL`, `TERM` or `LANG`. |
@@ -65,7 +71,7 @@ A Core is an x86-64 machine, so build every image for `linux/amd64`. An image fo
 
 ## Checks
 
-One checker, `apppackage.Check`, decides whether a package is accepted. It is meant to be run by the Hub at install and by the Community Source on every submission; App Authors run it locally with `ollinone-package-check`. A package is refused when:
+One checker, `apppackage.Check`, decides whether a package is accepted. It is meant to be run by the Hub at install and by the Community Source on every submission; App Authors run it locally with `ollinone-dev validate` or `ollinone-package-check`. A package is refused when:
 
 - the manifest is not valid YAML, has a field the format does not know, or breaks a rule in [the table above](#the-manifest);
 - the icon or a screenshot it names is not in the package;
@@ -85,11 +91,51 @@ apps/
     screenshots/list.png
 ```
 
-The Hub clones the default branch of each Source and lists every package whose manifest it can read. The checker runs again at install, so a package that is listed can still be refused.
+### Publishing a signed package
+
+Build the Dev CLI with `go build -o ollinone-dev ./cmd/ollinone-dev`. Use separate Minisign **Ed25519** keys for each App Author and Source. Keep secret keys outside all checkouts. For encrypted keys, supply `OLLINONE_SIGNING_PASSWORD` through your secret manager for that invocation.
+
+An App Author can build a new package directory from the sample App.
+
+```sh
+mkdir -p "$SOURCE/apps"
+./ollinone-dev package -key "$AUTHOR_KEY" -out "$SOURCE/apps/notes" pkg/apppackage/testdata/valid
+```
+
+This copies only the checked manifest and declared assets. The sample demonstrates verification and uses example image references. Publish real registry images pinned by digest before installing. The inventory `ollinone-package.json` records SHA-256 hashes of every package file except the inventory and its detached `.minisig` signature. The manifest binds all image digests. The Hub can check these references offline. The container engine checks image content when pulling by digest.
+
+For **migration**, each author runs `./ollinone-dev sign -key "$AUTHOR_KEY" "$SOURCE/apps/notes"` on their existing, reviewed package directory. Repeat for every folder, including Calendar, Spending and Trips in the Community Source. This preserves existing files and replaces the inventory and signature. Use a dedicated package folder without symlinks or unrelated files.
+
+The Source maintainer independently verifies each author's public key and stores its base64 line by folder in a trusted JSON file outside the submission checkout, for example `{"notes":"<author public key>"}`. Use `{}` for an empty Source. Review the App IDs and changes, then sign the catalog.
+
+```sh
+./ollinone-dev catalog -source community -authors "$AUTHORS_JSON" -key "$SOURCE_KEY" "$SOURCE"
+```
+
+Use `-source official` and the Official key for the Official Source. Commit `catalog.json`, `catalog.json.minisig` and the signed package folders together. Rebuild the catalog after each change. The catalog binds the Source name, each folder, author key and inventory digest. The Hub trusts only keys configured independently via [the deployment settings](../deploy/README.md). Set the Source public keys before rolling out the new Hub, including in any older Compose file.
+
+The Shop verifies the catalog and all listed packages during refresh. If a refresh fails, the running Hub keeps its last verified listings. Unsigned repositories cannot supply new listings. The Shop rechecks files and signatures against the authenticated entries before install or update. A signed package must also pass the manifest checker. Installed Apps and their data stay in place.
+
+### Check the deployment offline
+
+Before deployment, use clean Source checkouts and independently trusted base64 public keys. Each command checks the catalog signature, package inventories, author signatures, manifest compatibility and coverage of the package folders. Copy the printed public key settings into the Hub environment only after both commands succeed.
+
+```sh
+./ollinone-dev verify-source -source community -public-key "$COMMUNITY_PUBLIC_KEY" "$COMMUNITY"
+./ollinone-dev verify-source -source official -public-key "$OFFICIAL_PUBLIC_KEY" "$OFFICIAL"
+```
+
+To rehearse migration without production credentials, run the following from OllinOne with both Source repositories checked out beside it. The test signs temporary copies with disposable keys and opens them through the Shop. It never changes the originals.
+
+```sh
+OLLINONE_SOURCE_PARENT="$(cd .. && pwd)" go test -count=1 ./internal/sources -run TestMigrateCurrentSources -v
+```
+
+The Shop labels Community releases **Unreviewed**. Automated checks cannot establish User isolation. Each Official release needs human review, including isolation checks. If both Sources list the same ID, the Shop shows Official for new installs. Installed Apps retain their recorded Source for updates, even after promotion. A missing entry or an unavailable Source leaves installed Apps and App Data intact. Roll back catalog changes by publishing the previous signed catalog and corresponding packages together.
 
 ## What an installed App gets
 
-At install the Hub runs the checker, asks the Admin for the App's settings, creates what the App needs, and starts its containers.
+At install the Hub runs the checker, uses the App’s default settings unless the Admin chooses to customize them or a required value is missing, creates what the App needs, and starts its containers.
 
 Every container receives these environment variables. In them, `<NAME>` is a name from the manifest in upper case, with `-` turned into `_`:
 
@@ -107,21 +153,36 @@ Every container receives these environment variables. In them, `<NAME>` is a nam
 | `OLLINONE_SECRET_<NAME>` | The secret named `<name>` in `needs.secrets`: 64 random hexadecimal digits |
 | Each setting's `key` | What the Admin filled in, or the setting's default |
 
-The Hub generates every password and secret, and keeps them encrypted in its database with a key it holds outside it. They are App Data: installing the App again, after an Uninstall that kept its App Data, gives it the same ones.
+The Hub generates every password and secret, and keeps them encrypted in its database with a key it holds outside it. They are App Data: installing the App again, after an Uninstall, gives it the same ones.
+
+Database passwords and `OLLINONE_OIDC_CLIENT_SECRET` change: with every update, rollback and restore, and when an Admin replaces them. The Hub stops the App, and starts it again with the new values. Read them from the environment at every start and never store them. An `OLLINONE_SECRET_<NAME>` never changes this way, so it is safe to encrypt App Data with one.
 
 ### Uninstall and reinstall
 
-Uninstalling an App removes its containers, route, settings and sign-in client, and keeps its App Data: databases, file storage and secrets. While it is Uninstalled its database users cannot sign in. Installing the same App again (same `id`) hands it the same databases, files and secrets, so an App must start cleanly on data it, or an older version of it, wrote before: run schema migrations at start, and do not assume an empty database means a first start. Settings are asked for again. An Admin can Purge kept App Data at Uninstall or later, which destroys it for good; the next install then starts empty.
+Uninstalling an App removes its containers, route, settings and sign-in client, and keeps its App Data: databases, file storage and secrets. While it is Uninstalled its database users cannot sign in. Installing the same App again (same `id`) hands it the same databases, files and secrets, so an App must start cleanly on data it, or an older version of it, wrote before: run schema migrations at start, and do not assume an empty database means a first start. Settings are asked for again. Restrictions stay in effect on reinstall. The App must acknowledge pending User Deletion Notices before it reopens.
+
+After Uninstall, an Admin can separately confirm Purge by typing the App’s name in Kept App Data. Purge destroys the kept data and secrets, removes the Restriction and drops that App’s queued Notices. The next install starts empty. Historical backups expire separately under the backup retention policy.
 
 ### Databases
 
 The App's credentials open only its own databases. It owns its PostgreSQL databases and may create any tables it likes.
 
+A PostgreSQL database runs on the major version `needs.databases[].version` declares, or on the Core's own if it declares none. Take the host and port from the environment: a major other than the Core's has a host name of its own, such as `postgres16`. To move to a newer major, declare it in an update. The Hub moves the database while it updates the App, and rolling the update back returns it to the earlier major. A database never moves to an older major, so an App that already has one keeps it on its current major if a later version declares an older one.
+
+The Hub creates the extensions a database declares before the App starts, in the database and as its owner, so a migration's own `CREATE EXTENSION IF NOT EXISTS` works too. It offers:
+
+- On every server: `btree_gin`, `btree_gist`, `citext`, `cube`, `dict_int`, `fuzzystrmatch`, `hstore`, `intarray`, `isn`, `lo`, `ltree`, `pg_trgm`, `pgcrypto`, `plpgsql`, `seg`, `tablefunc`, `tcn`, `tsm_system_rows`, `tsm_system_time`, `unaccent` and `uuid-ossp`.
+- On isolated instances only: `vector` ([pgvector](https://github.com/pgvector/pgvector)).
+
+An App that declares any other cannot be installed, whether or not it asks for an isolated instance. None may use those that reach beyond the database, such as `dblink` and `postgres_fdw`.
+
+`isolated: true` gives the App a PostgreSQL instance of its own, in a container and volume no other App uses. Declaring an extension only isolated instances have does the same. An App has one instance for each major it declares, reached at a name such as `postgres17-isolated`; it still signs in as the owner of its database, not as a superuser. An update that comes to need an isolated instance moves the database to one, and rolling it back returns the database to the shared server. A later version that no longer asks for one keeps it. Each instance takes memory of its own on the Core, so ask for one only if the App needs it.
+
 Redis databases are served by Valkey 9 (see [ADR 0008](adr/0008-valkey-serves-apps-redis-databases.md)), which works with any Redis client. Each is a numbered logical database on a server Apps share, and the App's user may use that database and no other, so:
 
 - Select the database when connecting. Most clients do this from the number at the end of the URL. A connection starts on database 0, which the App may not use, so a client that ignores the number gets `NOPERM` errors.
 - Commands that reach beyond one database are refused: `FLUSHALL`, `MOVE`, `SWAPDB`, `KEYS`, `CONFIG`, `DEBUG` and the rest of Redis's `@dangerous` group. Use `SCAN` instead of `KEYS`; `FLUSHDB` is allowed.
-- Publish/subscribe channels, function libraries and the script cache are shared by every database, so the App may use no channel, no `FUNCTION` or `FCALL`, and not `SCRIPT FLUSH`. `EVAL`, `EVALSHA` and `SCRIPT LOAD` work, within the App's own database.
+- Publish/subscribe channels, function libraries and the script cache are shared by every database, so the App may use no channel, no `FUNCTION` or `FCALL`, and not `SCRIPT FLUSH`. Client-side caching (`CLIENT TRACKING`) is refused too, because its broadcasts name keys in every database, and so is `MEMORY` except `MEMORY USAGE`. `EVAL`, `EVALSHA` and `SCRIPT LOAD` work, within the App's own database.
 - Apps share the server's memory, 512 MB unless the Hub is set up otherwise, and it never evicts keys: a write that would need more memory fails instead.
 
 ### File storage
@@ -133,6 +194,27 @@ A new area starts as a copy of what the image holds at `path`, owner and permiss
 ```dockerfile
 COPY --chown=65534:65534 empty-folder /var/lib/notes/uploads
 ```
+
+#### Backups of SQLite databases
+
+Keep SQLite databases in a storage area of class `database`. The Hub finds them there by their contents, whatever they are called, and backs each up with SQLite's online backup while your App runs, so the copy is never caught halfway. In an area of any other class they are read like any file, which can leave a database that was being written damaged in the backup.
+
+- Use a write-ahead log (`PRAGMA journal_mode=WAL`). Without one, writes wait while the copy is made, so set a `busy_timeout`.
+- Do not hold a database with `PRAGMA locking_mode=EXCLUSIVE`: the Hub could not read it, and the backup would fail. An encrypted database file is not recognised and is read like any file.
+- A backup needs free space on the Core for a copy of the largest one.
+- Keep the `-wal` and `-shm` files in the same area. The Hub may stop the App at any time, so never turn SQLite's `synchronous` off.
+
+### How long backups are kept
+
+`retention` is how long the Hub keeps backups of a database or storage area unless the Admin chooses otherwise for your App at a Backup Destination:
+
+| `retention` | Kept |
+| --- | --- |
+| `critical` | The last backup of each of 7 days, 4 weeks and 12 months. For what people cannot make again, such as notes, calendars and accounts. |
+| `standard` | The last backup of each of 7 days and 4 weeks |
+| `exclude` | Nothing: the files are left out of backups. Only for storage of class `cache` or `media`, such as thumbnails or films people can get again. |
+
+An App's databases, and its areas of class `database` and `configuration`, are kept as long as the longest-kept of any of them, so files never outlive the catalog that describes them. An Admin can leave `media` and `cache` out of backups even if you do not, so your App must start and show its catalog when such an area is empty, or holds other files than its databases remember.
 
 ### Settings
 
@@ -147,6 +229,26 @@ Each entry in `settings` is a field the Admin fills in at install. `type` is one
 
 A setting left empty takes its `default`. One with no default is refused when `required: true`, and otherwise not set at all.
 
+## Try sign-in without Core
+
+Run `go run ./cmd/ollinone-dev simulate` and open the printed App URL.
+Choose **Sign in as a User** for Alice (subject 101) or Bob (102).
+Choose **Configure as Admin** for the operator (103). Repeat either action
+to switch identities. The sample discovers the issuer, uses S256 PKCE,
+verifies the signed ID token and checks the subject and role with userinfo.
+
+To try your own App, run `go run ./cmd/ollinone-dev simulate -app-port 4321`.
+Copy the five printed environment variables into your local App process
+and start it on `127.0.0.1:4321`. Use `/auth/callback` with `openid profile`
+or `/admin/auth/callback` with `openid profile ollinone:configure`.
+This simulator covers sign-in only. It omits offline access and refresh.
+
+Use a trusted development machine and disposable data. Both origins use HTTP
+on loopback and anyone on the machine can select mock identities. Never
+publish these ports, reuse development credentials or relax production HTTPS
+checks. Ctrl+C stops the simulator. Restarting creates a fresh issuer,
+signing key and client secret, so restart your App with the new values.
+
 ## Signing Users in
 
 Apps never keep their own logins: every App signs Users in through the Hub's OpenID Connect Provider, and a User signed in at the Hub signs in to the App without typing anything. At install the Hub registers a client for the App, allowed to send Users back only to `https://<the App's address><path>` for each path in `oidc.redirectPaths`, and hands the App the variables above. The client goes when the App does.
@@ -156,14 +258,22 @@ Every browser reaches the Hub and every App through the Tunnel, at `https://hub.
 - Use the authorization code flow with PKCE (`S256`). Requests without PKCE, with the `plain` method, or for any other flow are refused. Only `response_mode=query` is offered.
 - Authenticate to the token endpoint with the client secret, by HTTP Basic or in the form body.
 - Scopes: `openid`; `profile` adds `preferred_username` (and `name`), the User's Hub username; `offline_access` adds a refresh token, which rotates at every use and lasts 30 days from the last use.
-- The subject (`sub`) is the User's stable id on this Hub. Keep the User's data under it, not under the username, which someone else may get once the User is deleted. The id and the username are all the Hub tells an App about a User: there is no email address, and nothing says whether they are an Admin.
+- The subject (`sub`) is the User's stable id on this Hub. Keep the User's data under it, not under the username, which someone else may get once the User is deleted. The profile also includes `role` (`user` or `admin`). An Admin may configure an App but may never use personal routes.
 - Access tokens are opaque and last 15 minutes; use them at the userinfo endpoint. ID tokens are signed RS256 and carry the profile claims.
 - Discover the issuer at the first sign-in, not at start, and keep the health check independent of it. The Hub may not be answering yet when the App's containers start, as after the machine restarts, and an App that exits because of that is restarted, only to exit again, until the Hub answers. During an install or update, a single exit is enough to [fail it](#limits).
 - Discover everything from `$OLLINONE_OIDC_DISCOVERY_URL` (with `zitadel/oidc`, `rp.WithCustomDiscoveryUrl`), keeping `$OLLINONE_OIDC_ISSUER` as the issuer: the document there names the issuer `https://hub.<the Admin's domain>/oidc`, and the authorization and end-session endpoints browsers open under it, but the endpoints the App's server calls (token, userinfo, introspection, revocation and keys) at the Hub's address inside the Core. The App's server so reaches the Hub over plain HTTP on Docker networks that never leave the machine, with no certificate to trust, and tokens it receives still name the one issuer.
 
 The fixture App's [`signin.go`](../test/fixtures/apps/notes/signin.go) shows signing in with the `zitadel/oidc` relying party. It is a test App, not a model for the rest: it never renews or ends a session, and most of its other routes check nobody's sign-in.
 
-### Sessions and signing out
+### App configuration
+
+For configuration under `/admin`, register a separate `/admin/auth/callback` in `oidc.redirectPaths` and request `openid profile ollinone:configure`. The Hub reserves this flow for the Admin. Configuration tokens cannot be renewed. Start a new configuration sign-in when they expire.
+
+Check the subject and role via userinfo before each protected request. Require `admin` for configuration and `user` for all personal pages, APIs, files and exports. Reject failed checks. Never include personal data in settings. The [configuration decision](adr/0017-app-configuration-sign-in.md) describes the checks for each Official release.
+
+Caddy supplies `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and a fresh `X-Request-Id`. Use them for request context only. Identity comes from OIDC.
+
+### Personal sessions and signing out
 
 The session an App keeps once a User has signed in, such as a cookie, is the App's own. When an Admin deletes the User or restricts them out of the App, the tokens the App holds for them stop working at once, but its session goes on until the App ends it. So tie each session to its tokens:
 
@@ -179,11 +289,34 @@ Signing out of the Hub does not sign a User out of any App, and signing out of a
 
 Either way, show the User a page that says they are signed out of the App and still signed in to the Hub, with a button to sign in again. Do not go straight to sign-in from there, or from `/`, where the end-session endpoint returns them: still signed in at the Hub, they would be back in the App at once.
 
+## Personal export
+
+Offer a download in the App to each signed-in User. Check current Hub userinfo on
+each request, including direct URLs. Require a matching OIDC subject and the
+`user` role. Deny access if the check fails or the User is restricted. Derive
+ownership from that subject alone. Reject owner selectors and ignore identity
+headers. App access and sharing never confer the right to export someone else's
+records.
+
+Return the caller's records as UTF-8 JSON or CSV with their original files.
+Include the original names and link each file to its record. Use unique safe
+archive paths independent of filenames and serve the download as a private,
+non-cacheable attachment. Never substitute thumbnails or converted media.
+
+The [Notes reference API](../test/fixtures/apps/notes/export.go) accepts
+`POST /personal/notes` with JSON fields `text` and optionally `filename` and
+`original` (base64 bytes). Open `/export` after signing in to download a ZIP.
+Its `records.json` array points to unchanged bytes at `originals/<id>` via
+each attachment's `original` field. The test-only storage probes are separate.
+For release review, repeat the [export test](../test/integration/export_test.go)
+with two Users and different files of the same name. Compare the downloaded
+bytes, check the Admin cannot export and recheck a saved URL after a Restriction.
+
 ## Notices and User Deletion
 
 The Hub tells Apps about events in the Hub by notices, sent to the path the App declares as `notices.endpoint`. The only notice so far is User Deletion ([ADR 0007](adr/0007-user-deletion-is-broadcast-to-every-app.md)).
 
-When an Admin deletes a User, the User is signed out of the Hub at once, and every token Apps hold for them stops working. Sessions Apps keep themselves go on until each App [ends its own](#sessions-and-signing-out). An Admin may undo it for 24 hours. After that, the Hub sends every App a notice, and the App must erase everything of that User's, except items they shared with others, which stay, credited to "deleted user". Erase nothing before the notice arrives.
+When an Admin deletes a User, the User is signed out of the Hub at once, and every token Apps hold for them stops working. Sessions Apps keep themselves go on until each App [ends its own](#personal-sessions-and-signing-out). An Admin may undo it for 24 hours. After that, the Hub sends every App a notice, and the App must erase everything of that User's, except items they shared with others, which stay, credited to "deleted user". Erase nothing before the notice arrives.
 
 Every App must have a notice endpoint. One that stores nothing about Users still verifies each notice, and then simply answers `2xx`.
 
@@ -203,7 +336,7 @@ The Hub sends the notice through Caddy, the Core's web server, to the App's **ho
 
 Answer `2xx` once the User is erased; anything else, or no answer [in time](#limits), and the Hub tries again later, waiting longer each time, until the App confirms. Admins see which Apps have confirmed each deletion. Answer `2xx` to a notice `type` you do not know, so the Hub stops sending it.
 
-The same notice can arrive more than once: after a lost answer, and whenever the App's App Data is restored from a backup, which may predate the deletion. Erasing a User who is already gone must succeed. An App that is Uninstalled when a User is erased gets the notice when it is installed again, before the Hub marks it running; if it does not confirm, the install fails.
+The same notice can arrive more than once: after a lost answer, and whenever the App's App Data is restored from a backup, which may predate the deletion. Erasing a User who is already gone must succeed. An App that is Uninstalled when a User is erased gets the notice when it is installed again, over the internal route. On reinstall or restore, the Hub keeps the App off the User’s home screen and closes its Tunnel route until every pending Notice is acknowledged. Delivery retries continue across Hub restarts.
 
 The fixture App's [`notices.go`](../test/fixtures/apps/notes/notices.go) shows `POST /ollinone/notices` in full; its other routes are for tests only.
 
@@ -236,14 +369,20 @@ Containers run in a sandbox, so build images for it:
 
 ## Updates
 
-Publish a new version by replacing the package in the Source with one that has the same `id` and a higher `version` (a semantic version, compared by its precedence rules). Say what changed in `changes`, a few lines of plain text the Admin reads before deciding to update:
+Publish a new version by replacing the package in the Source with one that has the same `id` and a higher `version` (a semantic version, compared by its precedence rules). Say what changed in `changes`, a few lines of plain text for the Admin:
 
 ```yaml
 version: 1.3.0
 changes: Notes can be pinned to the top. Fixes slow search with many notes.
 ```
 
-A Hub offers the new version to its Admins and updates only when one approves it. An App installed from the Official Source is only offered versions the Official Source lists, so a new version waits for review there. To update, the Hub:
+A Hub installs the new version by itself the next night, unless its Admin turned that off; the Admin can also do it at once. These wait for the Admin:
+
+- a version that [asks for more](../pkg/apppackage/upgrade.go) than the one installed: a database, database server, PostgreSQL extension or storage area it did not have, another `web.address`, or lower `retention`;
+- a version that was rolled back on that Hub. Publish the fix under a new version number;
+- an App that is stopped or not healthy.
+
+An App installed from the Official Source is only offered versions the Official Source lists, so a new version waits for review there. To update, the Hub:
 
 1. backs the App's App Data up;
 2. stops the App's containers and starts the new version's on the same App Data, with the same secrets and the settings the Admin filled in at install (a new setting takes its default; a new `required` setting without one cannot be added in an update);
@@ -252,6 +391,17 @@ A Hub offers the new version to its Admins and updates only when one approves it
 The Admin can later roll the update back the same way, which also rolls App Data back to the moment before the update. So run schema migrations at start, as for a reinstall, and raise `dataVersion` when they change the data's shape.
 
 ## Running the checker
+
+Run the Dev CLI from the repository root. A valid package exits 0. An invalid package exits 1 and lists problems by manifest field. Usage errors and invalid previous packages exit 2.
+
+```sh
+go build -o ollinone-dev ./cmd/ollinone-dev
+./ollinone-dev validate pkg/apppackage/testdata/valid
+./ollinone-dev validate pkg/apppackage/testdata/incompatible
+./ollinone-dev validate -previous path/to/1.2.0 path/to/1.3.0
+```
+
+Existing scripts can continue using the standalone checker.
 
 ```sh
 go run ./cmd/ollinone-package-check path/to/package

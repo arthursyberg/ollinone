@@ -13,7 +13,6 @@ import (
 )
 
 func TestNothingInTheHubNeedsAMouseHover(t *testing.T) {
-	t.Parallel()
 
 	official := staticSource(t, otherApp("org.example.official", "Official App", "official", "productivity"))
 	community := staticSource(t, otherApp("org.example.community", "Community App", "community", "media"))
@@ -141,6 +140,7 @@ func TestNothingInTheHubNeedsAMouseHover(t *testing.T) {
 				browser.Navigate("/settings/shop/" + tc.id)
 				waitForScreenReady(t, browser)
 				waitForSelector(t, browser, "h1")
+				waitForSelector(t, browser, `#main [role="note"]`)
 
 				var res struct {
 					BadgeTitle string `json:"badgeTitle"`

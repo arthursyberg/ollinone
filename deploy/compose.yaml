@@ -29,19 +29,26 @@ services:
       OLLINONE_HUB_HOSTS: ${OLLINONE_HUB_HOSTS:-hub.home.arpa}
       OLLINONE_HOME_NETWORKS: ${OLLINONE_HOME_NETWORKS:-}
       OLLINONE_CADDY_ADMIN: /run/caddy-admin/admin.sock
+      OLLINONE_APP_HOLDS_DIR: /run/ollinone/app-holds
       OLLINONE_CADDY_INTERNAL: caddy:8082
       OLLINONE_INSTANCE: ${COMPOSE_PROJECT_NAME}
       OLLINONE_APP_DOMAIN: ${OLLINONE_APP_DOMAIN:-}
       OLLINONE_APP_START_TIMEOUT: ${OLLINONE_APP_START_TIMEOUT:-3m}
       OLLINONE_CHECK_INTERVAL: ${OLLINONE_CHECK_INTERVAL:-30s}
-      OLLINONE_DISK_ALERT_PERCENT: ${OLLINONE_DISK_ALERT_PERCENT:-90}
+      OLLINONE_DISK_ALERT_PERCENT: ${OLLINONE_DISK_ALERT_PERCENT:-80}
       # Any platform volume sits on the disk that holds App Data.
       OLLINONE_DATA_DISK_PATH: /var/lib/ollinone/backup
+      OLLINONE_OFFICIAL_SOURCE_KEY: ${OLLINONE_OFFICIAL_SOURCE_KEY:-}
+      OLLINONE_COMMUNITY_SOURCE_KEY: ${OLLINONE_COMMUNITY_SOURCE_KEY:-}
       OLLINONE_OFFICIAL_SOURCE: ${OLLINONE_OFFICIAL_SOURCE:-}
       OLLINONE_COMMUNITY_SOURCE: ${OLLINONE_COMMUNITY_SOURCE:-}
       OLLINONE_SOURCES_REFRESH_INTERVAL: ${OLLINONE_SOURCES_REFRESH_INTERVAL:-1h}
       OLLINONE_TRUSTED_PROXIES: caddy
+      # "scoped" where OllinOne shares the machine (core/scoped): the Hub
+      # then takes no SSH key for repairs.
+      OLLINONE_HOST_MODE: ${OLLINONE_HOST_MODE:-appliance}
       OLLINONE_DISK_RECOVERY_KEY_FILE: /run/ollinone/core/disk-recovery-key
+      OLLINONE_DISK_ENCRYPTION: ${OLLINONE_DISK_ENCRYPTION:-core}
       OLLINONE_SSH_KEY_FILE: /run/ollinone/ssh/authorized_keys
       OLLINONE_SSH_SETUP_WINDOW: ${OLLINONE_SSH_SETUP_WINDOW:-1h}
       # Empty unless a Core takes the Hub's requests to update now.
@@ -50,32 +57,42 @@ services:
       OLLINONE_VALKEY_PASSWORD_FILE: /run/valkey-admin/hub-password
       OLLINONE_SECRETS_KEY_FILE: /var/lib/ollinone/hub/secrets.key
       # The Tunnel: the Hub runs cloudflared itself, on this platform's hub
-      # network, from the first step of first-run setup on.
+      # network when the Admin chooses a Tunnel.
       OLLINONE_CLOUDFLARED_IMAGE: ${OLLINONE_CLOUDFLARED_IMAGE:-}
+      # PostgreSQL servers the Hub runs itself, for Apps that need another
+      # major version than the shared one's. Empty: the Hub's own choice.
+      OLLINONE_POSTGRES_16_IMAGE: ${OLLINONE_POSTGRES_16_IMAGE:-}
+      OLLINONE_POSTGRES_17_IMAGE: ${OLLINONE_POSTGRES_17_IMAGE:-}
+      # The same for Apps' isolated PostgreSQL instances.
+      OLLINONE_POSTGRES_16_ISOLATED_IMAGE: ${OLLINONE_POSTGRES_16_ISOLATED_IMAGE:-}
+      OLLINONE_POSTGRES_17_ISOLATED_IMAGE: ${OLLINONE_POSTGRES_17_ISOLATED_IMAGE:-}
       OLLINONE_PLATFORM_NETWORK: ${COMPOSE_PROJECT_NAME}_hub
       OLLINONE_TUNNEL_CHECK_TIMEOUT: ${OLLINONE_TUNNEL_CHECK_TIMEOUT:-30s}
       OLLINONE_SETUP_TOKEN_LIFETIME: ${OLLINONE_SETUP_TOKEN_LIFETIME:-10m}
       OLLINONE_TUNNEL_REPAIR_AFTER: ${OLLINONE_TUNNEL_REPAIR_AFTER:-5m}
+      OLLINONE_INTERNET_CHECK: ${OLLINONE_INTERNET_CHECK:-}
       OLLINONE_BACKUP_KEY_FILE: /var/lib/ollinone/hub/backup.key
       OLLINONE_BACKUP_STAGING_DIR: /var/lib/ollinone/backup
       OLLINONE_BACKUP_AT: ${OLLINONE_BACKUP_AT:-02:30}
+      OLLINONE_APP_UPDATES_AT: ${OLLINONE_APP_UPDATES_AT:-03:00}
       OLLINONE_BACKUP_MAX_AGE: ${OLLINONE_BACKUP_MAX_AGE:-24h}
-      OLLINONE_USER_DELETION_GRACE: ${OLLINONE_USER_DELETION_GRACE:-24h}
       OLLINONE_NOTICE_RETRY_MIN: ${OLLINONE_NOTICE_RETRY_MIN:-30s}
       OLLINONE_BACKUP_TEST_EVERY: ${OLLINONE_BACKUP_TEST_EVERY:-168h}
+      OLLINONE_UPDATE_RESERVE_MB: ${OLLINONE_UPDATE_RESERVE_MB:-512}
       OLLINONE_BACKUP_HOST_FOLDERS: ${OLLINONE_BACKUP_HOST_FOLDERS:-/media,/mnt}
       TZ: ${TZ:-}
     # The Hub owns the Docker engine: it alone starts App containers.
     group_add: ["${OLLINONE_DOCKER_GID:-999}"]
     volumes:
       - caddy-admin:/run/caddy-admin
+      - app-holds:/run/ollinone/app-holds
       - postgres-socket:/run/postgresql
       - valkey-admin:/run/valkey-admin
       # The key that encrypts Apps' secrets, kept apart from the database,
       # and the backup key.
       - hub-secrets:/var/lib/ollinone/hub
-      # Database dumps wait here for the nightly backup. The backups
-      # themselves are in the <project>-backups volume, which the Hub
+      # Working space for backups: a copy of one SQLite database at a
+      # time. The backups themselves are in the <project>-backups volume, which the Hub
       # creates and only its backup runner mounts.
       - backup-staging:/var/lib/ollinone/backup
       - ${OLLINONE_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
@@ -153,17 +170,23 @@ services:
     image: ${OLLINONE_CADDY_IMAGE:-caddy:2.11.9-alpine}
     restart: unless-stopped
     # The boot config only opens the admin API on its socket.
-    # Everything else (its plain-HTTP servers and routes) is pushed by the
-    # Hub. Caddy ends HTTPS nowhere: Cloudflare's edge does (ADR 0012).
+    # Everything else (its HTTP and HTTPS servers and routes) is pushed by the
+    # Hub. Caddy ends Home Network TLS.
     # --resume reloads the last config the Hub pushed after a Caddy restart.
     command: ["caddy", "run", "--config", "/etc/ollinone/caddy-boot.json", "--resume"]
-    # Only the Core's own address is published, for first-run setup. The
+    # Publish bootstrap HTTP and Home Network HTTPS. The
     # Tunnel's listener (8081) and the one inside the Core (8082) are not.
+    # IPv4 only: Docker hands connections over IPv6 to Caddy from its own
+    # bridge address, which the Hub counts as the Home Network (ADR 0020).
     ports:
-      - "${OLLINONE_HTTP_PUBLISH:-80:80}"
+      - "${OLLINONE_HTTP_PUBLISH:-0.0.0.0:80:80}"
+      - "${OLLINONE_HTTPS_PUBLISH:-0.0.0.0:443:443}"
     volumes:
       - ./caddy/boot.json:/etc/ollinone/caddy-boot.json:ro
       - caddy-admin:/run/caddy-admin
+      # A file here for each held App: Caddy answers for it with the
+      # holding page, without a new config.
+      - app-holds:/run/ollinone/app-holds:ro
       - caddy-data:/data
       - caddy-config:/config
     networks: [hub]
@@ -185,6 +208,7 @@ volumes:
   ssh: {}
   update-request: {}
   caddy-admin: {}
+  app-holds: {}
   postgres-socket: {}
   postgres: {}
   valkey: {}

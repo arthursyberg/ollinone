@@ -3,6 +3,7 @@ import * as React from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 
 import { AlertsProvider, useAlerts } from "@/alerts";
+import { ConnectionNotice } from "@/components/connection-notice";
 import { Loading } from "@/components/flow-screen";
 import { PaletteProvider, usePalette } from "@/components/palette";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,8 @@ export function AppShell() {
               Skip to content
             </a>
             <TopBar />
+            {admin && <CriticalBanner />}
+            <ConnectionNotice />
             <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 short:pb-0 md:pb-0")}>
               <React.Suspense fallback={<Loading />}>
                 <Outlet />
@@ -119,7 +122,7 @@ function PaletteButton() {
 /** AlertsIndicator is the bell every screen shows an Admin, orange with how many things need them. */
 export function AlertsIndicator() {
   const { alerts } = useAlerts();
-  const count = alerts?.length ?? 0;
+  const count = alerts?.filter((a) => !a.snoozedUntil && !a.acknowledged).length ?? 0;
   const label = alerts === null ? "Alerts" : count === 0 ? "Alerts, nothing needs you" : `Alerts, ${count} need${count === 1 ? "s" : ""} you`;
   return (
     <Link
@@ -168,5 +171,16 @@ function UserMenu() {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function CriticalBanner() {
+  const { alerts } = useAlerts();
+  const critical = alerts?.filter((a) => a.severity === "critical");
+  if (!critical?.length) return null;
+  return (
+    <Link to="/settings/alerts" className="sticky top-0 z-30 bg-attention px-4 py-2 text-center font-bold text-attention-foreground">
+      Critical · {critical.length} {critical.length === 1 ? "problem" : "problems"} still open. View Alerts
+    </Link>
   );
 }

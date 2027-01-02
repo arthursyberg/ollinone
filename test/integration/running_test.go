@@ -24,10 +24,14 @@ type appStatus struct {
 }
 
 type alert struct {
-	Kind     string
-	Subject  string
-	Message  string
-	RaisedAt time.Time
+	ID           int64
+	Severity     string
+	Acknowledged bool
+	SnoozedUntil *time.Time
+	Kind         string
+	Subject      string
+	Message      string
+	RaisedAt     time.Time
 }
 
 type logLine struct {
@@ -344,6 +348,9 @@ func TestANearlyFullDiskRaisesAnAlert(t *testing.T) {
 	eventually(t, time.Minute, "an Alert for the disk", func() string {
 		for _, a := range alerts(t, admin) {
 			if a.Kind == "disk_nearly_full" {
+				if a.Severity != "warning" {
+					t.Fatalf("expected warning: %+v", a)
+				}
 				if !strings.Contains(a.Message, "% full") {
 					t.Fatalf("Alert = %+v, want how full the disk is", a)
 				}
@@ -352,4 +359,28 @@ func TestANearlyFullDiskRaisesAnAlert(t *testing.T) {
 		}
 		return "none"
 	})
+}
+
+func TestUnreachableCommunitySourceIsSnoozable(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithEnv("OLLINONE_COMMUNITY_SOURCE", "/missing-source"))
+	admin := signedInAdmin(t, hub)
+	eventually(t, time.Minute, "source warning", func() string {
+		if _, ok := findAlert(alerts(t, admin), "source_unreachable", "community"); !ok {
+			return "missing"
+		}
+		return ""
+	})
+	a, ok := findAlert(alerts(t, admin), "source_unreachable", "community")
+	if !ok || a.Severity != "warning" {
+		t.Fatalf("community warning = %+v", a)
+	}
+	b := hub.Browser(t)
+	b.SetCookies(admin.Cookies())
+	b.Navigate("/settings/alerts")
+	tapRole(t, b, "button", "Snooze for 1 hour")
+	waitForRole(t, b, "link", "Alerts, nothing needs you")
+	if after, ok := findAlert(alerts(t, admin), a.Kind, a.Subject); !ok || after.SnoozedUntil == nil {
+		t.Fatalf("snoozed warning lost: %+v", after)
+	}
 }

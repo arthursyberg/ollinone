@@ -10,7 +10,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
-// Backups and the Recovery Kit's backup key (Admin-only).
+// Backups (Admin-only).
 func (s *server) routesBackups(mux *http.ServeMux) {
 	if s.Backup == nil {
 		return
@@ -18,12 +18,12 @@ func (s *server) routesBackups(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/backups", s.adminOnly(s.listBackups))
 	mux.HandleFunc("POST "+Prefix+"/backups", s.adminOnly(s.takeBackup))
 	mux.HandleFunc("POST "+Prefix+"/backups/{id}/restore", s.adminOnly(s.restoreBackup))
+	mux.HandleFunc("GET "+Prefix+"/backups/retention", s.adminOnly(s.listRetention))
+	mux.HandleFunc("PUT "+Prefix+"/backups/retention/{app}/{destination}", s.adminOnly(s.setRetention))
 	mux.HandleFunc("GET "+Prefix+"/backups/destinations", s.adminOnly(s.listDestinations))
 	mux.HandleFunc("PUT "+Prefix+"/backups/destinations/{name}", s.adminOnly(s.setDestination))
 	mux.HandleFunc("DELETE "+Prefix+"/backups/destinations/{name}", s.adminOnly(s.removeDestination))
 	mux.HandleFunc("POST "+Prefix+"/backups/test-restore", s.adminOnly(s.testRestore))
-	mux.HandleFunc("GET "+Prefix+"/recovery-kit", s.adminOnly(s.getRecoveryKit))
-	mux.HandleFunc("POST "+Prefix+"/recovery-kit/saved", s.adminOnly(s.recoveryKitSaved))
 }
 
 type backupJSON struct {
@@ -78,16 +78,71 @@ func (s *server) takeBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"backup": toBackupJSON(snap)})
 }
 
-// restoreBackup restores one App to a backup: {"app": "<App id>"}.
+// writeOmits answers what a backup leaves out, which the Admin must see
+// before restoring from it: the request again with "withoutOmitted": true
+// goes ahead.
+func writeOmits(w http.ResponseWriter, e *backup.OmitsError) {
+	var out struct {
+		apiError
+		Omitted []backup.Omission `json:"omitted"`
+	}
+	out.Error.Code = "backup_omits"
+	out.Error.Message = "this backup does not hold everything: look at what it leaves out, then restore without that"
+	out.Omitted = e.Omitted
+	writeJSON(w, http.StatusConflict, out)
+}
+
+// listRetention answers how long each destination keeps the backups of each
+// App.
+func (s *server) listRetention(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Backup.Retention(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"retention": list})
+}
+
+// setRetention chooses how long a destination keeps an App's backups:
+// {"data": "critical" or "standard", "media": either or "exclude"}, each
+// empty to follow the App Package. data is for databases, configuration and
+// data, and media for media and caches.
+func (s *server) setRetention(w http.ResponseWriter, r *http.Request) {
+	var in backup.Override
+	if !readJSON(w, r, &in) {
+		return
+	}
+	err := s.Backup.SetRetention(r.Context(), r.PathValue("app"), r.PathValue("destination"), in)
+	var bad *backup.InvalidRetentionError
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.As(err, &bad):
+		writeError(w, http.StatusUnprocessableEntity, "invalid_retention", bad.Reason)
+	case errors.Is(err, backup.ErrNoDestination):
+		writeError(w, http.StatusNotFound, "no_destination", "no such backup destination was added")
+	case errors.Is(err, backup.ErrNoAppData):
+		writeError(w, http.StatusNotFound, "no_app_data", "the Hub has no data of this App")
+	default:
+		s.internalError(w, r, err)
+	}
+}
+
+// restoreBackup restores one App to a backup: {"app": "<App id>"}. See
+// writeOmits for a backup that leaves some of its files out.
 func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		App string `json:"app"`
+		App            string `json:"app"`
+		WithoutOmitted bool   `json:"withoutOmitted"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	err := s.Backup.Restore(r.Context(), r.PathValue("id"), in.App)
+	err := s.Backup.Restore(r.Context(), r.PathValue("id"), in.App, in.WithoutOmitted)
+	var omits *backup.OmitsError
 	switch {
+	case errors.As(err, &omits):
+		writeOmits(w, omits)
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, backup.ErrNoBackup):
@@ -100,6 +155,18 @@ func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, new(*provisioner.DataTooNewError)):
 		writeError(w, http.StatusConflict, "data_too_new",
 			"this backup holds data from a newer version of the App than the one installed, which cannot read it: "+err.Error())
+	case errors.As(err, new(*provisioner.PostgresTooNewError)):
+		writeError(w, http.StatusConflict, "postgres_too_new",
+			"this backup was taken on a newer PostgreSQL than the version of the App installed runs on; update the App first: "+err.Error())
+	case errors.Is(err, lifecycle.ErrRestoreUnfinished):
+		s.logError("restore stopped halfway", in.App, err)
+		writeError(w, http.StatusBadGateway, "restore_unfinished",
+			"the App's data is only partly restored, so it stays shut. Restore this backup again, or an earlier one that holds all of the App's data: "+err.Error())
+	case errors.Is(err, lifecycle.ErrHeld):
+		writeError(w, http.StatusConflict, "updating", "an update of this App did not finish; roll it back first")
+	case errors.Is(err, lifecycle.ErrUnsafeData):
+		writeError(w, http.StatusConflict, "data_half_changed",
+			"a change to this App's data did not finish, and this backup would not bring all of it back: choose the backup from just before that change, or an earlier one that holds everything the App has")
 	case errors.Is(err, lifecycle.ErrInstalling):
 		writeError(w, http.StatusConflict, "installing", "the App is being installed; restore it once that finishes")
 	default:
@@ -113,14 +180,25 @@ type destinationJSON struct {
 	backup.DestinationSettings
 	Description string `json:"description"`
 	// HasSecret says a password or secret key is kept; it is never shown.
-	HasSecret     bool       `json:"hasSecret"`
-	AddedAt       *time.Time `json:"addedAt"`
-	LastSuccessAt *time.Time `json:"lastSuccessAt"`
-	LastFailureAt *time.Time `json:"lastFailureAt"`
-	LastError     string     `json:"lastError"`
-	LastTestAt    *time.Time `json:"lastTestAt"`
-	LastTestApp   string     `json:"lastTestApp"`
-	LastTestError string     `json:"lastTestError"`
+	HasSecret      bool       `json:"hasSecret"`
+	AddedAt        *time.Time `json:"addedAt"`
+	LastSuccessAt  *time.Time `json:"lastSuccessAt"`
+	LastSnapshotID string     `json:"lastSnapshotId"`
+	LastSnapshotAt *time.Time `json:"lastSnapshotAt"`
+	LastFailureAt  *time.Time `json:"lastFailureAt"`
+	LastError      string     `json:"lastError"`
+	LastTestAt     *time.Time `json:"lastTestAt"`
+	LastTestApp    string     `json:"lastTestApp"`
+	LastTestError  string     `json:"lastTestError"`
+	// LastTestSkippedAt is when a test was put off, if none ran since, and
+	// LastTestSkipped why. lastTest* still tell of the last that ran.
+	LastTestSkippedAt *time.Time `json:"lastTestSkippedAt"`
+	LastTestSkipped   string     `json:"lastTestSkipped"`
+	// PausedSince is when the next backup began to wait for the internet.
+	PausedSince *time.Time `json:"pausedSince"`
+	// OlderKits are the Recovery Kits it may still need, until it is
+	// synchronized with the one in force.
+	OlderKits []backup.OlderKit `json:"olderKits,omitempty"`
 }
 
 // listDestinations answers where backups go (the Hub's disk first) and how
@@ -136,8 +214,11 @@ func (s *server) listDestinations(w http.ResponseWriter, r *http.Request) {
 	for _, d := range ds {
 		out = append(out, destinationJSON{Name: d.Name, DestinationSettings: d.Settings, Description: d.Settings.Describe(),
 			HasSecret: d.HasSecret, AddedAt: d.AddedAt,
+			LastSnapshotID: d.Status.LastSnapshotID, LastSnapshotAt: d.Status.LastSnapshotAt,
 			LastSuccessAt: d.Status.LastSuccessAt, LastFailureAt: d.Status.LastFailureAt, LastError: d.Status.LastError,
-			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError})
+			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError,
+			LastTestSkippedAt: d.Status.LastTestSkippedAt, LastTestSkipped: d.Status.LastTestSkipped,
+			PausedSince: d.Status.PausedSince, OlderKits: d.OlderKits})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": out, "filesystems": backup.Filesystems})
 }
@@ -204,54 +285,22 @@ func (s *server) testRestore(w http.ResponseWriter, r *http.Request) {
 		App         string `json:"app"`
 		OK          bool   `json:"ok"`
 		Error       string `json:"error,omitempty"`
+		// Paused says it was not tested, for want of the internet.
+		Paused bool `json:"paused,omitempty"`
+		// Skipped says why it was not tested, and SampleBytes and FreeBytes
+		// how large the sample is and how much was free.
+		Skipped     string `json:"skipped,omitempty"`
+		SampleBytes int64  `json:"sampleBytes,omitempty"`
+		FreeBytes   int64  `json:"freeBytes,omitempty"`
 	}
 	out := make([]resultJSON, 0, len(results))
 	for _, x := range results {
-		res := resultJSON{Destination: x.Destination, App: x.App, OK: x.Err == nil}
+		res := resultJSON{Destination: x.Destination, App: x.App, OK: x.Passed(), Paused: x.Paused,
+			Skipped: x.Skipped, SampleBytes: x.SampleBytes, FreeBytes: x.FreeBytes}
 		if x.Err != nil {
 			res.Error = x.Err.Error()
 		}
 		out = append(out, res)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": out})
-}
-
-// getRecoveryKit answers whether the Recovery Kit needs updating: until an
-// Admin confirms saving the backup encryption key, it answers that key, so
-// it can be saved.
-func (s *server) getRecoveryKit(w http.ResponseWriter, r *http.Request) {
-	saved, err := s.Backup.KeySaved(r.Context())
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	out := map[string]any{"backupKeySaved": saved}
-	if !saved {
-		// Only the part of the Kit that is new; the rest was shown once,
-		// at setup.
-		out["backupKey"] = s.Backup.Key()
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-// recoveryKitSaved records that an Admin saved the backup key, which they
-// type back: {"backupKey": "..."}.
-func (s *server) recoveryKitSaved(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		BackupKey string `json:"backupKey"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	err := s.Backup.ConfirmKeySaved(r.Context(), in.BackupKey)
-	if errors.Is(err, backup.ErrWrongKey) {
-		writeError(w, http.StatusUnprocessableEntity, "wrong_backup_key",
-			"that is not the backup key: type it as your Recovery Kit shows it")
-		return
-	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"backupKeySaved": true})
 }

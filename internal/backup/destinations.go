@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -269,6 +270,8 @@ type repository struct {
 	label string
 	// location is RESTIC_REPOSITORY in the runner.
 	location string
+	// bucket locates sidecar objects outside restic snapshots.
+	bucket *DestinationSettings
 	// env adds to the runner's environment (a bucket's keys).
 	env []string
 	// network is the runner's network: "none" but for a bucket.
@@ -284,10 +287,14 @@ type repository struct {
 	// broken says why the destination's saved settings cannot be used;
 	// every backup to it and test of it fails with this.
 	broken error
+	// interrupted says an Internet Outage may have cut a job here short.
+	interrupted bool
 	// keyFile names the file in the Hub's keys folder that holds the
-	// repository's password, when it is not the backup key: a key an
-	// Admin typed to restore a whole Hub.
+	// repository's password, when it is not the one keyFileOf finds, such
+	// as a key an Admin typed to restore a whole Hub.
 	keyFile string
+	// background runs restic here at low priority, for Test Restores.
+	background bool
 }
 
 // redact keeps r's secret out of err's message, should restic or Docker
@@ -307,6 +314,7 @@ func (b *Backup) hubDisk() repository {
 func (b *Backup) repositoryFor(name string, s DestinationSettings, secret string) repository {
 	r := repository{name: name, label: s.Describe(), network: "none", secret: secret}
 	if s.Kind == KindS3 {
+		r.bucket = &s
 		r.network = bucketNetwork
 		r.location = "s3:" + s.Endpoint + "/" + s.Bucket + "/" + s.Prefix
 		r.env = []string{"AWS_ACCESS_KEY_ID=" + s.AccessKeyID, "AWS_SECRET_ACCESS_KEY=" + secret}
@@ -385,6 +393,9 @@ type Destination struct {
 	HasSecret bool
 	AddedAt   *time.Time
 	Status    Status
+	// OlderKits are the Recovery Kits the destination may still need,
+	// until it is synchronized with the one in force.
+	OlderKits []OlderKit
 }
 
 // Destinations returns the Hub's disk, then each destination an Admin
@@ -410,6 +421,9 @@ func (b *Backup) Destinations(ctx context.Context) ([]Destination, error) {
 	all := append([]Destination{{Name: HubDisk, Settings: DestinationSettings{Kind: KindHubDisk}}}, added...)
 	for i := range all {
 		if all[i].Status, err = b.statusOf(ctx, all[i].Name); err != nil {
+			return nil, err
+		}
+		if all[i].OlderKits, err = b.olderKits(ctx, all[i].Name); err != nil {
 			return nil, err
 		}
 	}
@@ -464,8 +478,9 @@ func secretName(destination string) string { return "backup-destination:" + dest
 // and, only if it works, saves it in place of the one of that name. The
 // test opens its restic repository with the backup key (making it, the
 // first time) and checks it, which writes a lock and reads it back. A
-// repository encrypted with another key fails the test. An empty secret
-// keeps the one saved with the destination it replaces, if any.
+// repository encrypted with another key fails the test, unless the Hub still
+// has that key from an older Recovery Kit: then it gets the one in force. An
+// empty secret keeps the one saved with the destination it replaces, if any.
 func (b *Backup) SetDestination(ctx context.Context, name string, s DestinationSettings, secret string) error {
 	ctx = context.WithoutCancel(ctx)
 	s, err := s.validate(name, b.cfg.HostFolders)
@@ -494,6 +509,9 @@ func (b *Backup) SetDestination(ctx context.Context, name string, s DestinationS
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.repositoryFor(name, s, secret)
+	if b.outOfReach(ctx, r) {
+		return &DestinationTestError{Err: fmt.Errorf("backup: the Hub has no internet connection right now, so it cannot reach %s; try again once it is back", r.label)}
+	}
 	if err := b.testRepository(ctx, r); err != nil {
 		return &DestinationTestError{Err: r.redact(err)}
 	}
@@ -505,7 +523,7 @@ func (b *Backup) SetDestination(ctx context.Context, name string, s DestinationS
 	if s.needsSecret() {
 		sealed = b.secrets.SealHub(secretName(name), secret)
 	}
-	return pgx.BeginFunc(ctx, b.db, func(tx pgx.Tx) error {
+	err = b.changingKeys(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO backup_destinations (name, kind, settings, secret) VALUES ($1, $2, $3, $4)
 			ON CONFLICT (name) DO UPDATE SET kind = excluded.kind, settings = excluded.settings, secret = excluded.secret, added_at = now()`,
 			name, s.Kind, raw, sealed); err != nil {
@@ -520,8 +538,24 @@ func (b *Backup) SetDestination(ctx context.Context, name string, s DestinationS
 		if err == nil {
 			err = clearAlerts(ctx, tx, name)
 		}
+		delete(b.copies, name) // they were at another place
+		if err == nil {
+			err = forgetPending(ctx, tx, name)
+		}
+		if err != nil {
+			return err
+		}
+		// A newer Kit confirmed meanwhile does not know of this one.
+		next, err := b.confirmedKey(ctx, tx)
+		if err == nil && next != "" {
+			err = b.keepKey(ctx, tx, name)
+		}
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return b.settleKey(ctx)
 }
 
 // testRepository opens the repository, making it when there is none, and
@@ -532,6 +566,7 @@ func (b *Backup) testRepository(ctx context.Context, r repository) error {
 		return err
 	}
 	defer release()
+	r.keyFile = filepath.Base(b.cfg.KeyFile) // not that of the one it replaces
 	// restic retries a destination that refuses it for many minutes; an
 	// Admin waiting on the test should hear sooner.
 	probe, cancel := context.WithTimeout(ctx, b.cfg.ProbeTimeout)
@@ -543,7 +578,10 @@ func (b *Backup) testRepository(ctx context.Context, r repository) error {
 	switch {
 	case res.Stopped:
 		return fmt.Errorf("backup: %s still refused the Hub after %s: %w", r.label, b.cfg.ProbeTimeout, res.err("cat config"))
-	case res.Code == 0:
+	case res.Code == 0 || res.Code == resticWrongKey:
+		if err := b.synchronizeFound(ctx, r, res.Code == 0); err != nil {
+			return err
+		}
 	case res.Code == resticNoRepository:
 		probe, cancel := context.WithTimeout(ctx, b.cfg.ProbeTimeout)
 		res, err = b.resticOn(probe, r, nil, "init")
@@ -554,8 +592,6 @@ func (b *Backup) testRepository(ctx context.Context, r repository) error {
 		if err != nil {
 			return fmt.Errorf("backup: could not start a set of backups at %s: %w", r.label, err)
 		}
-	case res.Code == resticWrongKey:
-		return fmt.Errorf("backup: %s already holds backups encrypted with another key, which this Hub cannot open", r.label)
 	default:
 		return fmt.Errorf("backup: could not reach %s: %w", r.label, res.err("cat config"))
 	}
@@ -570,11 +606,13 @@ func (b *Backup) testRepository(ctx context.Context, r repository) error {
 }
 
 // RemoveDestination stops backing up to the destination called name. The
-// backups already there are left where they are.
+// backups already there are left where they are. What an Admin chose to keep
+// there is forgotten, so it does not leave files out of backups to another
+// place added later.
 func (b *Backup) RemoveDestination(ctx context.Context, name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return pgx.BeginFunc(ctx, b.db, func(tx pgx.Tx) error {
+	err := b.changingKeys(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM backup_destinations WHERE name = $1`, name)
 		if err != nil {
 			return err
@@ -585,13 +623,24 @@ func (b *Backup) RemoveDestination(ctx context.Context, name string) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM backup_status WHERE repository = $1`, name); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM backup_retention WHERE destination = $1`, name); err != nil {
+			return err
+		}
+		delete(b.copies, name)
+		if err := forgetPending(ctx, tx, name); err != nil {
+			return err
+		}
 		return clearAlerts(ctx, tx, name)
 	})
+	if err != nil {
+		return err
+	}
+	return b.settleKey(ctx)
 }
 
 // clearAlerts closes every backup Alert about the destination.
 func clearAlerts(ctx context.Context, tx pgx.Tx, name string) error {
 	_, err := tx.Exec(ctx, `DELETE FROM alerts WHERE subject = $1 AND kind = ANY($2)`, name,
-		[]string{string(alerts.BackupFailed), string(alerts.BackupOverdue), string(alerts.TestRestoreFailed)})
+		[]string{string(alerts.BackupFailed), string(alerts.BackupOverdue), string(alerts.TestRestoreFailed), string(alerts.TestRestoreSkipped), string(alerts.BackupKeyPending)})
 	return err
 }

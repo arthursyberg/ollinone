@@ -2,34 +2,32 @@ package backup
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // The weekly test: for each destination, restic's integrity check, then a
-// test restore of a sampled App from the latest backup there into a
-// scratch area of the staging volume. The restore makes restic verify
-// every file it wrote, and then the Hub checks what came back: each
-// PostgreSQL dump loads into a scratch database, each Redis file reads to
-// its end, the App's secrets open with the Hub's key, and every storage
-// area restores into a scratch volume. Nothing restored this way reaches
-// the App.
+// test restore of one App from the latest backup there, each App in turn,
+// in which restic verifies everything it reads. What is restored is bounded
+// and needs twice its size free (see sample.go); with less, the test is
+// skipped, which is no pass. Each PostgreSQL dump is streamed into a scratch
+// database, each Redis file reads to its end, the App's secrets open with
+// the Hub's key, and storage areas, whole or sampled, restore into a scratch
+// volume, where SQLite databases are checked. Nothing restored this way
+// reaches the App, and all of it runs at low priority.
 
 // HubState is the sample a test restore names when it restored the Hub's
 // own state, for a backup that holds no App.
 const HubState = "hub"
-
-// scratchDatabase is the database a test restore loads dumps into.
-const scratchDatabase = "ollinone_test_restore"
 
 // TestResult is how the test of one destination went.
 type TestResult struct {
@@ -40,7 +38,19 @@ type TestResult struct {
 	App string
 	// Err says what failed, or is nil.
 	Err error
+	// Paused says it was not tested, because of an Internet Outage.
+	Paused bool
+	// Skipped says why it was not tested, if the backup or the room for it
+	// was wanting, and is empty otherwise.
+	Skipped string
+	// SampleBytes is the room the sample takes, and FreeBytes how much was
+	// free; 0 when the test did not get to measuring.
+	SampleBytes, FreeBytes int64
 }
+
+// Passed reports whether the destination's backups were read back. A test
+// that did not run has not passed.
+func (t TestResult) Passed() bool { return t.Err == nil && !t.Paused && t.Skipped == "" }
 
 // TestRestore checks every destination and test-restores a sampled App
 // from each now, recording each outcome and raising or clearing its
@@ -61,6 +71,7 @@ func (b *Backup) testRestore(ctx context.Context, onlyDue bool) ([]TestResult, e
 	}
 	var results []TestResult
 	for _, r := range repos {
+		r.background = true
 		if onlyDue {
 			var due bool
 			err := b.db.QueryRow(ctx, `SELECT last_test_at IS NULL OR last_test_at < now() - make_interval(secs => $2)
@@ -73,13 +84,29 @@ func (b *Backup) testRestore(ctx context.Context, onlyDue bool) ([]TestResult, e
 				continue
 			}
 		}
-		app, err := b.testRepositoryRestore(ctx, r)
-		err = r.redact(err)
-		results = append(results, TestResult{Destination: r.name, App: app, Err: err})
-		if app == "" && err == nil {
-			continue // nothing to test yet: test again after the next backup
+		if b.outOfReach(ctx, r) {
+			results = append(results, TestResult{Destination: r.name, Paused: true})
+			continue
 		}
-		b.recordTest(ctx, r, app, err)
+		job, done := b.untilOutOfReach(ctx, r)
+		res := b.testRepositoryRestore(job, r)
+		cut := job.Err() != nil && ctx.Err() == nil
+		done()
+		if res.Err != nil && (cut || b.outOfReach(ctx, r)) {
+			// The next backup there clears what the test left behind.
+			b.pause(ctx, r)
+			results = append(results, TestResult{Destination: r.name, Paused: true})
+			continue
+		}
+		res.Destination, res.Err = r.name, r.redact(res.Err)
+		results = append(results, res)
+		switch {
+		case res.Skipped == "":
+			b.recordTest(ctx, r, res.App, res.Err)
+		case res.App != "":
+			b.recordSkip(ctx, r, res)
+		default: // nothing to test yet: test again after the next backup
+		}
 	}
 	return results, nil
 }
@@ -92,8 +119,11 @@ func (b *Backup) recordTest(ctx context.Context, r repository, app string, failu
 		msg = &m
 		b.log.Error("test restore failed", "repository", r.name, "app", app, "err", failure)
 	}
-	_, err := b.db.Exec(ctx, `UPDATE backup_status SET last_test_at = now(), last_test_app = $2, last_test_error = $3
+	_, err := b.db.Exec(ctx, `UPDATE backup_status SET last_test_at = now(), last_test_app = $2, last_test_error = $3,
+		last_test_skipped_at = NULL, last_test_skipped = NULL,
+		tested_apps = CASE WHEN $3::text IS NULL THEN tested_apps || jsonb_build_object($2::text, now()) ELSE tested_apps END
 		WHERE repository = $1`, r.name, app, msg)
+	err = errors.Join(err, b.alerts.Clear(ctx, alerts.TestRestoreSkipped, r.name))
 	if failure == nil {
 		err = errors.Join(err, b.alerts.Clear(ctx, alerts.TestRestoreFailed, r.name))
 	} else {
@@ -105,45 +135,98 @@ func (b *Backup) recordTest(ctx context.Context, r repository, app string, failu
 	}
 }
 
-// testRepositoryRestore checks r and test-restores a sampled App from its
-// latest backup, answering what it restored.
-func (b *Backup) testRepositoryRestore(ctx context.Context, r repository) (string, error) {
+// recordSkip keeps that the test of r was put off for want of room, and
+// raises its Alert. What the last test that ran found, and the Alert if it
+// failed, stay. The test stays due, and another App has its turn, which may
+// need less.
+func (b *Backup) recordSkip(ctx context.Context, r repository, res TestResult) {
+	b.log.Warn("test restore skipped", "repository", r.name, "app", res.App, "sample", res.SampleBytes, "free", res.FreeBytes)
+	_, err := b.db.Exec(ctx, `UPDATE backup_status SET last_test_skipped_at = now(), last_test_skipped = $3,
+		tested_apps = tested_apps || jsonb_build_object($2::text, now()) WHERE repository = $1`, r.name, res.App, res.Skipped)
+	err = errors.Join(err, b.alerts.Raise(ctx, alerts.TestRestoreSkipped, r.name,
+		"The test restore from "+r.label+" was skipped: "+res.Skipped+". Nothing shows yet that its backups can be read back."))
+	if err != nil {
+		b.log.Error("recording a skipped test restore", "err", err)
+	}
+}
+
+// turns is when each App was last sampled from the destination, and what
+// its last test failed on, if it did.
+func (b *Backup) turns(ctx context.Context, destination string) (tested map[string]time.Time, failed string, err error) {
+	err = b.db.QueryRow(ctx, `SELECT tested_apps, CASE WHEN last_test_error IS NULL THEN '' ELSE coalesce(last_test_app, '') END
+		FROM backup_status WHERE repository = $1`, destination).Scan(&tested, &failed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return tested, failed, err
+}
+
+// testRepositoryRestore checks r and test-restores the App whose turn it is
+// from its latest backup.
+func (b *Backup) testRepositoryRestore(ctx context.Context, r repository) (out TestResult) {
+	fail := func(err error) TestResult {
+		out.Err = err
+		return out
+	}
 	if r.broken != nil {
-		return "", r.broken
+		return fail(r.broken)
 	}
 	release, err := b.attach(ctx, r)
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	defer release()
 	if _, err := b.resticOn(ctx, r, nil, "unlock"); err != nil {
-		return "", err
+		return fail(err)
 	}
 	snaps, err := b.listOn(ctx, r)
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	// The latest backup of everything: a PreUpdate backup holds one App.
 	i := slices.IndexFunc(snaps, func(s Snapshot) bool { return s.Kind != PreUpdate })
 	if i < 0 {
-		return "", nil
+		out.Skipped = "there is no backup yet"
+		return out
 	}
 	latest := snaps[i]
-	app := HubState
-	if len(latest.Apps) > 0 {
-		app = latest.Apps[rand.IntN(len(latest.Apps))]
+	tested, failed, err := b.turns(ctx, r.name)
+	if err != nil {
+		return fail(err)
 	}
+	out.App = nextSample(latest.Apps, tested, failed)
 	res, err := b.resticOn(ctx, r, nil, "check")
 	if err == nil {
 		err = res.err("check")
 	}
 	if err != nil {
-		return app, fmt.Errorf("backup: the integrity check failed: %w", err)
+		return fail(fmt.Errorf("backup: the integrity check failed: %w", err))
 	}
-	if err := b.testRestoreOne(ctx, r, latest, app); err != nil {
-		return app, fmt.Errorf("backup: restoring %s from the backup of %s: %w", sampleName(app), latest.TakenAt.Format("2006-01-02 15:04 MST"), err)
+	if out.FreeBytes, err = b.scratchSpace(ctx); err != nil {
+		return fail(err)
 	}
-	return app, nil
+	unread := func(err error) TestResult {
+		return fail(fmt.Errorf("backup: restoring %s from the backup of %s: %w", sampleName(out.App), latest.TakenAt.Format("2006-01-02 15:04 MST"), err))
+	}
+	s, err := b.sampleOf(ctx, r, latest, out.App, out.FreeBytes)
+	if err != nil {
+		return unread(err)
+	}
+	out.SampleBytes = s.bytes
+	if !roomFor(s.bytes, out.FreeBytes) {
+		out.Skipped = fmt.Sprintf("too little free space on the Hub's disk to test %s, which needs %s (twice its sample) while %s is free",
+			sampleName(out.App), megabytes(2*s.bytes), megabytes(out.FreeBytes))
+		return out
+	}
+	if out.App == HubState {
+		err = b.checkHubState(ctx, r, latest, s.what)
+	} else {
+		err = b.checkApp(ctx, r, latest, s)
+	}
+	if err != nil {
+		return unread(err)
+	}
+	return out
 }
 
 func sampleName(app string) string {
@@ -153,9 +236,64 @@ func sampleName(app string) string {
 	return app
 }
 
-// testRestoreOne restores app (or HubState) from the snapshot into the
-// scratch area and checks what came back.
-func (b *Backup) testRestoreOne(ctx context.Context, r repository, snap Snapshot, app string) error {
+// checkApp restores the sample of an App into the scratch area and checks
+// its databases, secrets and files.
+func (b *Backup) checkApp(ctx context.Context, r repository, snap Snapshot, s sample) error {
+	a, what := s.app, s.what
+	for _, name := range a.Postgres {
+		if err := b.loadScratch(ctx, a.ID, a.placement(name), r, snap, what, postgresPath(a.ID, name)); err != nil {
+			return fmt.Errorf("database %s: %w", name, err)
+		}
+	}
+	for _, name := range a.Redis {
+		if err := b.readRedis(ctx, r, snap, what, a.ID, name, func(redisRecord) error { return nil }); err != nil {
+			return fmt.Errorf("Redis database %s: %w", name, err)
+		}
+	}
+	saved, err := b.savedSecrets(ctx, r, snap, a.ID)
+	if err != nil {
+		return err
+	}
+	if err := b.secrets.Verify(a.ID, saved); err != nil {
+		return err
+	}
+	for _, name := range a.Storage {
+		var only []string
+		if !s.whole[name] {
+			if only = includeFiles(s.files[name]); only == nil {
+				continue // none of its files are in the sample
+			}
+		}
+		if err := b.restoreScratchFiles(ctx, r, snap, what, a, name, only...); err != nil {
+			return fmt.Errorf("storage %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// restoreScratchFiles restores one storage area, or the part of it that
+// restic's arguments only pick, into a scratch volume, which restic checks
+// file by file, checks its SQLite databases, then removes it. The files keep
+// their App's owners, which the Hub could not remove from its own staging
+// area.
+func (b *Backup) restoreScratchFiles(ctx context.Context, r repository, snap Snapshot, what contents, a appContents, name string, only ...string) error {
+	volume := b.scratchVolume()
+	if err := b.docker.createVolume(ctx, volume, nil); err != nil {
+		return err
+	}
+	defer b.removeScratchVolume(ctx)
+	if err := b.restoreStorage(ctx, r, snap, what, a, name, volume, append([]string{"--verify"}, only...)...); err != nil {
+		return err
+	}
+	return b.checkSQLite(ctx, a, name, volume)
+}
+
+// checkHubState checks the Hub's state in the backup: its database loads
+// and the keys folder (the key that seals secrets) is there.
+func (b *Backup) checkHubState(ctx context.Context, r repository, snap Snapshot, what contents) error {
+	if err := b.loadScratch(ctx, "", provisioner.Placement{}, r, snap, what, hubDump); err != nil {
+		return fmt.Errorf("the Hub's database: %w", err)
+	}
 	dir := filepath.Join(b.cfg.StagingDir, "test-restore")
 	defer os.RemoveAll(dir)
 	if err := resetDir(dir); err != nil {
@@ -165,129 +303,26 @@ func (b *Backup) testRestoreOne(ctx context.Context, r repository, snap Snapshot
 	if err != nil {
 		return err
 	}
-	from := root + "/hub"
-	if app != HubState {
-		from = root + "/apps/" + app + "/data"
-	}
 	res, err := b.resticOn(ctx, r, []volumeMount{{Volume: stagingVolume, Subpath: "test-restore", Target: restoreMount}},
-		"restore", snap.ID+":"+from, "--target", restoreMount, "--verify")
+		"restore", snap.ID+":"+root+"/hub/keys", "--target", restoreMount, "--verify")
 	if err == nil {
 		err = res.err("restore")
 	}
 	if err != nil {
 		return err
 	}
-	if app == HubState {
-		return b.checkHubState(ctx, dir)
-	}
-	res, err = b.resticOn(ctx, r, nil, "dump", snap.ID, root+"/backup.json")
-	if err == nil {
-		err = res.err("dump")
-	}
-	if err != nil {
-		return err
-	}
-	var what contents
-	if err := json.Unmarshal(res.Stdout, &what); err != nil {
-		return fmt.Errorf("reading what the backup holds: %w", err)
-	}
-	for _, a := range what.Apps {
-		if a.ID == app {
-			return b.checkApp(ctx, r, snap, dir, a)
-		}
-	}
-	return fmt.Errorf("the backup's description leaves out the App")
-}
-
-// checkApp checks an App's databases and secrets restored in dir, and
-// restores each of its storage areas into a scratch volume.
-func (b *Backup) checkApp(ctx context.Context, r repository, snap Snapshot, data string, a appContents) error {
-	for _, name := range a.Postgres {
-		if err := b.loadScratch(ctx, filepath.Join(data, "postgres", name+".dump")); err != nil {
-			return fmt.Errorf("database %s: %w", name, err)
-		}
-	}
-	for _, name := range a.Redis {
-		f, err := os.Open(filepath.Join(data, "redis", name+".records"))
-		if err != nil {
-			return fmt.Errorf("Redis database %s: %w", name, err)
-		}
-		err = readRedisRecords(f, func(redisRecord) error { return nil })
-		f.Close()
-		if err != nil {
-			return fmt.Errorf("Redis database %s: %w", name, err)
-		}
-	}
-	saved, err := readSaved(data)
-	if err != nil {
-		return err
-	}
-	if err := b.secrets.Verify(a.ID, saved); err != nil {
-		return err
-	}
-	for _, name := range a.Storage {
-		if err := b.restoreScratchFiles(ctx, r, snap, a.ID, name); err != nil {
-			return fmt.Errorf("storage %s: %w", name, err)
-		}
-	}
-	return nil
-}
-
-// restoreScratchFiles restores one storage area into a scratch volume,
-// which restic checks file by file, then removes it. The files keep their
-// App's owners, which the Hub could not remove from its own staging area.
-func (b *Backup) restoreScratchFiles(ctx context.Context, r repository, snap Snapshot, appID, name string) error {
-	volume := b.cfg.Instance + "-backup-test-restore"
-	if err := b.docker.createVolume(ctx, volume, nil); err != nil {
-		return err
-	}
-	defer func() {
-		if err := b.docker.removeVolume(context.WithoutCancel(ctx), volume); err != nil {
-			b.log.Error("removing the test restore's scratch volume", "err", err)
-		}
-	}()
-	res, err := b.resticOn(ctx, r, []volumeMount{{Volume: volume, Target: targetMount}},
-		"restore", snap.ID+":"+root+"/apps/"+appID+"/files/"+name, "--target", targetMount, "--verify")
-	if err == nil {
-		err = res.err("restore")
-	}
-	return err
-}
-
-// checkHubState checks the Hub's restored state in dir: its database
-// loads and the keys folder (the key that seals secrets) is there.
-func (b *Backup) checkHubState(ctx context.Context, dir string) error {
-	if err := b.loadScratch(ctx, filepath.Join(dir, "hub.dump")); err != nil {
-		return fmt.Errorf("the Hub's database: %w", err)
-	}
-	keys, err := os.ReadDir(filepath.Join(dir, "keys"))
+	keys, err := os.ReadDir(dir)
 	if err != nil || len(keys) == 0 {
 		return errors.New("the key that seals secrets did not come back")
 	}
 	return nil
 }
 
-// loadScratch loads a dump into the scratch database, then drops it.
-func (b *Backup) loadScratch(ctx context.Context, dump string) error {
-	f, err := os.Open(dump)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	db := pgx.Identifier{scratchDatabase}.Sanitize()
-	drop := func() error {
-		_, err := b.db.Exec(context.WithoutCancel(ctx), `DROP DATABASE IF EXISTS `+db+` WITH (FORCE)`)
-		return err
-	}
-	if err := drop(); err != nil {
-		return err
-	}
-	if _, err := b.db.Exec(ctx, `CREATE DATABASE `+db); err != nil {
-		return err
-	}
-	err = b.docker.execIn(ctx, "postgres", b.pgEnv(),
-		[]string{"pg_restore", "--username", b.pgUser(), "--dbname", scratchDatabase,
-			"--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"},
-		f, nil)
-	return errors.Join(err, drop())
+// loadScratch streams the App's dump at path in the backup into a scratch
+// database on a server like the one it was taken on, then drops it. An
+// empty appID means the Hub's own.
+func (b *Backup) loadScratch(ctx context.Context, appID string, taken provisioner.Placement, r repository, snap Snapshot, what contents, path string) error {
+	dump := b.open(ctx, r, what.holding(snap, path), path)
+	defer dump.Close()
+	return b.data.TestLoad(ctx, appID, taken, dump)
 }

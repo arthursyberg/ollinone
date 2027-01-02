@@ -13,9 +13,8 @@ import (
 const UserDeletionGrace = 24 * time.Hour
 
 var (
-	// ErrDeleteSelf refuses an Admin deleting themselves: another
-	// Admin must, so nobody locks themselves out by mistake.
-	ErrDeleteSelf = errors.New("you cannot delete yourself; ask another Admin")
+	// ErrDeleteSelf refuses an Admin deleting themselves.
+	ErrDeleteSelf = errors.New("you cannot delete the Admin")
 	// ErrUndoTooLate means the undo window has ended and the User is, or
 	// is being, erased.
 	ErrUndoTooLate = errors.New("this User Deletion can no longer be undone")
@@ -39,18 +38,14 @@ type Deletion struct {
 
 // DeleteUser starts a User Deletion: the User is signed out everywhere at
 // once (their Hub sessions and App sign-ins) and can no longer
-// sign in. An Admin may undo it until grace has passed; then
+// sign in. An Admin may undo it for 24 hours; then
 // EraseDue removes them. It refuses to delete the last Admin or the Admin
 // asking.
-func (s *Service) DeleteUser(ctx context.Context, by User, username string, grace time.Duration) (Deletion, error) {
+func (s *Service) DeleteUser(ctx context.Context, by User, username string) (Deletion, error) {
 	var d Deletion
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		admins, err := lockAdmins(ctx, tx)
-		if err != nil {
-			return err
-		}
 		var role Role
-		err = tx.QueryRow(ctx, `SELECT id, username, role FROM users
+		err := tx.QueryRow(ctx, `SELECT id, username, role FROM users
 			WHERE username = $1 AND deleted_at IS NULL FOR UPDATE`, username).Scan(&d.UserID, &d.Username, &role)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -61,7 +56,7 @@ func (s *Service) DeleteUser(ctx context.Context, by User, username string, grac
 		if d.UserID == by.ID {
 			return ErrDeleteSelf
 		}
-		if role == RoleAdmin && admins == 1 {
+		if role == RoleAdmin {
 			return ErrLastAdmin
 		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET deleted_at = now() WHERE id = $1`, d.UserID); err != nil {
@@ -73,7 +68,7 @@ func (s *Service) DeleteUser(ctx context.Context, by User, username string, grac
 		d.DeletedBy = by.Username
 		return tx.QueryRow(ctx, `INSERT INTO user_deletions (user_id, username, deleted_by, erase_at)
 			VALUES ($1, $2, $3, now() + make_interval(secs => $4)) RETURNING deleted_at, erase_at`,
-			d.UserID, d.Username, by.ID, grace.Seconds()).Scan(&d.DeletedAt, &d.EraseAt)
+			d.UserID, d.Username, by.ID, deletionWindow().Seconds()).Scan(&d.DeletedAt, &d.EraseAt)
 	})
 	return d, err
 }
@@ -88,6 +83,8 @@ func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID int64) error {
 		`DELETE FROM oidc_refresh_tokens WHERE user_id = $1`,
 		`DELETE FROM oidc_auth_requests WHERE user_id = $1`,
 		`DELETE FROM password_resets WHERE user_id = $1`,
+		`DELETE FROM sign_in_links WHERE user_id = $1`,
+		`DELETE FROM passkey_challenges WHERE user_id = $1`,
 	} {
 		if _, err := tx.Exec(ctx, q, userID); err != nil {
 			return err
@@ -96,8 +93,9 @@ func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID int64) error {
 	return nil
 }
 
-// UndoDeletion brings a deleted User back while the undo window is open. They sign in again as before.
-func (s *Service) UndoDeletion(ctx context.Context, userID int64) (UserInfo, error) {
+// UndoDeletion brings a deleted User back while the undo window is open.
+// They sign in again as before. domain is as in ListUsers.
+func (s *Service) UndoDeletion(ctx context.Context, userID int64, domain string) (UserInfo, error) {
 	var u UserInfo
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var open bool
@@ -115,9 +113,10 @@ func (s *Service) UndoDeletion(ctx context.Context, userID int64) (UserInfo, err
 		if _, err := tx.Exec(ctx, `DELETE FROM user_deletions WHERE user_id = $1`, userID); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `UPDATE users SET deleted_at = NULL WHERE id = $1
-			RETURNING username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at`,
-			userID).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
+		return tx.QueryRow(ctx, `UPDATE users SET deleted_at = NULL, role = 'user' WHERE id = $1
+			RETURNING username, role, totp_secret IS NOT NULL,
+				EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = users.id AND p.domain = $2), created_at, last_sign_in_at`,
+			userID, domain).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.Passkey, &u.CreatedAt, &u.LastSignInAt)
 	})
 	return u, err
 }

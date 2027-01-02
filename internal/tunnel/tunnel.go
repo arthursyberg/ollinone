@@ -1,21 +1,6 @@
-// Package tunnel is the Tunnel: how every device reaches the Hub and every
-// App, through a Cloudflare Tunnel in the Admin's own Cloudflare account,
-// at hub.<domain> and <address>.<domain> (ADR 0012). It is set up as the
-// first steps of first-run setup and never turned off.
-//
-// Setup goes in steps, each saved, so a restarted Hub resumes where it
-// was. The Admin pastes the tunnel token: the Hub runs cloudflared with it
-// and saves nothing until it connects to Cloudflare. The Admin types the
-// domain: the Hub tells the rest of the Hub (an Applier), which serves
-// itself at hub.<domain> from then on, and shows the two routes to add in
-// the Cloudflare dashboard. Last, the Hub proves the routes work: a
-// one-time setup token sends the browser to https://hub.<domain>, and the
-// Tunnel counts as verified once a request carrying it arrives through
-// the Tunnel. That browser gets the setup claim, which first-run setup
-// asks for before it creates the first Admin.
-//
-// Cloudflare ends HTTPS at its edge, so it can see the traffic that passes
-// through the Tunnel; the Hub says so before the Admin pastes the token.
+// Package tunnel manages optional Cloudflare access and the first-run
+// access choice. Setup claims always stay on local HTTPS. Cloudflare can
+// see traffic routed through a Tunnel.
 package tunnel
 
 import (
@@ -34,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
 )
 
@@ -60,14 +46,14 @@ type Applier func(ctx context.Context, domain string) error
 
 // Status is the Tunnel as setup and the Admin see it.
 type Status struct {
+	Local bool
 	// Token says whether a tunnel token that connected is saved.
 	Token bool
 	// Domain is the Admin's domain, once typed; TunnelID the tunnel's id,
 	// once a token is saved.
 	Domain   string
 	TunnelID string
-	// Verified says a browser reached the Hub through the Tunnel at
-	// https://hub.<Domain>, so its routes work.
+	// Verified records confirmation of the access choice on local HTTPS.
 	Verified bool
 	// Connected says whether cloudflared is connected to Cloudflare now.
 	Connected bool
@@ -117,11 +103,18 @@ type Config struct {
 	// RepairAfter is how long the Tunnel must be down before Tunnel
 	// Repair opens and an Alert is raised.
 	RepairAfter time.Duration
+	// Internet says whether the Core reaches the internet: an Internet
+	// Outage takes the Tunnel down too, and is no TunnelDown Alert. Nil
+	// means it always does.
+	Internet *internet.Monitor
 	// Trial serves the Hub at https://hub.<domain> through the Tunnel
 	// while a change to that domain waits for its link, so the link can
 	// prove the new routes work; "" stops.
 	Trial func(ctx context.Context, domain string) error
-	Log   *slog.Logger
+	// ServeLocal makes the front door serve what LocalAccess now says, and
+	// returns once browsers at home can connect.
+	ServeLocal func(ctx context.Context) error
+	Log        *slog.Logger
 }
 
 // Service is the Tunnel.
@@ -150,6 +143,9 @@ func New(cfg Config) *Service {
 	if cfg.RepairAfter <= 0 {
 		cfg.RepairAfter = 5 * time.Minute
 	}
+	if cfg.Internet == nil {
+		cfg.Internet = internet.New(nil)
+	}
 	return &Service{cfg: cfg, outage: outage{threshold: cfg.RepairAfter}}
 }
 
@@ -159,19 +155,19 @@ const sealLabel = "remote-access"
 
 type saved struct {
 	domain, tunnelID, token string
-	verified                bool
+	local, verified         bool
 }
 
 // status is v as Status, with whether cloudflared is connected now.
 func (v saved) status(connected bool) Status {
-	return Status{Token: true, Domain: v.domain, TunnelID: v.tunnelID, Verified: v.verified, Connected: connected}
+	return Status{Token: v.token != "", Local: v.local, Domain: v.domain, TunnelID: v.tunnelID, Verified: v.verified, Connected: connected}
 }
 
 func (s *Service) load(ctx context.Context) (saved, bool, error) {
 	var v saved
 	var sealed []byte
-	err := s.cfg.DB.QueryRow(ctx, `SELECT domain, tunnel_id, token_sealed, verified FROM tunnel`).
-		Scan(&v.domain, &v.tunnelID, &sealed, &v.verified)
+	err := s.cfg.DB.QueryRow(ctx, `SELECT domain, tunnel_id, token_sealed, verified, local_access FROM tunnel`).
+		Scan(&v.domain, &v.tunnelID, &sealed, &v.verified, &v.local)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return saved{}, false, nil
 	}
@@ -190,11 +186,11 @@ func (s *Service) save(ctx context.Context, v saved) error { return s.saveIn(ctx
 func (s *Service) saveIn(ctx context.Context, db interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }, v saved) error {
-	_, err := db.Exec(ctx, `INSERT INTO tunnel (domain, tunnel_id, token_sealed, verified)
-		VALUES ($1, $2, $3, $4)
+	_, err := db.Exec(ctx, `INSERT INTO tunnel (domain, tunnel_id, token_sealed, verified, local_access)
+		VALUES ($1, $2, $3, $4,$5)
 		ON CONFLICT (singleton) DO UPDATE SET domain = EXCLUDED.domain, tunnel_id = EXCLUDED.tunnel_id,
-			token_sealed = EXCLUDED.token_sealed, verified = EXCLUDED.verified, updated_at = now()`,
-		v.domain, v.tunnelID, s.cfg.Box.Seal(sealLabel, v.token), v.verified)
+			token_sealed = EXCLUDED.token_sealed, verified = EXCLUDED.verified, local_access=EXCLUDED.local_access, updated_at = now()`,
+		v.domain, v.tunnelID, s.cfg.Box.Seal(sealLabel, v.token), v.verified, v.local)
 	if err != nil {
 		return fmt.Errorf("tunnel: %w", err)
 	}
@@ -219,7 +215,7 @@ func (s *Service) Resume(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if !ok || v.token == "" {
 		return s.cfg.Connector.Stop(ctx)
 	}
 	// A change asked for while the Hub was starting runs its own
@@ -240,14 +236,14 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil || !ok {
 		return Status{}, err
 	}
-	return v.status(s.cfg.Connector.Ready(ctx)), nil
+	return v.status(v.token != "" && s.cfg.Connector.Ready(ctx)), nil
 }
 
 // Connect is setup's first step: it runs cloudflared with the token the
 // Admin pasted and saves it once the tunnel connects. On failure it
 // returns a *CheckError and nothing changes. Pasting again before the
 // Tunnel is verified replaces the token.
-func (s *Service) Connect(ctx context.Context, pastedToken string) (Status, error) {
+func (s *Service) Connect(ctx context.Context, pastedToken string, local bool) (Status, error) {
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,7 +267,7 @@ func (s *Service) Connect(ctx context.Context, pastedToken string) (Status, erro
 		}
 		return Status{}, err
 	}
-	next := saved{domain: prev.domain, tunnelID: tok.TunnelID, token: tok.Value}
+	next := saved{local: local, domain: prev.domain, tunnelID: tok.TunnelID, token: tok.Value}
 	if err := s.save(ctx, next); err != nil {
 		return Status{}, err
 	}
@@ -304,13 +300,14 @@ func (s *Service) SetDomain(ctx context.Context, typed string) (Status, error) {
 	if err := s.cfg.Apply(ctx, v.domain); err != nil {
 		return Status{}, fmt.Errorf("tunnel: the domain is saved, but not every address could be changed (the Hub tries again when it restarts): %w", err)
 	}
-	return v.status(s.cfg.Connector.Ready(ctx)), nil
+	return v.status(v.token != "" && s.cfg.Connector.Ready(ctx)), nil
 }
 
 // Settings are what makes the Tunnel: the tunnel token and the domain. A
 // Hub Restore carries those set up on the fresh Core over to the restored
 // Hub, in place of the backup's (see Adopt).
 type Settings struct {
+	Local  bool   `json:"local"`
 	Token  string `json:"token"`
 	Domain string `json:"domain"`
 }
@@ -325,7 +322,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	if !ok || !v.verified {
 		return Settings{}, ErrNotVerified
 	}
-	return Settings{Token: v.token, Domain: v.domain}, nil
+	return Settings{Local: v.local, Token: v.token, Domain: v.domain}, nil
 }
 
 // Adopt saves set as the verified Tunnel, replacing whatever Tunnel is
@@ -335,31 +332,78 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 // work, win over the backup's. It does not touch cloudflared, which still
 // runs with set's token from setup (Resume starts it if not).
 func (s *Service) Adopt(ctx context.Context, set Settings) error {
-	tok, err := ParseToken(set.Token)
-	if err != nil {
-		return fmt.Errorf("tunnel: the token to keep: %w", err)
-	}
-	domain, err := ParseDomain(set.Domain)
-	if err != nil {
-		return fmt.Errorf("tunnel: the domain to keep: %w", err)
+	var tok Token
+	var domain string
+	var err error
+	if !set.Local || set.Token != "" || set.Domain != "" {
+		tok, err = ParseToken(set.Token)
+		if err != nil {
+			return fmt.Errorf("tunnel: the token to keep: %w", err)
+		}
+		domain, err = ParseDomain(set.Domain)
+		if err != nil {
+			return fmt.Errorf("tunnel: the domain to keep: %w", err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err = s.cfg.DB.Exec(ctx, `INSERT INTO tunnel (domain, tunnel_id, token_sealed, verified)
-		VALUES ($1, $2, $3, true)
+	_, err = s.cfg.DB.Exec(ctx, `INSERT INTO tunnel (domain, tunnel_id, token_sealed, verified, local_access)
+		VALUES ($1, $2, $3, true,$4)
 		ON CONFLICT (singleton) DO UPDATE SET domain = EXCLUDED.domain, tunnel_id = EXCLUDED.tunnel_id,
-			token_sealed = EXCLUDED.token_sealed, verified = true, setup_token_hash = NULL,
+			token_sealed = EXCLUDED.token_sealed, verified = true, local_access=EXCLUDED.local_access, canonical_sealed=NULL, setup_token_hash = NULL,
 			setup_token_expires_at = NULL, claim_hash = NULL, updated_at = now()`,
-		domain, tok.TunnelID, s.cfg.Box.Seal(sealLabel, tok.Value))
+		domain, tok.TunnelID, s.cfg.Box.Seal(sealLabel, tok.Value), set.Local)
 	if err != nil {
 		return fmt.Errorf("tunnel: %w", err)
 	}
 	return nil
 }
 
+// ValidateRestored checks that db holds a verified Ingress whose sealed token
+// opens with box and whose domain/token are valid, then clears any stale setup
+// claim or setup token from before the backup.
+func ValidateRestored(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, box *secrets.Box) error {
+	var domain, tunnelID string
+	var sealed []byte
+	var verified, local bool
+	err := db.QueryRow(ctx, `SELECT domain, tunnel_id, token_sealed, verified, local_access FROM tunnel`).
+		Scan(&domain, &tunnelID, &sealed, &verified, &local)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("tunnel: the backup holds no access settings")
+	}
+	if err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	if !verified {
+		return errors.New("tunnel: the backup's access settings were never verified")
+	}
+	token, err := box.Open(sealLabel, sealed)
+	if err != nil {
+		return fmt.Errorf("tunnel: the backup's tunnel token: %w", err)
+	}
+	if !local || token != "" || domain != "" {
+		tok, err := ParseToken(token)
+		if err != nil {
+			return fmt.Errorf("tunnel: the backup's tunnel token: %w", err)
+		}
+		if tunnelID != "" && tok.TunnelID != tunnelID {
+			return errors.New("tunnel: the backup's tunnel token does not match its tunnel id")
+		}
+		if _, err := ParseDomain(domain); err != nil {
+			return fmt.Errorf("tunnel: the backup's domain: %w", err)
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE tunnel SET setup_token_hash = NULL, setup_token_expires_at = NULL, claim_hash = NULL`); err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	return nil
+}
+
 // NewSetupToken returns a new one-time setup token, replacing any earlier
-// one, for the link that sends the Admin's browser to the Hub through the
-// Tunnel (see Arrive). It lasts the configured lifetime.
+// one, for a local HTTPS setup link. It lasts the configured lifetime.
 func (s *Service) NewSetupToken(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -380,8 +424,7 @@ func (s *Service) NewSetupToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-// Arrive takes a setup token that came in through the Tunnel (the caller
-// checks it did): the Tunnel is verified, the token is used up, and the
+// Arrive consumes a token submitted over local HTTPS. The
 // browser that brought it gets the setup claim it returns, replacing any
 // earlier claim. An unknown, used or expired token is ErrBadSetupToken.
 func (s *Service) Arrive(ctx context.Context, setupToken string) (string, error) {
@@ -462,4 +505,63 @@ func newSecret() string {
 func hash(secret string) []byte {
 	sum := sha256.Sum256([]byte(secret))
 	return sum[:]
+}
+
+// StartLocal selects domainless access and issues the local browser's claim.
+// A new device may resume unfinished setup but cannot replace a saved Tunnel.
+func (s *Service) StartLocal(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claim := newSecret()
+	tag, err := s.cfg.DB.Exec(ctx, `INSERT INTO tunnel (domain,tunnel_id,token_sealed,verified,local_access,claim_hash)
+		VALUES ('', '', $1, true, true, $2)
+		ON CONFLICT (singleton) DO UPDATE SET claim_hash = EXCLUDED.claim_hash
+		WHERE tunnel.local_access AND tunnel.domain = '' AND tunnel.tunnel_id = ''`, s.cfg.Box.Seal(sealLabel, ""), hash(claim))
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", ErrVerified
+	}
+	return claim, nil
+}
+
+// ErrLocalOnly means Local access cannot be turned off because no Tunnel is configured.
+var ErrLocalOnly = errors.New("Local access cannot be turned off without a Tunnel")
+
+// LocalAccess reports whether Local access continues after first-run setup.
+func (s *Service) LocalAccess(ctx context.Context) (bool, error) {
+	var enabled bool
+	err := s.cfg.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tunnel WHERE local_access)`).Scan(&enabled)
+	return enabled, err
+}
+
+// SetLocalAccess turns Local access on or off after setup, without changing the
+// domain or ending sessions. Turning it off requires a configured Tunnel.
+func (s *Service) SetLocalAccess(ctx context.Context, on bool) (Status, error) {
+	ctx = context.WithoutCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok, err := s.load(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	if !ok || !v.verified {
+		return Status{}, ErrNotSetUp
+	}
+	if !on && v.token == "" {
+		return Status{}, ErrLocalOnly
+	}
+	if v.local == on {
+		return v.status(v.token != "" && s.cfg.Connector.Ready(ctx)), nil
+	}
+	if err := s.switchLocal(ctx, on); err != nil {
+		s.cfg.Log.Error("changing Local access", "on", on, "err", err)
+		if rerr := s.switchLocal(ctx, v.local); rerr != nil {
+			s.cfg.Log.Error("restoring Local access", "on", v.local, "err", rerr)
+		}
+		return Status{}, ErrLocalNotServed
+	}
+	v.local = on
+	return v.status(v.token != "" && s.cfg.Connector.Ready(ctx)), nil
 }

@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/arthursyberg/OllinOne/internal/identity"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/sources"
@@ -32,6 +33,7 @@ type shopAppJSON struct {
 	License     string `json:"license"`
 	Author      string `json:"author"`
 	Source      string `json:"source"`
+	Release     string `json:"release"`
 	// Unreviewed marks an App from the Community Source, which the
 	// OllinOne team has not reviewed.
 	Unreviewed bool `json:"unreviewed"`
@@ -57,6 +59,12 @@ type needsJSON struct {
 type databaseJSON struct {
 	Name   string `json:"name"`
 	Engine string `json:"engine"`
+	// Version is the major version the App declares it needs, if any.
+	Version string `json:"version,omitempty"`
+	// Isolated asks for a PostgreSQL instance of the App's own, and
+	// Extensions for these PostgreSQL extensions.
+	Isolated   bool     `json:"isolated,omitempty"`
+	Extensions []string `json:"extensions,omitempty"`
 }
 
 // settingJSON is a setting the install screen asks the Admin for.
@@ -91,6 +99,10 @@ func (s *server) toAppJSON(a lifecycle.App) appJSON {
 // category there is to filter by.
 func (s *server) getShop(w http.ResponseWriter, r *http.Request) {
 	listings, err := s.Shop.List(r.Context())
+	if errors.Is(err, sources.ErrOffline) {
+		writeOffline(w)
+		return
+	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -113,6 +125,10 @@ func (s *server) getShopApp(w http.ResponseWriter, r *http.Request) {
 	listing, err := s.Shop.Get(r.Context(), r.PathValue("id"))
 	if errors.Is(err, sources.ErrNotListed) {
 		writeError(w, http.StatusNotFound, "not_in_shop", "no Source lists an App with this id")
+		return
+	}
+	if errors.Is(err, sources.ErrOffline) {
+		writeOffline(w)
 		return
 	}
 	if err != nil {
@@ -171,7 +187,7 @@ func (s *server) getAppIcon(w http.ResponseWriter, r *http.Request) {
 		b, err = s.Shop.File(r.Context(), id, listing.Manifest.Icon)
 	}
 	switch {
-	case errors.Is(err, sources.ErrNotListed), errors.Is(err, sources.ErrNoSuchFile):
+	case errors.Is(err, sources.ErrNotListed), errors.Is(err, sources.ErrNoSuchFile), errors.Is(err, sources.ErrOffline):
 		writeError(w, http.StatusNotFound, "no_icon", "the App's Source lists no icon for it")
 		return
 	case err != nil:
@@ -233,7 +249,8 @@ func (s *server) shopApps(w http.ResponseWriter, r *http.Request, listings []sou
 		}
 		needs := needsJSON{Databases: []databaseJSON{}, Storage: []string{}, Secrets: []string{}}
 		for _, db := range m.Needs.Databases {
-			needs.Databases = append(needs.Databases, databaseJSON{Name: db.Name, Engine: db.Engine})
+			needs.Databases = append(needs.Databases, databaseJSON{Name: db.Name, Engine: db.Engine, Version: db.Version,
+				Isolated: db.Isolated, Extensions: db.Extensions})
 		}
 		for _, st := range m.Needs.Storage {
 			needs.Storage = append(needs.Storage, st.Name)
@@ -248,7 +265,7 @@ func (s *server) shopApps(w http.ResponseWriter, r *http.Request, listings []sou
 		out = append(out, shopAppJSON{
 			ID: m.ID, Name: m.Name, Version: m.Version, Description: m.Description,
 			Category: m.Category, License: m.License, Author: m.Author,
-			Source: string(l.Source), Unreviewed: l.Unreviewed(),
+			Source: string(l.Source), Release: l.Release(), Unreviewed: l.Unreviewed(),
 			Icon: icon, Screenshots: screenshots, Needs: needs,
 			Installed: isInstalled[m.ID], KeptData: kept[m.ID], Settings: settings,
 		})
@@ -265,13 +282,11 @@ func escapePath(p string) string {
 	return strings.Join(parts, "/")
 }
 
-// refreshShop fetches the Sources now, switches Apps the Official Source
-// has promoted over to it, and answers with the Shop.
+// refreshShop updates listings without changing installed Apps.
 func (s *server) refreshShop(w http.ResponseWriter, r *http.Request) {
 	fetchErr := s.Shop.Refresh(r.Context())
-	// What was fetched still counts, even if one Source failed.
-	if _, err := s.Lifecycle.FollowPromotions(r.Context()); err != nil {
-		s.internalError(w, r, err)
+	if errors.Is(fetchErr, sources.ErrOffline) {
+		writeOffline(w)
 		return
 	}
 	if fetchErr != nil {
@@ -290,6 +305,10 @@ func (s *server) refreshShop(w http.ResponseWriter, r *http.Request) {
 func (s *server) listApps(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("all") == "true" {
 		s.adminOnly(s.listAllApps)(w, r)
+		return
+	}
+	if currentUser(r).Role != identity.RoleUser {
+		writeJSON(w, http.StatusOK, map[string]any{"apps": []appJSON{}})
 		return
 	}
 	hidden, err := s.Restrictions.RestrictedOut(r.Context(), currentUser(r).ID)
@@ -311,7 +330,7 @@ func (s *server) writeApps(w http.ResponseWriter, r *http.Request, hidden map[st
 	}
 	out := make([]appJSON, 0, len(apps))
 	for _, a := range apps {
-		if !hidden[a.ID] {
+		if !hidden[a.ID] && (!a.Replaying || currentUser(r).Role == identity.RoleAdmin) {
 			out = append(out, s.toAppJSON(a))
 		}
 	}
@@ -324,20 +343,30 @@ func (s *server) writeApps(w http.ResponseWriter, r *http.Request, hidden map[st
 func (s *server) installApp(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AppID    string         `json:"appId"`
+		Release  string         `json:"release"`
 		Settings map[string]any `json:"settings"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	app, err := s.Lifecycle.Install(r.Context(), in.AppID, in.Settings)
+	app, err := s.Lifecycle.Install(r.Context(), in.AppID, in.Release, in.Settings)
 	var refused *lifecycle.RefusedError
 	var badSettings *lifecycle.SettingsError
 	var tooNew *provisioner.DataTooNewError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusCreated, map[string]any{"app": s.toAppJSON(app)})
+	case errors.Is(err, sources.ErrOffline):
+		writeOffline(w)
 	case errors.Is(err, sources.ErrNotListed):
 		writeError(w, http.StatusNotFound, "not_in_shop", "no Source lists an App with this id")
+	case errors.Is(err, lifecycle.ErrReleaseChanged):
+		writeError(w, http.StatusConflict, "release_changed", "The listing changed. Reload this page and review the new release before installing.")
+	case errors.As(err, new(*lifecycle.UnrecoveredError)):
+		// First: it wraps what failed.
+		s.logError("bringing kept App Data back failed", in.AppID, err)
+		writeError(w, http.StatusBadGateway, "data_not_recovered",
+			"nothing was installed, and the App's kept data stays shut: a change to it did not finish, and it could not be brought back. Try again, restore a backup to it on the Backups page, or Purge it. "+err.Error())
 	case errors.As(err, &refused):
 		writeError(w, http.StatusUnprocessableEntity, "package_refused", err.Error())
 	case errors.As(err, &badSettings):

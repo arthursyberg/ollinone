@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -243,7 +244,7 @@ func waitForRole(t *testing.T, b *harness.Browser, role, name string) {
 	var href, bodyText string
 	ensureRoleHelper(t, b)
 	b.Eval(`window.__ollinRole.listVisible()`, &visible)
-	b.Eval(`location.href`, &href)
+	b.Eval(`location.origin + location.pathname`, &href)
 	b.Eval(`(document.body && document.body.innerText || '').slice(0, 400)`, &bodyText)
 	t.Fatalf("role %q name %q did not appear within 30s (url=%s)\nvisible controls: %v\nbody: %q", role, name, href, visible, bodyText)
 }
@@ -397,10 +398,8 @@ func assertActiveFocusVisible(t *testing.T, b *harness.Browser) string {
 }
 
 func TestMainTasksTouch320(t *testing.T) {
-	t.Parallel()
 
 	t.Run("first_run_setup", func(t *testing.T) {
-		t.Parallel()
 		hub := harness.Start(t, harness.WithoutTunnel())
 		b := hub.Browser(t)
 		b.Run(emulation.SetTouchEmulationEnabled(true))
@@ -408,26 +407,17 @@ func TestMainTasksTouch320(t *testing.T) {
 
 		b.NavigateHome("/setup")
 
-		// Step 1: Tunnel token
-		tapAndTypeRole(t, b, "textbox", "Install command or tunnel token", harness.TunnelToken("ok"))
-		tapRole(t, b, "button", "Connect")
-
-		// Step 2: Domain
-		tapAndTypeRole(t, b, "textbox", "Domain", hub.Domain)
-		tapRole(t, b, "button", "Continue")
-
-		// Step 3: Routes -> Continue at your Hub (opens a new tab at https://hub.<domain>/setup?claim=...)
-		waitForRole(t, b, "button", "Continue at your Hub")
-		tapRole(t, b, "button", "Continue at your Hub")
-
-		hubTab := b.SwitchToTab("hub." + hub.Domain)
-		hubTab.Run(emulation.SetTouchEmulationEnabled(true))
-		hubTab.Resize(320, 568)
+		tapRole(t, b, "link", "Continue over HTTPS")
+		tapRole(t, b, "button", "Use Home Network only")
+		hubTab := b
 
 		// Step 4: Create the first Admin
-		tapAndTypeRole(t, hubTab, "textbox", "Username", "ana")
-		tapAndTypeRole(t, hubTab, "textbox", "Password", "correct-horse-battery-staple")
-		tapAndTypeRole(t, hubTab, "textbox", "Password again", "correct-horse-battery-staple")
+		tapAndTypeRole(t, hubTab, "textbox", "Admin username", "ana")
+		tapAndTypeRole(t, hubTab, "textbox", "Admin password", "correct-horse-battery-staple")
+		tapAndTypeRole(t, hubTab, "textbox", "Admin password again", "correct-horse-battery-staple")
+		tapAndTypeRole(t, hubTab, "textbox", "Personal username", "personal")
+		tapAndTypeRole(t, hubTab, "textbox", "Personal password", personalPassword)
+		tapAndTypeRole(t, hubTab, "textbox", "Personal password again", personalPassword)
 		tapRole(t, hubTab, "button", "Continue")
 
 		// Step 5: Recovery Kit — read the recovery code shown on screen and type it back
@@ -444,36 +434,22 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapAndTypeRole(t, hubTab, "textbox", "Type the recovery code back to confirm you saved it", code)
 		tapRole(t, hubTab, "button", "I saved it")
 
-		// Step 6: Optional Repair Key step (if shown in this environment) -> Skip
-		// Wait briefly for either Skip or Finished ("Later")
-		deadline := time.Now().Add(15 * time.Second)
-		var finishedDirectly bool
-		for time.Now().Before(deadline) {
-			ensureRoleHelper(t, hubTab)
-			var hasSkip, hasLater bool
-			hubTab.Eval(`Boolean(window.__ollinRole.find("button", "Skip"))`, &hasSkip)
-			hubTab.Eval(`Boolean(window.__ollinRole.find("button", "Later"))`, &hasLater)
-			if hasSkip {
-				tapRole(t, hubTab, "button", "Skip")
-				break
-			}
-			if hasLater {
-				finishedDirectly = true
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !finishedDirectly {
-			waitForRole(t, hubTab, "button", "Later")
-		}
-		tapRole(t, hubTab, "button", "Later")
+		// Step 6: The fresh Hub offers the optional Repair Key exactly once.
+		tapRole(t, hubTab, "button", "Skip")
+		waitForRole(t, hubTab, "textbox", "Sign-in link for your personal login")
+		tapRole(t, hubTab, "link", "Protect the Admin sign-in")
+
+		// The password alone gets the Admin no further: they need a Passkey
+		// or an authenticator app, and hear that this address is temporary.
+		addAuthenticatorDevice(t, hubTab)
+		tapRole(t, hubTab, "button", "Add a Passkey")
+		tapRole(t, hubTab, "button", "Register anyway")
 
 		// Should land on the Hub Launcher signed in as "ana".
 		waitForRole(t, hubTab, "button", "Signed in as ana")
 	})
 
 	t.Run("signed_in_journeys", func(t *testing.T) {
-		t.Parallel()
 		hub := harness.Start(t, harness.WithEnv("OLLINONE_DISK_ALERT_PERCENT", "0.01"))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 		waitForAlerts(t, fa.client, func(a alertsBody) bool { return len(a.Alerts) > 0 })
@@ -531,16 +507,19 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapAndTypeRole(t, bob, "textbox", "Password", "correct-horse-battery-staple")
 		tapAndTypeRole(t, bob, "textbox", "Password again", "correct-horse-battery-staple")
 		tapRole(t, bob, "button", "Join")
+		addAuthenticatorDevice(t, bob)
+		tapRole(t, bob, "button", "Add a Passkey")
 		waitForRole(t, bob, "button", "Signed in as bob")
 	})
 
 	t.Run("install_and_open_app", func(t *testing.T) {
-		t.Parallel()
 		source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
-		hub := harness.Start(t, harness.WithOfficialSource(source))
+		hub := harness.Start(t, harness.WithCommunitySource(source))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 
+		started := time.Now()
 		b := hub.Browser(t)
+		b.Run(emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "dark"}}))
 		b.Run(emulation.SetTouchEmulationEnabled(true))
 		b.Resize(320, 568)
 		b.SetCookies(fa.client.Cookies())
@@ -550,8 +529,11 @@ func TestMainTasksTouch320(t *testing.T) {
 		tapRole(t, b, "link", "Shop")
 		tapRole(t, b, "link", "Fixture Notes")
 		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
+		checkInstallPage(t, b, "Unreviewed", "automated checks", "isolation")
 		tapRole(t, b, "button", "Install Fixture Notes")
-		waitForRole(t, b, "link", "Open Fixture Notes")
+		waitForRole(t, b, "link", "Manage it")
+		b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
+		b.Navigate("/")
 
 		// Go Home, open Fixture Notes from the Launcher, and land in it signed in.
 		tapRole(t, b, "link", "Home")
@@ -562,17 +544,20 @@ func TestMainTasksTouch320(t *testing.T) {
 		waitForURLPrefix(t, b, waitAppURL+"/me")
 		var body string
 		b.Eval(`document.body.innerText`, &body)
-		if !strings.Contains(body, "ana") {
-			t.Fatalf("expected Notes /me to show signed-in user ana, got %q", body)
+		if !strings.Contains(body, "personal") {
+			t.Fatalf("expected Notes /me to show signed-in user personal, got %q", body)
+		}
+		elapsed := time.Since(started)
+		t.Logf("setup to personal Notes sign-in: %s", elapsed)
+		if elapsed >= 5*time.Minute {
+			t.Fatal("first use took five minutes or longer")
 		}
 	})
 }
 
 func TestMainTasksKeyboard1280(t *testing.T) {
-	t.Parallel()
 
 	t.Run("signed_in_journeys", func(t *testing.T) {
-		t.Parallel()
 		hub := harness.Start(t, harness.WithEnv("OLLINONE_DISK_ALERT_PERCENT", "0.01"))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 		waitForAlerts(t, fa.client, func(a alertsBody) bool { return len(a.Alerts) > 0 })
@@ -639,16 +624,21 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyType(t, carol, "correct-horse-battery-staple")
 		keyTabToRole(t, carol, "button", "Join")
 		keyEnter(t, carol)
+		waitForRole(t, carol, "heading", "Protect your sign-in")
+		addAuthenticatorDevice(t, carol)
+		keyTabToRole(t, carol, "button", "Add a Passkey")
+		keyEnter(t, carol)
 		waitForRole(t, carol, "button", "Signed in as carol")
 	})
 
 	t.Run("install_and_open_app", func(t *testing.T) {
-		t.Parallel()
 		source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
 		hub := harness.Start(t, harness.WithOfficialSource(source))
 		fa := setUpAdminWithSecondFactor(t, hub, "ana")
 
+		started := time.Now()
 		b := hub.Browser(t)
+		b.Run(emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "light"}}))
 		b.Resize(1280, 800)
 		b.SetCookies(fa.client.Cookies())
 		b.Navigate("/")
@@ -659,9 +649,12 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		keyTabToRole(t, b, "link", "Fixture Notes")
 		keyEnter(t, b)
 		waitForRoleOrRetry(t, b, "button", "Install Fixture Notes", "Try again")
+		checkInstallPage(t, b, "Official", "reviewed by hand")
 		keyTabToRole(t, b, "button", "Install Fixture Notes")
 		keyEnter(t, b)
-		waitForRole(t, b, "link", "Open Fixture Notes")
+		waitForRole(t, b, "link", "Manage it")
+		b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
+		b.Navigate("/")
 
 		// Go Home, open Fixture Notes from the Launcher, and land in it signed in.
 		keyTabToRole(t, b, "link", "Home")
@@ -674,8 +667,13 @@ func TestMainTasksKeyboard1280(t *testing.T) {
 		waitForURLPrefix(t, b, waitAppURL+"/me")
 		var body string
 		b.Eval(`document.body.innerText`, &body)
-		if !strings.Contains(body, "ana") {
-			t.Fatalf("expected Notes /me to show signed-in user ana, got %q", body)
+		if !strings.Contains(body, "personal") {
+			t.Fatalf("expected Notes /me to show signed-in user personal, got %q", body)
+		}
+		elapsed := time.Since(started)
+		t.Logf("setup to personal Notes sign-in: %s", elapsed)
+		if elapsed >= 5*time.Minute {
+			t.Fatal("first use took five minutes or longer")
 		}
 	})
 }
@@ -713,5 +711,60 @@ func waitForURLPrefix(t *testing.T, b *harness.Browser, prefix string) {
 	}
 	var href string
 	b.Eval(`location.href`, &href)
-	t.Fatalf("URL did not reach prefix %q within 30s (got %q)", prefix, href)
+	var status string
+	b.Eval("document.querySelector('h1')?.innerText || document.querySelector('[role=status]')?.innerText || document.title", &status)
+	t.Fatalf("URL did not reach prefix %q within 30s (got %q, screen %q)", prefix, strings.SplitN(href, "?", 2)[0], status)
+}
+
+func checkInstallPage(t *testing.T, b *harness.Browser, review ...string) {
+	t.Helper()
+	var visible string
+	b.Eval("document.body.innerText", &visible)
+	for _, word := range review {
+		if !strings.Contains(visible, word) {
+			t.Errorf("missing %q before install: %s", word, visible)
+		}
+	}
+	var prompted bool
+	b.Eval("Array.from(document.querySelectorAll('form input')).some(el => el.getClientRects().length > 0)", &prompted)
+	if prompted {
+		t.Fatal("standard install prompted for settings")
+	}
+}
+
+// Losing the initial reads while switching networks must not strand a
+// signed-in User on the Hub's handoff page. The approval and all responses
+// still come from the real Hub.
+func TestAppSignInRecoversAfterInterruptedReads(t *testing.T) {
+	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	hub := harness.Start(t, harness.WithCommunitySource(source))
+	if r := install(signedInAdmin(t, hub), notesID); r.StatusCode != http.StatusCreated {
+		t.Fatalf("install Notes: %s %s", r.Status, r.Body)
+	}
+	b := hub.Browser(t)
+	b.SetCookies(signedInClient(t, hub, "personal", personalPassword).Cookies())
+	stubFetch(t, b, `
+		const target = new URL(url, location.origin);
+		const request = new URLSearchParams(location.search).get("request");
+		const method = init?.method ?? input?.method ?? "GET";
+		if (location.pathname === "/app-sign-in" && request && method === "GET" &&
+		    target.origin === location.origin &&
+		    (target.pathname === "/api/v1/session" ||
+		     target.pathname === "/api/v1/app-sign-in/" + encodeURIComponent(request))) {
+			const lost = window.lostReads ??= new Set();
+			if (!lost.has(target.pathname)) {
+				lost.add(target.pathname);
+				throw new TypeError("Failed to fetch");
+			}
+		}
+		return origFetch(input, init);
+	`)
+	notes := "https://notes." + hub.Domain
+	b.NavigateURL(notes + "/login")
+	waitForURLPrefix(t, b, notes+"/me")
+	var body string
+	b.Eval("document.body.innerText", &body)
+	if !strings.Contains(body, "personal") {
+		t.Fatalf("Notes did not sign in the personal User: %q", body)
+	}
 }

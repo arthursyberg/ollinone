@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -39,6 +41,11 @@ type Config struct {
 	// their own network.
 	PostgresHost string
 	PostgresPort int
+
+	// Servers runs PostgreSQL servers of other majors than the shared one,
+	// and isolated instances.
+	// Nil means the Hub has none, and Apps that need one are refused.
+	Servers PostgresServers
 
 	// Valkey is the shared Valkey server behind Apps' Redis databases,
 	// signed in as a user allowed to manage ACL users. Nil means the Hub
@@ -78,11 +85,24 @@ type Volumes interface {
 type Provisioner struct {
 	cfg Config
 	db  *pgxpool.Pool
+
+	// mu guards servers, the PostgreSQL servers the Hub runs itself that
+	// are known to run, and using, how many jobs hold each; it is held
+	// while one starts or goes.
+	mu      sync.Mutex
+	servers map[string]*pgServer
+	using   map[string]int
+
+	// loads guards loading, the databases a dump is being loaded for. It is
+	// taken before mu, never while holding it.
+	loads   sync.Mutex
+	loading map[databaseKey]bool
 }
 
 // New returns a Provisioner.
 func New(cfg Config) *Provisioner {
-	return &Provisioner{cfg: cfg, db: cfg.Postgres}
+	return &Provisioner{cfg: cfg, db: cfg.Postgres, servers: map[string]*pgServer{}, using: map[string]int{},
+		loading: map[databaseKey]bool{}}
 }
 
 // ErrUnsupported means the App needs something the Hub cannot provision.
@@ -97,13 +117,21 @@ var ErrFull = errors.New("provisioner: every Redis database is in use")
 
 // Check reports an App's needs the Hub cannot provision, before anything
 // is created.
-func (p *Provisioner) Check(needs apppackage.Needs) error {
+func (p *Provisioner) Check(ctx context.Context, needs apppackage.Needs) error {
 	for _, d := range needs.Databases {
 		switch {
 		case d.Engine == "redis" && p.cfg.Valkey == nil:
 			return fmt.Errorf("%w: this Hub has no Redis server", ErrUnsupported)
 		case d.Engine != "postgres" && d.Engine != "redis":
 			return fmt.Errorf("%w: %s databases are not available", ErrUnsupported, d.Engine)
+		case d.Engine == "postgres":
+			want, err := declaredPlacement(d)
+			if err != nil {
+				return err
+			}
+			if _, err := p.serverFor(ctx, "", want); err != nil {
+				return err
+			}
 		}
 	}
 	if len(needs.Storage) > 0 && p.cfg.Volumes == nil {
@@ -120,6 +148,8 @@ type Provisioned struct {
 	// Volumes maps each of the App's storage areas to the volume that
 	// holds it.
 	Volumes map[string]string
+	// Servers are the database servers the App reaches, each once.
+	Servers []ServerLink
 }
 
 // Provision creates (or, for kept App Data, reopens) everything the App
@@ -135,11 +165,20 @@ type Provisioned struct {
 //   - for a secret named "cookie-key", OLLINONE_SECRET_COOKIE_KEY;
 //   - for each storage area, the volume to mount.
 //
-// Passwords and secrets come from the Secrets module, so a reinstalled
-// App gets the same ones.
+// Passwords and secrets come from the Secrets module, which Provision sets
+// the servers to (see RotateCredentials). A PostgreSQL database is on the server target
+// picks, and is moved there first if it is on an older one.
 func (p *Provisioner) Provision(ctx context.Context, appID string, needs apppackage.Needs) (Provisioned, error) {
+	out, err := p.provision(ctx, appID, needs)
+	if err != nil {
+		return out, err
+	}
+	return out, p.keepRetention(ctx, appID, needs)
+}
+
+func (p *Provisioner) provision(ctx context.Context, appID string, needs apppackage.Needs) (Provisioned, error) {
 	out := Provisioned{Volumes: map[string]string{}}
-	if err := p.Check(needs); err != nil {
+	if err := p.Check(ctx, needs); err != nil {
 		return out, err
 	}
 	for _, d := range needs.Databases {
@@ -148,16 +187,21 @@ func (p *Provisioner) Provision(ctx context.Context, appID string, needs apppack
 			return out, err
 		}
 		var env []string
+		var link ServerLink
 		switch d.Engine {
 		case "postgres":
-			env, err = p.provisionPostgres(ctx, appID, d.Name, password)
+			env, link, err = p.provisionPostgres(ctx, appID, d, password)
 		case "redis":
+			link = p.redisLink()
 			env, err = p.provisionRedis(ctx, appID, d.Name, password)
 		}
 		if err != nil {
 			return out, fmt.Errorf("provisioner: database %s: %w", d.Name, err)
 		}
 		out.Env = append(out.Env, env...)
+		if !slices.Contains(out.Servers, link) {
+			out.Servers = append(out.Servers, link)
+		}
 	}
 	for _, s := range needs.Secrets {
 		value, err := p.cfg.Secrets.Ensure(ctx, appID, "secret:"+s.Name)
@@ -167,7 +211,7 @@ func (p *Provisioner) Provision(ctx context.Context, appID string, needs apppack
 		out.Env = append(out.Env, "OLLINONE_SECRET_"+envName(s.Name)+"="+value)
 	}
 	for _, s := range needs.Storage {
-		volume, err := p.provisionStorage(ctx, appID, s.Name)
+		volume, err := p.provisionStorage(ctx, appID, s.Name, storageClass(s))
 		if err != nil {
 			return out, fmt.Errorf("provisioner: storage %s: %w", s.Name, err)
 		}
@@ -187,57 +231,6 @@ func connectionEnv(prefix string, u url.URL, database, user, password string) []
 		prefix + "USER=" + user,
 		prefix + "PASSWORD=" + password,
 	}
-}
-
-func (p *Provisioner) provisionPostgres(ctx context.Context, appID, name, password string) ([]string, error) {
-	database, role := names(appID, name)
-	if err := p.createPostgres(ctx, appID, name, database, role, password); err != nil {
-		return nil, err
-	}
-	u := url.URL{
-		Scheme:   "postgres",
-		User:     url.UserPassword(role, password),
-		Host:     net.JoinHostPort(p.cfg.PostgresHost, strconv.Itoa(p.cfg.PostgresPort)),
-		Path:     "/" + database,
-		RawQuery: "sslmode=disable",
-	}
-	return connectionEnv("OLLINONE_POSTGRES_"+envName(name)+"_", u, database, role, password), nil
-}
-
-func (p *Provisioner) createPostgres(ctx context.Context, appID, name, database, role, password string) error {
-	var pending bool
-	err := p.db.QueryRow(ctx, `SELECT pending FROM app_databases WHERE app_id = $1 AND name = $2`,
-		appID, name).Scan(&pending)
-	switch {
-	case err == nil && !pending:
-		// Kept App Data: let the role sign in again (Release stopped it)
-		// with the password the Secrets module holds, which is the role's
-		// own unless it was made before passwords were kept.
-		_, err = p.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s LOGIN PASSWORD %s`, ident(role), literal(password)))
-		return err
-	case err == nil:
-		return errUnfinished
-	case !errors.Is(err, pgx.ErrNoRows):
-		return err
-	}
-	// Record it first, so a failure halfway still leaves a pending row for
-	// DropPending to find.
-	if _, err := p.db.Exec(ctx, `INSERT INTO app_databases (app_id, name, engine, database, role, pending)
-		VALUES ($1, $2, 'postgres', $3, $4, true)`, appID, name, database, role); err != nil {
-		return err
-	}
-	for _, stmt := range []string{
-		fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD %s`, ident(role), literal(password)),
-		// CREATE DATABASE cannot run in a transaction, so each statement
-		// runs on its own.
-		fmt.Sprintf(`CREATE DATABASE %s OWNER %s`, ident(database), ident(role)),
-		fmt.Sprintf(`REVOKE ALL ON DATABASE %s FROM PUBLIC`, ident(database)),
-	} {
-		if _, err := p.db.Exec(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (p *Provisioner) provisionRedis(ctx context.Context, appID, name, password string) ([]string, error) {
@@ -302,10 +295,13 @@ func (p *Provisioner) createRedis(ctx context.Context, appID, name, user, passwo
 // database), nothing Redis counts as dangerous (FLUSHALL, MOVE, SWAPDB,
 // KEYS, CONFIG...) except FLUSHDB, and nothing that touches the function
 // libraries or script cache, which every database shares: one App could
-// otherwise flush or call another's. EVAL and EVALSHA stay allowed; a
+// otherwise flush or call another's. Nor client-side caching, whose
+// broadcasts name the keys written in every database, nor the server's
+// memory figures, which count the keys in each. EVAL and EVALSHA stay allowed; a
 // script runs with its caller's rights.
 var appACL = []any{"~*", "resetchannels", "+@all", "-@dangerous", "+flushdb",
-	"-function", "-fcall", "-fcall_ro", "-script|flush"}
+	"-function", "-fcall", "-fcall_ro", "-script|flush", "-client|tracking",
+	"-memory|stats", "-memory|doctor", "-memory|malloc-stats", "-memory|purge"}
 
 // saveACL writes Valkey's ACL file after a change, so its users survive a
 // Valkey restart.
@@ -324,7 +320,7 @@ func (p *Provisioner) flushRedis(ctx context.Context, index int) error {
 
 // provisionStorage creates the volume for one of the App's storage areas
 // (or finds the one it kept) and returns its name.
-func (p *Provisioner) provisionStorage(ctx context.Context, appID, name string) (string, error) {
+func (p *Provisioner) provisionStorage(ctx context.Context, appID, name, class string) (string, error) {
 	var volume string
 	var pending bool
 	err := p.db.QueryRow(ctx, `SELECT volume, pending FROM app_storage WHERE app_id = $1 AND name = $2`,
@@ -335,6 +331,9 @@ func (p *Provisioner) provisionStorage(ctx context.Context, appID, name string) 
 	case err == nil:
 		// Kept App Data. A volume that has gone missing is not quietly
 		// made again: the App would start without its files.
+		if _, err := p.db.Exec(ctx, `UPDATE app_storage SET class = $3 WHERE app_id = $1 AND name = $2`, appID, name, class); err != nil {
+			return "", err
+		}
 		exists, err := p.cfg.Volumes.VolumeExists(ctx, volume)
 		if err == nil && !exists {
 			err = fmt.Errorf("its kept volume %s is missing", volume)
@@ -344,16 +343,33 @@ func (p *Provisioner) provisionStorage(ctx context.Context, appID, name string) 
 		return "", err
 	}
 	volume = p.cfg.Volumes.VolumeName(appID, name)
-	if _, err := p.db.Exec(ctx, `INSERT INTO app_storage (app_id, name, volume, pending)
-		VALUES ($1, $2, $3, true)`, appID, name, volume); err != nil {
+	if _, err := p.db.Exec(ctx, `INSERT INTO app_storage (app_id, name, volume, class, pending)
+		VALUES ($1, $2, $3, $4, true)`, appID, name, volume, class); err != nil {
 		return "", err
 	}
 	return volume, p.cfg.Volumes.CreateVolume(ctx, volume, appID)
 }
 
+// dataTables are the tables with a row for each thing App Data is made of,
+// less the secrets.
+var dataTables = []string{"app_databases", "app_redis_databases", "app_storage"}
+
+// KeepAdded is Keep for what an update added to the App Data. It records the
+// update's Recovery Point (a backup, or "" for an App that had no App Data),
+// so that going back to that can remove it again (DropAdded).
+func (p *Provisioner) KeepAdded(ctx context.Context, appID, recoveryPoint string) error {
+	for _, table := range dataTables {
+		if _, err := p.db.Exec(ctx, `UPDATE `+table+` SET pending = false, added_after = $2 WHERE app_id = $1 AND pending`,
+			appID, recoveryPoint); err != nil {
+			return err
+		}
+	}
+	return p.cfg.Secrets.KeepAdded(ctx, appID, recoveryPoint)
+}
+
 // Keep marks the App's pending App Data as kept: it outlives this install.
 func (p *Provisioner) Keep(ctx context.Context, appID string) error {
-	for _, table := range []string{"app_databases", "app_redis_databases", "app_storage"} {
+	for _, table := range dataTables {
 		if _, err := p.db.Exec(ctx, `UPDATE `+table+` SET pending = false WHERE app_id = $1`, appID); err != nil {
 			return err
 		}
@@ -396,6 +412,6 @@ func envName(name string) string {
 
 func ident(s string) string { return pgx.Identifier{s}.Sanitize() }
 
-// literal quotes s as an SQL string literal. Only used for generated
-// passwords (hex), which DDL statements cannot take as parameters.
+// literal quotes s as an SQL string literal. Only used for backup ids, and
+// for generated passwords (hex), which DDL statements cannot take as parameters.
 func literal(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

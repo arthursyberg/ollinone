@@ -68,7 +68,7 @@ function AppSignIn({ id }: { id: string }) {
     case "sign-in":
       return (
         <SignIn
-          intro={`Sign in to the Hub to continue to ${screen.question.appName}.`}
+          intro={screen.question.configuration ? `Sign in as Admin to configure ${screen.question.appName}.` : `Sign in to the Hub to continue to ${screen.question.appName}.`}
           onDone={signedIn}
         />
       );
@@ -85,7 +85,7 @@ function Refused({ question, username }: { question: AppSignInQuestion; username
     <FlowScreen
       icon={UserX}
       title={`${username} cannot open ${question.appName}`}
-      lede={`An Admin chose who may open ${question.appName}, and ${username} is not among them. Ask an Admin for access.`}
+      lede={question.configuration ? `Sign in as Admin to configure ${question.appName}.` : `Sign in with a personal User login that has access to ${question.appName}.`}
     >
       <div className="mt-auto pt-6">
         <GoToHub />

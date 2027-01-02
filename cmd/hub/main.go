@@ -31,14 +31,17 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/homenet"
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
+	"github.com/arthursyberg/OllinOne/internal/push"
 	"github.com/arthursyberg/OllinOne/internal/restrictions"
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
 	"github.com/arthursyberg/OllinOne/internal/sources"
+	"github.com/arthursyberg/OllinOne/internal/sqlitecopy"
 	"github.com/arthursyberg/OllinOne/internal/sshkey"
 	"github.com/arthursyberg/OllinOne/internal/store"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
@@ -47,6 +50,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "sqlite" {
+		// The Hub runs its own image with this, next to an App's storage.
+		os.Exit(sqlitecopy.Main(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
 		log.Error("hub stopped", "err", err)
@@ -62,7 +69,9 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	online := internet.New(cfg.InternetAddresses)
 	backupCfg := backup.Config{
+		Internet:      online,
 		Instance:      cfg.Instance,
 		KeyFile:       cfg.BackupKeyFile,
 		HubSecretsDir: filepath.Dir(cfg.SecretsKeyFile),
@@ -71,6 +80,7 @@ func run(log *slog.Logger) error {
 		MaxAge:        cfg.BackupMaxAge,
 		TestEvery:     cfg.BackupTestEvery,
 		HostFolders:   cfg.BackupHostFolders,
+		UpdateReserve: cfg.UpdateReserve,
 	}
 	// A whole-Hub restore first-run setup started puts the Hub's state
 	// back now, before anything reads it; its Apps come back below.
@@ -89,34 +99,70 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var tun *tunnel.Service
 	rt := router.New(router.Config{
-		CaddyAdmin:  cfg.CaddyAdmin,
-		HubHosts:    cfg.HubHosts,
-		HubUpstream: cfg.HubUpstream,
+		Routes:        func(ctx context.Context) (string, string, bool, error) { return tun.Routes(ctx) },
+		LocalListener: "caddy:443",
+		LocalHost:     cfg.HubName,
+		LocalAccess:   func(ctx context.Context) (bool, error) { return tun.LocalAccess(ctx) },
+		CaddyAdmin:    cfg.CaddyAdmin,
+		HoldsDir:      cfg.AppHoldsDir,
+		HubHosts:      cfg.HubHosts,
+		HomeRanges:    home.Ranges(),
+		HubUpstream:   cfg.HubUpstream,
 	})
 	var srcs []sources.Source
 	if cfg.OfficialSource != "" {
-		srcs = append(srcs, sources.Source{Name: sources.Official, URL: cfg.OfficialSource})
+		srcs = append(srcs, sources.Source{Name: sources.Official, URL: cfg.OfficialSource, Key: cfg.OfficialKey})
 	}
 	if cfg.CommunitySource != "" {
-		srcs = append(srcs, sources.Source{Name: sources.Community, URL: cfg.CommunitySource})
+		srcs = append(srcs, sources.Source{Name: sources.Community, URL: cfg.CommunitySource, Key: cfg.CommunityKey})
 	}
 	shop := sources.New(srcs, cfg.SourcesCache, log)
+	shop.PauseOffline(online.Online)
+	problems := alerts.New(db)
+	shop.CommunityReachable = func(ctx context.Context, reachable bool) {
+		var err error
+		if reachable {
+			err = problems.Clear(ctx, alerts.SourceUnreachable, string(sources.Community))
+		} else {
+			err = problems.Raise(ctx, alerts.SourceUnreachable, string(sources.Community), "The Community Source is unreachable. The Hub will try again.")
+		}
+		if err != nil {
+			log.Warn("recording Community Source availability", "err", err)
+		}
+	}
+	if cfg.CommunitySource == "" {
+		shop.CommunityReachable(ctx, true)
+	}
 
 	box, err := secrets.LoadOrCreateKey(cfg.SecretsKeyFile)
 	if err != nil {
 		return err
 	}
 	sec := secrets.NewStore(db, box)
+	pages := push.New(push.Config{DB: db, Secrets: sec, Home: home, Log: log,
+		Online: func() bool { return online.Online(ctx) }})
 	volumes, err := provisioner.NewDockerVolumes(cfg.Instance)
 	if err != nil {
 		return err
 	}
 	defer volumes.Close()
+	hubRole := db.Config().ConnConfig
+	servers, err := provisioner.NewDockerServers(provisioner.ServersConfig{
+		Instance: cfg.Instance, Network: cfg.PlatformNetwork, SocketDir: hubRole.Host,
+		User: hubRole.User, Password: hubRole.Password, Log: log,
+		Images: cfg.PostgresImages, IsolatedImages: cfg.IsolatedPostgresImages,
+	})
+	if err != nil {
+		return err
+	}
+	defer servers.Close()
 	dataCfg := provisioner.Config{
 		Postgres: db, PostgresHost: "postgres", PostgresPort: 5432,
 		RedisHost: "redis", RedisPort: 6379,
 		Volumes: volumes,
+		Servers: servers,
 		Secrets: sec,
 	}
 	if cfg.ValkeySocket != "" {
@@ -141,15 +187,16 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer connector.Close()
-	tun := tunnel.New(tunnel.Config{
+	tun = tunnel.New(tunnel.Config{
 		DB: db, Box: box, Connector: connector, CheckTimeout: cfg.TunnelCheckTimeout,
-		SetupTokenLifetime: cfg.SetupTokenLifetime, RepairAfter: cfg.TunnelRepairAfter, Log: log,
+		SetupTokenLifetime: cfg.SetupTokenLifetime, RepairAfter: cfg.TunnelRepairAfter, Internet: online, Log: log,
 		Trial: func(ctx context.Context, domain string) error {
 			if domain == "" {
 				return rt.SetTrialHub(ctx, "")
 			}
 			return rt.SetTrialHub(ctx, tunnel.HubHost(domain))
 		},
+		ServeLocal: rt.Reload,
 		Apply: func(ctx context.Context, domain string) error {
 			if err := oidc.SetHubURL(hubURL(cfg.HubName, domain)); err != nil {
 				return err
@@ -160,10 +207,15 @@ func run(log *slog.Logger) error {
 			return errors.Join(users.EndAllSessions(ctx, tx), oidc.RevokeAll(ctx, tx))
 		},
 	})
-	// A restored Hub runs on the Tunnel set up on this Core before the
-	// restore, not the backup's: its domain is the one read below.
+	// A restored Hub keeps the backup's saved Ingress unless the Admin
+	// explicitly asked to replace it with this Core's access settings.
 	if restoring != nil {
-		if err := tun.Adopt(ctx, restoring.Tunnel()); err != nil {
+		if replace, ok := restoring.ReplaceIngress(); ok {
+			if err := tun.Adopt(ctx, replace); err != nil {
+				return err
+			}
+		}
+		if err := pages.ForgetBrowsers(ctx); err != nil {
 			return err
 		}
 	}
@@ -179,10 +231,15 @@ func run(log *slog.Logger) error {
 	}
 
 	data := provisioner.New(dataCfg)
+	if err := data.LearnDeclared(ctx); err != nil {
+		log.Error("reading what Apps say of their App Data", "err", err)
+	}
+	var backups *backup.Backup
 	notify, err := notices.New(ctx, notices.Config{
-		CaddyInternal: cfg.CaddyInternal,
-		RetryMin:      cfg.NoticeRetryMin,
-		RetryMax:      time.Hour,
+		SyncDeletionLog: func(ctx context.Context) error { return backups.SyncDeletionLog(ctx) },
+		CaddyInternal:   cfg.CaddyInternal,
+		RetryMin:        cfg.NoticeRetryMin,
+		RetryMax:        time.Hour,
 	}, db, log)
 	if err != nil {
 		return err
@@ -195,43 +252,63 @@ func run(log *slog.Logger) error {
 		HubName:       cfg.HubName,
 		TunnelDomain:  domain,
 		Notices:       notify,
+		RestoreKept: func(ctx context.Context, backupID, appID string, through backup.RestoreFunc) error {
+			return backups.RestoreThrough(ctx, backupID, appID, through)
+		},
 	}, db, shop, data, sec, rt, oidc, log)
 	if err != nil {
 		return err
 	}
 	defer apps.Close()
 
-	problems := alerts.New(db)
-	backups, err := backup.New(backupCfg, db, data, sec, dataCfg.Valkey, apps, problems, log)
+	backups, err = backup.New(backupCfg, db, data, sec, dataCfg.Valkey, apps, problems, log)
 	if err != nil {
 		return err
 	}
 	defer backups.Close()
+	if err := backups.StopLeftovers(ctx); err != nil {
+		// Docker trouble must not keep the Hub itself from starting.
+		log.Error("stopping backups and restores the Hub left running when it stopped", "err", err)
+	}
+	if err := backups.SyncDeletionLog(ctx); err != nil {
+		return err
+	}
+	appUpdates := appupdates.New(db, shop, apps, backups, data, problems, log)
 	var caddyConfigured atomic.Bool
 	// restart ends the Hub so Docker starts it again: a whole-Hub restore
 	// runs as the Hub starts.
 	restart := make(chan struct{})
 	var restartOnce sync.Once
+	// In Scoped Host Mode SSH belongs to the machine's own administrator.
+	var repairKey *sshkey.Store
+	if !cfg.ScopedHost {
+		repairKey = sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow)
+	}
 	updateStatus := updates.Reader{Path: cfg.UpdateStatusFile}
 	handler := api.New(api.Deps{
 		Web:                 web.Dist(),
+		LocalURL:            hubURL(cfg.HubName, ""),
+		AppDomain:           cfg.AppDomain,
+		RootCertificate:     rt.RootCertificate,
 		Identity:            users,
 		OIDC:                oidc,
 		Restrictions:        restricted,
 		Shop:                shop,
 		Lifecycle:           apps,
 		Notices:             notify,
-		UserDeletionGrace:   cfg.UserDeletionGrace,
 		Alerts:              problems,
+		Push:                pages,
 		Backup:              backups,
-		AppUpdates:          appupdates.New(db, shop, apps, backups, data, log),
+		AppUpdates:          appUpdates,
 		Home:                home,
 		Proxies:             homenet.ResolvingProxies(cfg.TrustedProxies, time.Minute),
+		CoreManagesDisk:     cfg.CoreManagesDisk,
 		DiskRecoveryKeyFile: cfg.DiskRecoveryKeyFile,
-		SSHKey:              sshkey.NewStore(cfg.SSHKeyFile, db, cfg.SSHSetupWindow),
+		SSHKey:              repairKey,
 		Updates:             updateStatus,
 		UpdateRequests:      updates.NewRequester(cfg.UpdateRequestDir, updateStatus),
 		Tunnel:              tun,
+		Internet:            online,
 		Restart:             func() { restartOnce.Do(func() { close(restart) }) },
 		Ready: func(ctx context.Context) error {
 			if !caddyConfigured.Load() {
@@ -251,6 +328,9 @@ func run(log *slog.Logger) error {
 	// Apps of a restored Hub come back before anything else touches them.
 	if restoring != nil {
 		backups.FinishHubRestore(ctx, restoring, apps)
+		if err := appUpdates.WaitForNextNight(ctx); err != nil {
+			return err
+		}
 	}
 
 	// Recover rolls back installs a stopped Hub left unfinished and pushes
@@ -268,9 +348,25 @@ func run(log *slog.Logger) error {
 	if err := tun.Resume(ctx); err != nil {
 		log.Error("resuming the Tunnel", "err", err)
 	}
+	// Bring back the Apps whose update the Hub stopped during. They stay
+	// shut until then, and nothing else waits for them.
+	go appUpdates.Recover(ctx)
+	// Watch the internet connection: what needs it pauses while it is gone.
+	go online.Run(ctx, cfg.CheckInterval, func(st internet.State) {
+		if st.Online {
+			log.Info("the internet is back")
+			shop.Resume()
+			pages.Resume(ctx)
+		} else {
+			log.Warn("no internet connection: remote backups and the Shop are paused")
+		}
+	})
+	// Push Critical Alerts to the Admin's browsers.
+	go pages.Run(ctx, cfg.CheckInterval, problems.Raised())
 	// Watch Apps' health and the data disk's free space, raising Alerts.
 	go apps.Watch(ctx, cfg.CheckInterval, problems)
 	// Watch the Tunnel: an Alert, and Tunnel Repair, once it stays down.
+	go tun.Renew(ctx)
 	go tun.Watch(ctx, cfg.CheckInterval, problems)
 	dataDisk := &alerts.DiskWatcher{Path: cfg.DataDiskPath, AlertPercent: cfg.DiskAlertPercent, Alerts: problems, Log: log}
 	go dataDisk.Run(ctx, cfg.CheckInterval)
@@ -281,12 +377,14 @@ func run(log *slog.Logger) error {
 		_, err := users.EraseDue(ctx, notices.QueueDeletion)
 		return err
 	})
-	// Fetch the Sources now and every refresh interval, switching Apps
-	// the Official Source has promoted over to it.
-	go shop.Run(ctx, cfg.SourcesRefreshInterval, func(ctx context.Context) {
-		if _, err := apps.FollowPromotions(ctx); err != nil {
-			log.Warn("following promotions to the Official Source", "err", err)
-		}
+	go shop.Run(ctx, cfg.SourcesRefreshInterval, nil)
+	go appUpdates.Run(ctx, cfg.CheckInterval, appupdates.Nightly{
+		Hour: cfg.AppUpdatesAt.Hour(), Minute: cfg.AppUpdatesAt.Minute(),
+		Refresh: shop.Refresh, Online: online.Online,
+		Busy: func() bool {
+			st, err := updateStatus.Status()
+			return err == nil && st.UnderWay(time.Now()) != nil
+		},
 	})
 
 	select {

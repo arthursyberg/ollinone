@@ -21,9 +21,8 @@ var (
 	ErrInviteInvalid = errors.New("this invite link has expired, was revoked or was already used")
 	ErrResetInvalid  = errors.New("this password reset link has expired or was already used")
 	ErrUsernameTaken = errors.New("that username is taken")
-	// ErrLastAdmin refuses anything that would leave the Hub without an
-	// Admin.
-	ErrLastAdmin = errors.New("the Hub must keep at least one Admin")
+	// ErrLastAdmin protects the Admin from deletion.
+	ErrLastAdmin = errors.New("the Admin cannot be removed")
 )
 
 // Link is a one-time link an Admin hands to someone in person or by their
@@ -48,6 +47,7 @@ type UserInfo struct {
 	Username     string
 	Role         Role
 	SecondFactor bool
+	Passkey      bool
 	CreatedAt    time.Time
 	LastSignInAt *time.Time
 }
@@ -120,62 +120,20 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, password, u
 	return session, err
 }
 
-// ListUsers returns every User with their role and last sign-in.
-func (s *Service) ListUsers(ctx context.Context) ([]UserInfo, error) {
-	rows, err := s.db.Query(ctx, `SELECT username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at
-		FROM users WHERE deleted_at IS NULL ORDER BY username`)
+// ListUsers returns every User with their role, last sign-in and how they
+// can sign in at domain.
+func (s *Service) ListUsers(ctx context.Context, domain string) ([]UserInfo, error) {
+	rows, err := s.db.Query(ctx, `SELECT username, role, totp_secret IS NOT NULL,
+			EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = users.id AND p.domain = $1), created_at, last_sign_in_at
+		FROM users WHERE deleted_at IS NULL ORDER BY username`, domain)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UserInfo, error) {
 		var u UserInfo
-		err := r.Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
+		err := r.Scan(&u.Username, &u.Role, &u.SecondFactor, &u.Passkey, &u.CreatedAt, &u.LastSignInAt)
 		return u, err
 	})
-}
-
-// SetRole promotes a User to Admin or demotes an Admin to User. It refuses
-// to demote the last Admin. A newly promoted Admin must turn on two-factor
-// sign-in before they can use any Admin screen.
-func (s *Service) SetRole(ctx context.Context, username string, role Role) (UserInfo, error) {
-	if role != RoleAdmin && role != RoleUser {
-		return UserInfo{}, &InvalidError{Code: "invalid_role", Message: `a role is "admin" or "user"`}
-	}
-	var u UserInfo
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		admins, err := lockAdmins(ctx, tx)
-		if err != nil {
-			return err
-		}
-		err = tx.QueryRow(ctx, `SELECT username, role FROM users WHERE username = $1 AND deleted_at IS NULL FOR UPDATE`,
-			username).Scan(&u.Username, &u.Role)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if u.Role == RoleAdmin && role == RoleUser && admins == 1 {
-			return ErrLastAdmin
-		}
-		return tx.QueryRow(ctx, `UPDATE users SET role = $2 WHERE username = $1
-			RETURNING username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at`,
-			username, role).Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
-	})
-	return u, err
-}
-
-// lockAdmins locks every Admin row until the transaction ends and returns
-// how many there are, so concurrent demotions cannot together remove the
-// last Admin. User Deletion calls it too before removing an Admin. A User
-// being deleted no longer counts.
-func lockAdmins(ctx context.Context, tx pgx.Tx) (int, error) {
-	rows, err := tx.Query(ctx, `SELECT id FROM users WHERE role = 'admin' AND deleted_at IS NULL FOR UPDATE`)
-	if err != nil {
-		return 0, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	return len(ids), err
 }
 
 // CreatePasswordReset makes a password reset link for a User who forgot
@@ -183,7 +141,7 @@ func lockAdmins(ctx context.Context, tx pgx.Tx) (int, error) {
 func (s *Service) CreatePasswordReset(ctx context.Context, by User, username string) (Link, error) {
 	l := Link{Token: newToken()}
 	err := s.db.QueryRow(ctx, `INSERT INTO password_resets (user_id, token_hash, created_by, expires_at)
-		SELECT id, $2, $3, now() + make_interval(secs => $4) FROM users WHERE username = $1 AND deleted_at IS NULL
+		SELECT id, $2, $3, now() + make_interval(secs => $4) FROM users WHERE username = $1 AND role = 'user' AND deleted_at IS NULL
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash,
 			created_by = EXCLUDED.created_by, expires_at = EXCLUDED.expires_at
 		RETURNING expires_at`,
@@ -196,7 +154,7 @@ func (s *Service) CreatePasswordReset(ctx context.Context, by User, username str
 
 // CompletePasswordReset sets a new password from a reset link and signs
 // the User out everywhere. It does not sign them in: they sign in with the
-// new password, and their second factor if they have one.
+// new password and their second step.
 func (s *Service) CompletePasswordReset(ctx context.Context, token, password string) error {
 	if err := validatePassword(password); err != nil {
 		return err
@@ -223,14 +181,19 @@ func (s *Service) CompletePasswordReset(ctx context.Context, token, password str
 	})
 }
 
-// ResetSecondFactor turns off a User's second factor for them, when they
-// lost their authenticator app. It refuses for Admins: an Admin who loses
-// theirs gets past it with the Recovery Kit, so one Admin can never strip
-// another's second factor.
+// ResetSecondFactor forgets a User's Passkeys and authenticator app for
+// them, when they lost the device, and signs them out everywhere. They need
+// a sign-in link to get in again. It refuses for the Admin, who uses the
+// Recovery Kit instead.
 func (s *Service) ResetSecondFactor(ctx context.Context, username string) error {
-	var role Role
-	err := s.db.QueryRow(ctx, `UPDATE users SET `+clearSecondFactor+`
-		WHERE username = $1 AND role = 'user' AND deleted_at IS NULL RETURNING role`, username).Scan(&role)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var userID int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM users
+			WHERE username = $1 AND role = 'user' AND deleted_at IS NULL FOR UPDATE`, username).Scan(&userID); err != nil {
+			return err
+		}
+		return removeSecondFactors(ctx, tx, userID)
+	})
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

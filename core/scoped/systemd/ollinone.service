@@ -1,0 +1,26 @@
+# Scoped Host Mode: OllinOne on a machine with its own administrator
+# (core/scoped/install.sh). It can change nothing on the machine but its
+# own folder; the rest it does through Docker.
+[Unit]
+Description=OllinOne platform (the Hub and its services)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/ollinone
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/var/lib/ollinone/platform
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+# The running OllinOne Release's images, written by ollinone-update.
+EnvironmentFile=-/var/lib/ollinone/platform/release.env
+ExecStart=@COMPOSE@ --project-name ollinone up --detach --no-build --remove-orphans
+ExecStop=@COMPOSE@ --project-name ollinone stop
+TimeoutStartSec=15min
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/ollinone
+
+[Install]
+WantedBy=multi-user.target

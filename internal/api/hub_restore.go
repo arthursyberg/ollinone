@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/arthursyberg/OllinOne/internal/backup"
+	"github.com/arthursyberg/OllinOne/internal/tunnel"
 )
 
 // canRestoreHub reports whether first-run setup can offer to restore a
@@ -13,12 +14,16 @@ func (s *server) canRestoreHub() bool { return s.Backup != nil && s.Restart != n
 
 // restoreHub restores a whole Hub from a backup, in place of first-run
 // setup: {"backupKey": "...", "backup": "<id, or empty for the latest>",
-// and the destination the backups are at, as for setDestination}. Only a
-// fresh Hub, with no Admin yet, takes it. It answers 202 with the backup
-// it restores, then restarts the Hub, which restores it as it starts;
-// GET /setup tells how the restore goes. The restored Hub keeps the Tunnel
-// setup just verified, token and domain, in place of the backup's, and
-// every App comes back at that domain's addresses.
+// "replaceIngress": false, and the destination the backups are at, as for
+// setDestination}. Only a fresh Hub, with no Admin yet, takes it. A 409
+// restore_review lists the accounts requiring explicit "keep" or "erase"
+// decisions. Resubmit the full backup ID and a review object keyed by
+// username. On acceptance it answers 202 with the backup it restores, then
+// restarts the Hub, which restores it as it starts; GET /setup tells how
+// the restore goes. By default the restored Hub keeps the backup's saved
+// Ingress; set replaceIngress to true to explicitly replace it with the
+// access settings just verified in setup. See writeOmits for a backup that
+// leaves something out.
 func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	if !s.canRestoreHub() {
 		writeError(w, http.StatusNotFound, "not_found", "this Hub cannot restore a backup")
@@ -26,10 +31,13 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		backup.DestinationSettings
-		Password        string `json:"password"`
-		SecretAccessKey string `json:"secretAccessKey"`
-		BackupKey       string `json:"backupKey"`
-		Backup          string `json:"backup"`
+		Review          map[string]string `json:"review"`
+		Password        string            `json:"password"`
+		SecretAccessKey string            `json:"secretAccessKey"`
+		BackupKey       string            `json:"backupKey"`
+		Backup          string            `json:"backup"`
+		WithoutOmitted  bool              `json:"withoutOmitted"`
+		ReplaceIngress  bool              `json:"replaceIngress"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -43,25 +51,38 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "setup_completed", "this Hub is already set up; only a fresh Hub can be restored from a backup")
 		return
 	}
-	keep, err := s.Tunnel.Settings(r.Context())
-	if err != nil {
-		s.tunnelError(w, r, err)
-		return
+	var replaceIngress *tunnel.Settings
+	if in.ReplaceIngress {
+		keep, err := s.Tunnel.Settings(r.Context())
+		if err != nil {
+			s.tunnelError(w, r, err)
+			return
+		}
+		replaceIngress = &keep
 	}
 	secret := in.Password
 	if in.Kind == backup.KindS3 {
 		secret = in.SecretAccessKey
 	}
-	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, keep)
+	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, in.WithoutOmitted, replaceIngress, in.Review)
+	var review *backup.RestoreReview
 	var bad *backup.InvalidDestinationError
 	var unreachable *backup.DestinationTestError
+	var omits *backup.OmitsError
 	switch {
+	case errors.As(err, &omits):
+		writeOmits(w, omits)
 	case err == nil:
 		writeJSON(w, http.StatusAccepted, map[string]any{"backup": toBackupJSON(snap)})
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
 		s.Restart()
+	case errors.As(err, &review):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  map[string]string{"code": "restore_review", "message": review.Error()},
+			"backup": review.Snapshot.ID, "backupTakenAt": review.Snapshot.TakenAt, "historyAt": review.HistoryAt, "users": review.Users,
+		})
 	case errors.Is(err, backup.ErrWrongKey):
 		writeError(w, http.StatusUnprocessableEntity, "wrong_backup_key",
 			"that backup key does not open the backups there: type it as your Recovery Kit shows it")

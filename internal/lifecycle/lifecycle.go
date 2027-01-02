@@ -65,6 +65,11 @@ type Config struct {
 	// Notices delivers Core notices to Apps. Nil sends none (tests of
 	// other modules).
 	Notices Notices
+	// RestoreKept has through put the kept App Data of an Uninstalled App
+	// back from the backup. Nil means the Hub has no backups (tests of
+	// other modules).
+	RestoreKept func(ctx context.Context, backupID, appID string,
+		through func(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error) error
 }
 
 // Notices is what App Lifecycle needs of Notices (internal/notices).
@@ -75,9 +80,8 @@ type Notices interface {
 	// Deliver sends the App every notice it has not acknowledged, and
 	// fails if any is still unacknowledged.
 	Deliver(ctx context.Context, appID string) error
-	// Replay queues every deleted User's notice for the App again, and
-	// delivers them now if it is installed.
-	Replay(ctx context.Context, appID string) error
+	// QueueReplay closes public access and queues fresh Notices before restore.
+	QueueReplay(ctx context.Context, appID string) error
 }
 
 // Clients registers Apps with the Hub's OpenID Connect Provider. A client
@@ -98,10 +102,11 @@ type Clients interface {
 
 // App is an installed App.
 type App struct {
-	ID      string
-	Name    string
-	Version string
-	Source  sources.Name
+	Replaying bool
+	ID        string
+	Name      string
+	Version   string
+	Source    sources.Name
 	// URL is the App's address: https://<address>.<the Tunnel's domain>.
 	URL string
 }
@@ -144,6 +149,13 @@ type Lifecycle struct {
 	// mu serialises installs, recovery and re-addressing, so the routes
 	// pushed to Caddy always match the apps table.
 	mu sync.Mutex
+	// running holds a *sync.Mutex per App id (see lockRunning).
+	running sync.Map
+	// Retry publication if Docker or Caddy failed after the database commit.
+	routesDirty bool
+	// mended has the Uninstalled Apps whose half-changed App Data was
+	// brought back and not opened since. Guarded by mu.
+	mended map[string]bool
 	// domain is the Tunnel's domain, or "" before setup has it.
 	domain atomic.Pointer[string]
 }
@@ -169,7 +181,7 @@ func New(cfg Config, db *pgxpool.Pool, shop *sources.Shop, data *provisioner.Pro
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	l := &Lifecycle{cfg: cfg, db: db, shop: shop, data: data, secrets: sec, router: rt, clients: clients, docker: docker, log: log, probe: probe}
+	l := &Lifecycle{cfg: cfg, db: db, shop: shop, data: data, secrets: sec, router: rt, clients: clients, docker: docker, log: log, probe: probe, mended: map[string]bool{}}
 	l.domain.Store(&cfg.TunnelDomain)
 	return l, nil
 }
@@ -190,6 +202,8 @@ func (l *Lifecycle) List(ctx context.Context) ([]App, error) {
 	return out, nil
 }
 
+var ErrReleaseChanged = errors.New("the Shop release changed")
+
 // Install installs the App with the given id from the Shop and returns it
 // once it answers its health check through its route. settings holds what
 // the Admin filled in for the settings the App Package declares, as
@@ -198,20 +212,19 @@ func (l *Lifecycle) List(ctx context.Context) ([]App, error) {
 // it created is left behind. Install carries on (and rolls back) even if
 // ctx is cancelled after it starts, so a closed browser tab never leaves
 // half an App.
-func (l *Lifecycle) Install(ctx context.Context, appID string, settings map[string]any) (App, error) {
+func (l *Lifecycle) Install(ctx context.Context, appID, release string, settings map[string]any) (App, error) {
 	listing, problems, err := l.shop.Check(ctx, appID)
 	if err != nil {
 		return App{}, err
+	}
+	if release != "" && listing.Release() != release {
+		return App{}, ErrReleaseChanged
 	}
 	m := listing.Manifest
 	if len(problems) > 0 {
 		return App{}, &RefusedError{Problems: problems}
 	}
-	if err := l.data.Check(m.Needs); err != nil {
-		return App{}, err
-	}
-	// Kept App Data may come from a newer version than this one.
-	if err := l.data.CheckDataVersion(ctx, m.ID, m.DataVersion); err != nil {
+	if err := l.data.Check(ctx, m.Needs); err != nil {
 		return App{}, err
 	}
 	values, problems := apppackage.ResolveSettings(m.Settings, settings)
@@ -221,10 +234,20 @@ func (l *Lifecycle) Install(ctx context.Context, appID string, settings map[stri
 	if l.cfg.AppDomain == "" {
 		return App{}, ErrNoAppDomain
 	}
-
 	ctx = context.WithoutCancel(ctx)
+	if err := l.recoverKept(ctx, m.ID); err != nil {
+		return App{}, err
+	}
+	// Kept App Data may come from a newer version than this one.
+	if err := l.data.CheckDataVersion(ctx, m.ID, m.DataVersion); err != nil {
+		return App{}, err
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.openable(ctx, m.ID); err != nil {
+		return App{}, err
+	}
 
 	in := &install{l: l, m: m, source: listing.Source, settings: values}
 	app, err := in.run(ctx)
@@ -293,10 +316,8 @@ func (in *install) run(ctx context.Context) (App, error) {
 		return App{}, err
 	}
 
-	for _, img := range m.Images {
-		if err := l.docker.ensureImage(ctx, img.Image); err != nil {
-			return App{}, err
-		}
+	if err := l.PullImages(ctx, m); err != nil {
+		return App{}, err
 	}
 
 	// App Data an earlier install kept is opened again below; a failed
@@ -330,7 +351,7 @@ func (in *install) run(ctx context.Context) (App, error) {
 	}
 
 	in.onUndo(func(ctx context.Context) error { return l.docker.removeApp(ctx, m.ID) })
-	if err := l.docker.createApp(ctx, m, env, data.Volumes, l.caddyAliases()); err != nil {
+	if err := l.docker.createApp(ctx, m, env, data.Volumes, data.Servers, l.caddyAliases()); err != nil {
 		return App{}, err
 	}
 
@@ -349,52 +370,34 @@ func (in *install) run(ctx context.Context) (App, error) {
 	if err := l.data.RaiseDataVersion(ctx, m.ID, m.DataVersion); err != nil {
 		return App{}, err
 	}
-	// User Deletions that happened while the App was Uninstalled reach
-	// it before anyone can use it. A User erased while those are sent is
-	// caught by the check below, and sent too.
-	for range 3 {
-		if l.cfg.Notices != nil {
-			if err = l.cfg.Notices.Deliver(ctx, m.ID); err != nil {
-				return App{}, err
-			}
-		}
-		err = pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error { return markInstalled(ctx, tx, m.ID) })
-		if !errors.Is(err, errNoticesPending) {
-			break
+	// Finish installation behind the closed route. A refusal leaves a
+	// working internal endpoint for the normal retry worker.
+	if l.cfg.Notices != nil {
+		if err := l.cfg.Notices.Deliver(ctx, m.ID); err != nil && !errors.Is(err, notices.ErrUnconfirmed) {
+			return App{}, err
 		}
 	}
+	err = pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE apps SET state = 'installed', replaying = true WHERE id = $1`, m.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM uninstalled_apps WHERE id = $1`, m.ID); err != nil {
+			return err
+		}
+		// Its App Data was brought back before, if it had to be, and this
+		// version runs on it.
+		_, err := tx.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, m.ID)
+		return err
+	})
 	if err != nil {
 		return App{}, err
 	}
+	// Once committed the App belongs to Watch. It will retry either
+	// outstanding Notices or route publication without undoing the install.
+	if err := l.openConfirmed(ctx); err != nil {
+		l.log.Warn("publishing the installed App; retrying", "app", m.ID, "err", err)
+	}
 	return App{ID: m.ID, Name: m.Name, Version: m.Version, Source: in.source, URL: l.appURL(host)}, nil
-}
-
-// errNoticesPending means a notice was queued for an App while it was
-// being installed, so it cannot be marked running yet.
-var errNoticesPending = errors.New("lifecycle: User Deletion notices are still waiting for the App")
-
-// markInstalled marks an App running once no notice waits for it. Holding
-// notice_deliveries in share mode keeps a User from being erased in
-// between: once this commits, the App counts as installed and gets any
-// later notice like every other App.
-func markInstalled(ctx context.Context, tx pgx.Tx, appID string) error {
-	if _, err := tx.Exec(ctx, `LOCK TABLE notice_deliveries IN SHARE MODE`); err != nil {
-		return err
-	}
-	var waiting bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM notice_deliveries
-		WHERE app_id = $1 AND confirmed_at IS NULL)`, appID).Scan(&waiting); err != nil {
-		return err
-	}
-	if waiting {
-		return errNoticesPending
-	}
-	if _, err := tx.Exec(ctx, `UPDATE apps SET state = 'installed' WHERE id = $1`, appID); err != nil {
-		return err
-	}
-	// Kept App Data it picked up is no longer an Uninstalled App's.
-	_, err := tx.Exec(ctx, `DELETE FROM uninstalled_apps WHERE id = $1`, appID)
-	return err
 }
 
 // saveSettings records the App's settings, sealing those of type secret.
@@ -425,7 +428,8 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := l.db.Query(ctx, `SELECT id, host, upstream FROM apps
+	rows, err := l.db.Query(ctx, `SELECT id, name, host, upstream, state = 'installed' AND NOT replaying,
+			state = 'installed' AND EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id) FROM apps
 		WHERE state = 'installed' OR id = $1 ORDER BY id`, installing)
 	if err != nil {
 		return err
@@ -433,10 +437,14 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 	routes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (router.AppRoute, error) {
 		var a router.AppRoute
 		var upstream string
-		if err := r.Scan(&a.AppID, &a.Host, &upstream); err != nil {
+		var public bool
+		if err := r.Scan(&a.AppID, &a.Name, &a.Host, &upstream, &public, &a.Held); err != nil {
 			return a, err
 		}
-		a.TunnelHost = l.tunnelHost(a.Host)
+		a.InternalOnly = !public
+		if public || a.Held {
+			a.TunnelHost = l.tunnelHost(a.Host)
+		}
 		container, port, err := net.SplitHostPort(upstream)
 		if err != nil {
 			return a, err
@@ -501,7 +509,7 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	var errs []error
 	for _, id := range append(unfinished, pending...) {
 		l.log.Warn("rolling back an unfinished install", "app", id)
-		errs = append(errs, l.data.DropPending(ctx, id))
+		errs = append(errs, l.unlessServerDown(id, l.data.DropPending(ctx, id)))
 	}
 	if _, err := l.db.Exec(ctx, `DELETE FROM apps WHERE state = 'installing'`); err != nil {
 		errs = append(errs, err)
@@ -523,7 +531,10 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	uninstalled, err := l.uninstalledWithData(ctx)
 	errs = append(errs, err)
 	for _, id := range uninstalled {
-		errs = append(errs, l.data.Release(ctx, id))
+		errs = append(errs, l.unlessServerDown(id, l.data.Release(ctx, id)))
+	}
+	if err := l.data.RefreshAccess(ctx); err != nil {
+		l.log.Error("holding Apps' Redis users to what they may do", "err", err)
 	}
 	// Before the Apps that follow are started again: they need their
 	// databases. Trouble here must not keep the Hub from starting, and
@@ -535,6 +546,16 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	// Tunnel's domain was being set.
 	errs = append(errs, l.readdress(ctx))
 	return errors.Join(errs...)
+}
+
+// unlessServerDown drops an error about a PostgreSQL server the Hub runs
+// itself not running: that keeps its own Apps down, not the Hub.
+func (l *Lifecycle) unlessServerDown(appID string, err error) error {
+	if errors.Is(err, provisioner.ErrServerDown) {
+		l.log.Error("an App's PostgreSQL server is not running", "app", appID, "err", err)
+		return nil
+	}
+	return err
 }
 
 func webImage(m *apppackage.Manifest) apppackage.Image {

@@ -39,7 +39,10 @@ func (c clock) next(now time.Time) time.Time {
 // integrity check and test restore of each destination whose last test is
 // older than TestEvery; and every interval checks that a backup to each
 // destination succeeded within MaxAge, raising or clearing its "no backup
-// for over a day" Alert. It returns when ctx ends.
+// for over a day" Alert, and takes the backups that waited for the
+// internet. It also gives every destination the backup key in force, once an
+// Admin replaced it and whenever one that missed it may be back. It returns
+// when ctx ends.
 func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 	if err := b.ensureStatus(ctx, HubDisk); err != nil {
 		b.log.Error("starting backups", "err", err)
@@ -48,6 +51,7 @@ func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 	defer nightly.Stop()
 	check := time.NewTicker(interval)
 	defer check.Stop()
+	b.synchronizeKeys(ctx, 0)
 	b.checkOverdue(ctx)
 	for {
 		select {
@@ -61,7 +65,11 @@ func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 				b.log.Error("weekly test restore", "err", err)
 			}
 			nightly.Reset(time.Until(b.at.next(time.Now())))
+		case <-b.keyConfirmed:
+			b.synchronizeKeys(ctx, 0)
 		case <-check.C:
+			b.synchronizeKeys(ctx, 10*interval)
+			b.resume(ctx)
 			b.checkOverdue(ctx)
 		}
 	}
@@ -69,7 +77,8 @@ func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 
 // checkOverdue raises the Alert for each destination no backup to which
 // succeeded within MaxAge (counted from when the Hub started backing up
-// there, for a new one), and clears it otherwise.
+// there, for a new one), and clears it otherwise. A backup that waits for
+// the internet is not overdue.
 func (b *Backup) checkOverdue(ctx context.Context) {
 	repos, err := b.repositories(ctx)
 	if err != nil {
@@ -78,13 +87,21 @@ func (b *Backup) checkOverdue(ctx context.Context) {
 	}
 	for _, r := range repos {
 		var age time.Duration
-		err := b.db.QueryRow(ctx, `SELECT (extract(epoch FROM now() - greatest(since, coalesce(last_success_at, since))) * 1e9)::bigint
-			FROM backup_status WHERE repository = $1`, r.name).Scan(&age)
+		var paused bool
+		err := b.db.QueryRow(ctx, `SELECT (extract(epoch FROM now() - greatest(since, coalesce(last_success_at, since))) * 1e9)::bigint, paused_since IS NOT NULL
+			FROM backup_status WHERE repository = $1`, r.name).Scan(&age, &paused)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // not backed up to yet: Run or Take starts it
 		}
 		if err != nil {
 			b.log.Error("checking the last backup", "repository", r.name, "err", err)
+			continue
+		}
+		if age > b.cfg.MaxAge && !paused && b.outOfReach(ctx, r) {
+			b.pause(ctx, r)
+			paused = true
+		}
+		if age > b.cfg.MaxAge && paused {
 			continue
 		}
 		if age > b.cfg.MaxAge {

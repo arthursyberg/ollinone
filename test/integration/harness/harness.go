@@ -71,18 +71,23 @@ type Hub struct {
 	// HomeHost is the Hub's own name on the home network (OLLINONE_HUB_HOSTS).
 	HomeHost string
 
-	project      string
-	image        string
-	tunnelToken  string
-	env          []string
-	files        []string
-	httpAddr     string
-	tunnelAddr   string
-	internalAddr string
+	project             string
+	image               string
+	tunnelToken         string
+	env                 []string
+	files               []string
+	httpAddr, httpsAddr string
+	tunnelAddr          string
+	internalAddr        string
 	// tunnelSetUp says Start completed the Tunnel steps of setup; claim
-	// is the cookie the edge client that verified the Tunnel got.
+	// is the local browser’s setup cookie.
 	tunnelSetUp bool
-	claim       []*http.Cookie
+	legacySetup bool
+	// tunnelOnly says setup chose the Tunnel without Local access.
+	tunnelOnly bool
+	// machine says the Hub runs on a Machine, at addresses that are known.
+	machine bool
+	claim   []*http.Cookie
 }
 
 // Option configures a Hub before it starts.
@@ -97,12 +102,21 @@ type config struct {
 	official  string
 	community string
 	noTunnel  bool
+	// workingSpace is the size of the disk for backups' working space, in MB.
+	workingSpace int
+	noLocal      bool
 }
 
 // WithoutTunnel leaves a fresh Hub at the first step of first-run setup,
 // where its Tunnel is not set up yet, for tests of that setup.
 func WithoutTunnel() Option {
 	return func(c *config) { c.noTunnel = true }
+}
+
+// WithoutLocalAccess has Start choose the Tunnel alone, as every Hub did
+// before Local access: after setup, only edge clients reach the Hub.
+func WithoutLocalAccess() Option {
+	return func(c *config) { c.noLocal = true }
 }
 
 // WithDomain has Start type domain, instead of Domain, in the Tunnel steps
@@ -141,6 +155,12 @@ func WithImage(image string) Option {
 	return func(c *config) { c.image = image }
 }
 
+// WithSmallWorkingSpace gives the Hub's working space for backups a disk of
+// its own, in memory, of this many megabytes.
+func WithSmallWorkingSpace(megabytes int) Option {
+	return func(c *config) { c.workingSpace = megabytes }
+}
+
 // WithHost sets the Hub's own name on the home network (OLLINONE_HUB_HOSTS).
 func WithHost(host string) Option {
 	return func(c *config) { c.host = host }
@@ -158,6 +178,8 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	cfg := &config{host: DefaultHost, domain: Domain, token: TunnelToken("s3cret"), env: map[string]string{
 		"OLLINONE_CLOUDFLARED_IMAGE":    CloudflaredStub(t),
 		"OLLINONE_TUNNEL_CHECK_TIMEOUT": "5s",
+		// No test is running then: Apps update only when one asks for it.
+		"OLLINONE_APP_UPDATES_AT": time.Now().UTC().Add(12 * time.Hour).Format("15:04"),
 	}}
 	for _, o := range opts {
 		o(cfg)
@@ -169,6 +191,8 @@ func Start(t testing.TB, opts ...Option) *Hub {
 
 	h := &Hub{
 		Domain:      cfg.domain,
+		legacySetup: cfg.image != "",
+		tunnelOnly:  cfg.noLocal,
 		Host:        "hub." + cfg.domain,
 		URL:         "https://hub." + cfg.domain,
 		HomeHost:    cfg.host,
@@ -180,15 +204,27 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	if cfg.official != "" || cfg.community != "" {
 		h.files = append(h.files, sourceOverride(t, cfg.official, cfg.community))
 	}
+	if cfg.workingSpace > 0 {
+		f := filepath.Join(t.TempDir(), "working-space.yaml")
+		yaml := fmt.Sprintf("volumes:\n  backup-staging:\n    driver: local\n    driver_opts:\n      type: tmpfs\n      device: tmpfs\n      o: size=%dm,uid=10001,mode=0700\n", cfg.workingSpace)
+		if err := os.WriteFile(f, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.files = append(h.files, f)
+	}
 	h.env = append(os.Environ(),
 		"OLLINONE_HUB_IMAGE="+image,
 		"OLLINONE_DOCKER_GID="+dockerGID(t),
 		"OLLINONE_HUB_HOSTS="+cfg.host,
+		"OLLINONE_HTTPS_PUBLISH=127.0.0.1::443",
 		"OLLINONE_HTTP_PUBLISH=127.0.0.1::80",
 		// A test Hub never reaches OllinOne's real Sources; a test
 		// names its own with WithOfficialSource and WithCommunitySource.
 		"OLLINONE_OFFICIAL_SOURCE=off",
 		"OLLINONE_COMMUNITY_SOURCE=off",
+		// Nor does it look for the real internet; WithInternet has it look
+		// for a test's own.
+		"OLLINONE_INTERNET_CHECK=off",
 	)
 	for k, v := range cfg.env {
 		h.env = append(h.env, k+"="+v)
@@ -220,17 +256,26 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	return h
 }
 
-// setUpTunnel takes a fresh Hub through the Tunnel steps of first-run
-// setup: the token and domain at the Core's address from home, then the
-// browser carried over to the Hub's address through the Tunnel.
+// setUpTunnel opts into both routes. Historical upgrade fixtures run their
+// own older image and still need the original setup sequence.
 func (h *Hub) setUpTunnel(t testing.TB) {
 	t.Helper()
-	home := h.Home(t).WithTimeout(time.Minute)
+	var home *Client
+	host := h.HomeHost
+	body := map[string]any{"token": h.tunnelToken}
+	if h.legacySetup {
+		home = h.Home(t)
+		host = h.Host
+	} else {
+		home = h.Local(t)
+		body["local"] = !h.tunnelOnly
+	}
+	home = home.WithTimeout(time.Minute)
 	for _, step := range []struct {
 		path string
-		body map[string]string
+		body any
 	}{
-		{"/api/v1/setup/tunnel", map[string]string{"token": h.tunnelToken}},
+		{"/api/v1/setup/tunnel", body},
 		{"/api/v1/setup/domain", map[string]string{"domain": h.Domain}},
 	} {
 		if r := home.Post(step.path, step.body); r.StatusCode != http.StatusOK {
@@ -244,26 +289,42 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 	var link struct{ URL string }
 	r.JSON(t, &link)
 	u, err := url.Parse(link.URL)
-	if err != nil || u.Host != h.Host {
-		t.Fatalf("the setup link %q does not lead to %s", link.URL, h.Host)
+	if err != nil || u.Host != host {
+		t.Fatalf("the setup link %q does not lead to %s", link.URL, host)
 	}
-	edge := h.Client(t)
-	if r := edge.Post("/api/v1/setup/claim", map[string]string{"token": u.Query().Get("token")}); r.StatusCode != http.StatusOK {
-		t.Fatalf("arriving through the Tunnel: %s %s", r.Status, r.Body)
+	if h.legacySetup {
+		home = h.Client(t)
+	} else if !h.tunnelOnly {
+		// Both routes serve this host. Use local TLS for setup and the issuer's
+		// origin for the browser’s host-only session and OIDC binding cookies.
+		home.base = h.URL
 	}
-	h.claim = edge.Cookies()
+	if r := home.Post("/api/v1/setup/claim", map[string]string{"token": u.Query().Get("token")}); r.StatusCode != http.StatusOK {
+		t.Fatalf("claiming setup: %s %s", r.Status, r.Body)
+	}
+	h.claim = home.Cookies()
 	h.tunnelSetUp = true
 }
 
-// SetupClient returns an edge client holding the cookie of the browser
-// that verified the Tunnel during setup: the only one that may create the
-// first Admin or start a Hub Restore.
+// SetupClient holds the local claim for creating the first Admin or restoring.
 func (h *Hub) SetupClient(t testing.TB) *Client {
 	t.Helper()
 	if !h.tunnelSetUp {
-		t.Fatal("this Hub's Tunnel was not set up by Start")
+		local := h.Local(t)
+		if r := local.Post("/api/v1/setup/local", nil); r.StatusCode != 200 {
+			t.Fatalf("local setup: %s %s", r.Status, r.Body)
+		}
+		return local
 	}
-	c := h.Client(t)
+	var c *Client
+	if h.legacySetup {
+		c = h.Client(t)
+	} else {
+		c = h.Local(t)
+		if !h.tunnelOnly {
+			c.base = h.URL
+		}
+	}
 	c.SetCookies(h.claim)
 	return c
 }
@@ -287,7 +348,7 @@ func (h *Hub) PublishTunnelPort(t testing.TB) {
 func tunnelPortOverride(t testing.TB) string {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "tunnel-port.yaml")
-	yaml := "services:\n  caddy:\n    ports:\n      - \"127.0.0.1::8081\"\n      - \"127.0.0.1::8082\"\n"
+	yaml := "services:\n  hub:\n    environment:\n      - HUBTEST_ACME\n      - HUBTEST_PUSH\n      - HUBTEST_DELETION_WINDOW\n      - OLLINONE_USER_DELETION_GRACE\n  caddy:\n    ports:\n      - \"127.0.0.1::8081\"\n      - \"127.0.0.1::8082\"\n"
 	if err := os.WriteFile(f, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -443,10 +504,13 @@ func (h *Hub) compose(args ...string) (string, error) {
 // discoverPorts finds Caddy's random host ports. They change whenever the
 // Caddy container restarts, so it runs on every readiness check.
 func (h *Hub) discoverPorts() error {
+	if h.machine {
+		return nil
+	}
 	for _, p := range []struct {
 		container string
 		addr      *string
-	}{{"80", &h.httpAddr}, {"8081", &h.tunnelAddr}, {"8082", &h.internalAddr}} {
+	}{{"80", &h.httpAddr}, {"443", &h.httpsAddr}, {"8081", &h.tunnelAddr}, {"8082", &h.internalAddr}} {
 		out, err := h.compose("port", "caddy", p.container)
 		addr := strings.TrimSpace(out)
 		if err != nil || addr == "" || strings.HasSuffix(addr, ":0") {
@@ -509,7 +573,7 @@ func buildImage(tag string) error {
 		}
 	}
 	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
-	if err := run(root, env, "go", "build", "-trimpath", "-o", ".build/hub", "./cmd/hub"); err != nil {
+	if err := run(root, env, "go", "build", "-tags=hubtest", "-trimpath", "-o", ".build/hub", "./cmd/hub"); err != nil {
 		return err
 	}
 	return run(root, nil, "docker", "build", "--quiet", "--target", "hub-prebuilt",
@@ -521,6 +585,7 @@ func buildImage(tag string) error {
 func Cleanup() {
 	cleanupFixtures()
 	cleanupCloudflared()
+	cleanupCoreFiles()
 	if builtHere {
 		_ = exec.Command("docker", "image", "rm", "--force", imageName).Run()
 	}
@@ -551,6 +616,8 @@ func sourceOverride(t testing.TB, official, community string) string {
 		if src.dir == "" {
 			continue
 		}
+		pub := trustFixture(t, src.dir, src.name)
+		fmt.Fprintf(&env, "      %s_KEY: %q\n", src.variable, pub)
 		mounted := "/run/ollinone/test-sources/" + src.name
 		fmt.Fprintf(&env, "      %s: %s\n", src.variable, mounted)
 		fmt.Fprintf(&vols, "      - %q\n", src.dir+":"+mounted+":ro")

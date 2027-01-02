@@ -1,13 +1,14 @@
 import { Cloud, HardDrive, type LucideIcon, Network, Plus, Usb } from "lucide-react";
 import * as React from "react";
 
-import { api, type Backup, type Backups, type Destination, type DestinationKind } from "@/api";
+import { api, type AppRetention, type Backup, type Backups, type Destination, type DestinationKind, type Omission, omittedBy } from "@/api";
 import { Ago } from "@/components/ago";
 import { BucketFields, ExternalFields, externalKinds } from "@/components/destination-fields";
 import { ConfirmButton } from "@/components/dialog";
 import { LoadedView } from "@/components/loaded-view";
 import { RecoveryKitPrompt } from "@/components/prompt-card";
 import { PageHeader, SectionHeading } from "@/components/page-header";
+import { RetentionList } from "@/components/retention";
 import { StatusDot, type Tone, toneOf } from "@/components/status-dot";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,8 @@ import { Select } from "@/components/ui/select";
 import { Working } from "@/components/working";
 import { backupGlance, testRestoreGlance, testRestoreSummary } from "@/lib/backup-status";
 import { when } from "@/lib/format";
+import { olderKitText } from "@/lib/older-kits";
+import { omittedText } from "@/lib/retention";
 import { useAction } from "@/lib/use-action";
 import { useFormFocus } from "@/lib/use-form-focus";
 import { useLoad } from "@/lib/use-load";
@@ -26,17 +29,19 @@ interface BackupsData {
   backups: Backups;
   destinations: Destination[];
   filesystems: string[];
+  retention: AppRetention[];
   /** App names by id, Uninstalled Apps whose data is kept included. */
   names: Map<string, string>;
   kitOutdated: boolean;
 }
 
 async function loadBackups(): Promise<BackupsData> {
-  const [backups, { apps }, { keptData }, dests, kit] = await Promise.all([
+  const [backups, { apps }, { keptData }, dests, { retention }, kit] = await Promise.all([
     api.backups(),
     api.allApps(),
     api.keptData(),
     api.destinations(),
+    api.retention(),
     // The Recovery Kit prompt is a nudge: the screen works without it.
     api.recoveryKit().catch(() => null),
   ]);
@@ -47,6 +52,7 @@ async function loadBackups(): Promise<BackupsData> {
     backups,
     destinations: dests.destinations,
     filesystems: dests.filesystems,
+    retention,
     names,
     kitOutdated: !!kit && !kit.backupKeySaved && !!kit.backupKey,
   };
@@ -83,7 +89,7 @@ export function BackupsPage() {
         lede="Every night the Hub backs up all Apps' data and its own state, encrypted, to its own disk and to every place below."
       />
       <LoadedView value={data} retry={reload}>
-        {(d) => <BackupsBody data={d} feedback={feedback} clear={clear} done={done} />}
+        {(d) => <BackupsBody data={d} feedback={feedback} clear={clear} done={done} reload={reload} />}
       </LoadedView>
     </div>
   );
@@ -94,11 +100,13 @@ function BackupsBody({
   feedback,
   clear,
   done,
+  reload,
 }: {
   data: BackupsData;
   feedback: Feedback;
   clear: () => void;
   done: Done;
+  reload: () => Promise<void>;
 }) {
   const describe = (name: string) => data.destinations.find((d) => d.name === name)?.description ?? name;
   // What the last one said goes first: it would read as what this one did.
@@ -106,7 +114,13 @@ function BackupsBody({
     clear();
     test.setError("");
     await api.takeBackup();
-    await done("now", "Backup taken.");
+    const waiting = (await api.destinations()).destinations.filter((d) => d.pausedSince);
+    await done(
+      "now",
+      waiting.length === 0
+        ? "Backup taken."
+        : `Backup taken. Without internet it did not go to ${waiting.map((d) => d.description).join(" and ")} yet.`,
+    );
   });
   const test = useAction(async () => {
     clear();
@@ -178,11 +192,20 @@ function BackupsBody({
         </ul>
       </section>
 
+      <section aria-labelledby="retention" className="flex flex-col gap-3">
+        <SectionHeading
+          id="retention"
+          title="How long backups are kept"
+          lede="12 months keeps the last backup of each of 7 days, 4 weeks and 12 months. 4 weeks keeps 7 days and 4 weeks. Databases and configuration are always backed up, and kept as long as the App's files."
+        />
+        <RetentionList retention={data.retention} destinations={data.destinations} names={data.names} reload={reload} />
+      </section>
+
       <section aria-labelledby="on-disk" className="flex flex-col gap-3">
         <SectionHeading
           id="on-disk"
           title="Backups on the Hub's disk"
-          lede="Kept: the last backup of each of 7 days, 4 weeks and 12 months."
+          lede="Each can restore the Apps it still holds."
         />
         {data.backups.backups.length === 0 ? (
           <p className="text-muted-foreground">No backups yet.</p>
@@ -259,6 +282,15 @@ function DestinationItem({
           <Glance label="Last backup" tone={toneOf(backup.state)}>
             {backup.state === "never" && "None yet"}
             {backup.state === "ok" && <Ago iso={backup.at} />}
+            {backup.state === "paused" && (
+              <>
+                Waiting for the internet since <Ago iso={backup.at} />
+                <span className="block text-muted-foreground">
+                  The next one is taken by itself once it is back.{" "}
+                  {backup.lastSuccessAt ? <>Last good: <Ago iso={backup.lastSuccessAt} /></> : "No good backup here yet"}
+                </span>
+              </>
+            )}
             {backup.state === "failed" && (
               <>
                 Failed <Ago iso={backup.at} />: {backup.error}
@@ -276,13 +308,28 @@ function DestinationItem({
                 <span className="block text-muted-foreground">{capitalize(sampleName(test.app))} came back intact</span>
               </>
             )}
+            {test.state === "skipped" && (
+              <>
+                Skipped <Ago iso={test.at} />: {test.reason}
+                <span className="block text-muted-foreground">
+                  {test.lastPassedAt ? <>Last passed: <Ago iso={test.lastPassedAt} /></> : "Not tested yet"}
+                </span>
+              </>
+            )}
             {test.state === "failed" && (
               <>
                 Failed <Ago iso={test.at} />: {test.error}
+                {test.skipped && <span className="block text-muted-foreground">Not tested again since: {test.skipped}</span>}
               </>
             )}
           </Glance>
         </dl>
+        {!!d.olderKits?.length && (
+          <Alert>
+            Not synchronized with your new Recovery Kit yet. The backups here open only with {olderKitText(d.olderKits)}: keep that Kit. Once
+            this place is connected, the Hub synchronizes it by itself.
+          </Alert>
+        )}
         {d.name !== "hub-disk" &&
           (editing ? (
             <div ref={focus.form} className="border-t border-border pt-4">
@@ -301,7 +348,9 @@ function DestinationItem({
                 variant="outline"
                 size="sm"
                 title="Stop backing up here?"
-                question={`Backups no longer go to ${d.description}. The backups already there stay.`}
+                question={`Backups no longer go to ${d.description}. The backups already there stay.${
+                  d.olderKits?.length ? ` They open only with ${olderKitText(d.olderKits)}: keep that Kit.` : ""
+                }`}
                 confirmLabel="Stop backing up here"
                 pendingLabel="Stopping…"
                 confirm={async () => {
@@ -501,6 +550,7 @@ function BackupItem({
   done: Done;
 }) {
   const [app, setApp] = React.useState(b.apps[0] ?? "");
+  const [omitted, setOmitted] = React.useState<Omission[]>([]);
   const pickId = React.useId();
   const name = names.get(app) ?? app;
   return (
@@ -517,7 +567,10 @@ function BackupItem({
           <label htmlFor={pickId} className="sr-only">
             App to restore from the backup of {when(b.takenAt)}
           </label>
-          <Select id={pickId} value={app} onChange={(e) => setApp(e.target.value)} className="sm:max-w-64 sm:flex-1">
+          <Select id={pickId} value={app} onChange={(e) => {
+              setApp(e.target.value);
+              setOmitted([]);
+            }} className="sm:max-w-64 sm:flex-1">
             {b.apps.map((id) => (
               <option key={id} value={id}>
                 {names.get(id) ?? id}
@@ -527,11 +580,22 @@ function BackupItem({
           <ConfirmButton
             variant="outline"
             title={`Restore ${name}?`}
-            question={`Its App Data now will be replaced by the backup of ${when(b.takenAt)}.`}
-            confirmLabel={`Restore ${name}`}
+            question={
+              omitted.length > 0
+                ? `${omittedText(omitted)} Everything else will be replaced by the backup of ${when(b.takenAt)}.`
+                : `Its App Data now will be replaced by the backup of ${when(b.takenAt)}.`
+            }
+            confirmLabel={omitted.length > 0 ? "Restore the rest" : `Restore ${name}`}
             pendingLabel="Restoring…"
             confirm={async () => {
-              await api.restoreApp(b.id, app);
+              try {
+                await api.restoreApp(b.id, app, omitted.length > 0);
+              } catch (err) {
+                const left = omittedBy(err);
+                if (!left) throw err;
+                setOmitted(left);
+                return false;
+              }
               await done(b.id, `${name} was restored to the backup of ${when(b.takenAt)}.`);
             }}
           >

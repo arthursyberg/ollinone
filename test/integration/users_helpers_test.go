@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +83,7 @@ type userListing struct {
 
 type signInResponse struct {
 	sessionInfo
+	KitToken    string `json:"kitToken"`
 	RecoveryKit *struct {
 		RecoveryCode string `json:"recoveryCode"`
 	} `json:"recoveryKit"`
@@ -96,13 +99,29 @@ type firstAdmin struct {
 	auth         *authenticator
 }
 
+// logins remembers, per test, the authenticator each User set up and who
+// administers each Hub, so helpers can sign anyone in again: a password
+// alone never does.
+var logins = struct {
+	sync.Mutex
+	authenticators map[string]*authenticator
+	admins         map[*harness.Hub]*harness.Client
+}{authenticators: map[string]*authenticator{}, admins: map[*harness.Hub]*harness.Client{}}
+
+// loginKey names username in the test t belongs to: a User restored onto
+// another Hub keeps their authenticator.
+func loginKey(t *testing.T, username string) string {
+	test, _, _ := strings.Cut(t.Name(), "/")
+	return test + "/" + username
+}
+
 // setUpAdminWithSecondFactor runs first-run setup for username and turns
 // on their second factor.
 func setUpAdminWithSecondFactor(t *testing.T, hub *harness.Hub, username string) *firstAdmin {
 	t.Helper()
 	const password = "a long admin password"
 	c := hub.SetupClient(t)
-	r := c.Post("/api/v1/setup", map[string]string{"username": username, "password": password})
+	r := c.Post("/api/v1/setup", map[string]string{"personalUsername": "personal", "personalPassword": personalPassword, "username": username, "password": password})
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("start setup: %s %s", r.Status, r.Body)
 	}
@@ -113,8 +132,12 @@ func setUpAdminWithSecondFactor(t *testing.T, hub *harness.Hub, username string)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("finish setup: %s %s", r.Status, r.Body)
 	}
-	return &firstAdmin{client: c, password: password, recoveryCode: started.RecoveryKit.RecoveryCode,
+	admin := &firstAdmin{client: c, password: password, recoveryCode: started.RecoveryKit.RecoveryCode,
 		backupKey: started.RecoveryKit.BackupKey, auth: turnOnSecondFactor(t, c)}
+	logins.Lock()
+	logins.admins[hub] = c
+	logins.Unlock()
+	return admin
 }
 
 // turnOnSecondFactor turns on two-factor sign-in for the User signed in
@@ -139,12 +162,26 @@ func turnOnSecondFactor(t *testing.T, c *harness.Client) *authenticator {
 	if r.StatusCode != http.StatusNoContent {
 		t.Fatalf("confirm second factor: %s %s", r.Status, r.Body)
 	}
+	var me sessionInfo
+	c.Get("/api/v1/session").JSON(t, &me)
+	logins.Lock()
+	logins.authenticators[loginKey(t, me.User.Username)] = auth
+	logins.Unlock()
 	return auth
 }
 
-// invite has admin create an invite link and someone join through it,
-// returning their signed-in client.
+// invite has admin create an invite link and someone join through it and
+// set up their authenticator app, returning their signed-in client.
 func invite(t *testing.T, hub *harness.Hub, admin *harness.Client, username, password string) *harness.Client {
+	t.Helper()
+	c := join(t, hub, admin, username, password)
+	turnOnSecondFactor(t, c)
+	return c
+}
+
+// join is invite up to where the Hub asks the new User for a Passkey or an
+// authenticator app.
+func join(t *testing.T, hub *harness.Hub, admin *harness.Client, username, password string) *harness.Client {
 	t.Helper()
 	r := admin.Post("/api/v1/invites", nil)
 	if r.StatusCode != http.StatusCreated {
@@ -180,10 +217,52 @@ func wantStatus(t *testing.T, what string, r *harness.Response, status int) {
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
-// signedInClient signs username in on a new client, without a second factor.
+// signInAs signs username in on c with their password and a code from the
+// authenticator app they set up earlier in the test.
+func signInAs(t *testing.T, c *harness.Client, username, password string) *harness.Response {
+	t.Helper()
+	logins.Lock()
+	auth := logins.authenticators[loginKey(t, username)]
+	logins.Unlock()
+	if auth == nil {
+		t.Fatalf("%s has no authenticator app to sign in with", username)
+	}
+	return signIn(c, map[string]string{"username": username, "password": password, "code": auth.code()})
+}
+
+// signInLink has admin make a sign-in link for username and returns its token.
+func signInLink(t *testing.T, admin *harness.Client, username string) string {
+	t.Helper()
+	r := admin.Post("/api/v1/users/"+username+"/sign-in-link", nil)
+	wantStatus(t, "make a sign-in link for "+username, r, http.StatusCreated)
+	var l linkResponse
+	r.JSON(t, &l)
+	return l.Token
+}
+
+// signedInClient signs username in on a new client. Someone who has no
+// second step yet, as first-run setup leaves the personal User, gets a
+// sign-in link from the Hub's Admin and sets up an authenticator app.
 func signedInClient(t *testing.T, hub *harness.Hub, username, password string) *harness.Client {
 	t.Helper()
 	c := hub.Client(t)
-	wantStatus(t, "sign in as "+username, signIn(c, map[string]string{"username": username, "password": password}), http.StatusOK)
+	body := map[string]string{"username": username, "password": password}
+	r := signIn(c, body)
+	switch errorCode(t, r) {
+	case "second_factor_required":
+		wantStatus(t, "sign in as "+username, signInAs(t, c, username, password), http.StatusOK)
+	case "sign_in_link_required":
+		logins.Lock()
+		admin := logins.admins[hub]
+		logins.Unlock()
+		if admin == nil {
+			t.Fatalf("%s needs a sign-in link, and this Hub has no Admin to make one", username)
+		}
+		body["link"] = signInLink(t, admin, username)
+		wantStatus(t, "sign in as "+username+" with a link", signIn(c, body), http.StatusOK)
+		turnOnSecondFactor(t, c)
+	default:
+		t.Fatalf("sign in as %s with a password alone: %s %s", username, r.Status, r.Body)
+	}
 	return c
 }

@@ -2,7 +2,10 @@ package harness
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -147,6 +150,24 @@ func (c *Client) do(method, url string, body any, header http.Header) *Response 
 
 func (c *Client) send(method, url string, reader io.Reader, header http.Header) *Response {
 	c.t.Helper()
+	r, err := c.try(method, url, reader, header)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", method, url, err)
+	}
+	return r
+}
+
+// TryURL gets an absolute URL, and returns the error if nothing answers. It
+// is for waiting until something is up: while the Hub starts it loads
+// Caddy's config, and a request that arrives at that instant can be dropped
+// (docs/adr/0025). Anything else uses DoURL, for which that is a failure.
+func (c *Client) TryURL(url string) (*Response, error) {
+	c.t.Helper()
+	return c.try(http.MethodGet, url, nil, nil)
+}
+
+func (c *Client) try(method, url string, reader io.Reader, header http.Header) (*Response, error) {
+	c.t.Helper()
 	req, err := http.NewRequest(method, url, reader)
 	if err != nil {
 		c.t.Fatalf("new request: %v", err)
@@ -156,14 +177,14 @@ func (c *Client) send(method, url string, reader io.Reader, header http.Header) 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.t.Fatalf("%s %s: %v", method, url, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		c.t.Fatalf("reading %s %s: %v", method, url, err)
+		return nil, fmt.Errorf("reading the body: %w", err)
 	}
-	return &Response{Response: resp, Body: data}
+	return &Response{Response: resp, Body: data}, nil
 }
 
 // Get is Do("GET", path, nil).
@@ -180,13 +201,72 @@ func (c *Client) Post(path string, body any) *Response {
 
 // Cookies returns the cookies the client holds for the Hub.
 func (c *Client) Cookies() []*http.Cookie {
-	u, _ := url.Parse(c.base)
+	return c.CookiesFor(c.base)
+}
+
+// CookiesFor returns the cookies the client holds for rawURL.
+func (c *Client) CookiesFor(rawURL string) []*http.Cookie {
+	u, _ := url.Parse(rawURL)
 	return c.http.Jar.Cookies(u)
 }
 
 // SetCookies stores cookies for the Hub, for example to replay a
 // signed-out session from another device.
 func (c *Client) SetCookies(cookies []*http.Cookie) {
-	u, _ := url.Parse(c.base)
+	c.SetCookiesFor(c.base, cookies)
+}
+
+// SetCookiesFor stores cookies for rawURL.
+func (c *Client) SetCookiesFor(rawURL string, cookies []*http.Cookie) {
+	u, _ := url.Parse(rawURL)
 	c.http.Jar.SetCookies(u, cookies)
+}
+
+// Local trusts only this Core's public root in an isolated client.
+func (h *Hub) Local(t testing.TB) *Client {
+	t.Helper()
+	r := h.Home(t).Get("/trust/ollinone-hub-root.crt")
+	pool := x509.NewCertPool()
+	if r.StatusCode != 200 || !pool.AppendCertsFromPEM(r.Body) {
+		t.Fatalf("Home Network CA: %s %s", r.Status, r.Body)
+	}
+	// Caddy issues certificates asynchronously after accepting its config.
+	// Wait for a verified TLS handshake without retrying any setup writes.
+	config := &tls.Config{RootCAs: pool}
+	client := h.newClient(t, "https://"+h.HomeHost, &http.Transport{
+		DialContext: h.dial(&h.httpsAddr), TLSClientConfig: config,
+		// As every browser does. When Caddy takes a new config it drops the
+		// first request on an HTTP/1 connection opened before, such as one
+		// left over from the handshakes below; over HTTP/2 it says that the
+		// request was not processed.
+		ForceAttemptHTTP2: true,
+	})
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		resp, err := client.http.Get(client.base + "/api/v1/setup")
+		if err == nil {
+			resp.Body.Close()
+			return client
+		}
+		if time.Now().After(deadline) || !strings.Contains(err.Error(), "tls: internal error") {
+			t.Fatalf("local TLS readiness: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// LocalWithRoot uses the local listener with a test issuer's public root.
+func (h *Hub) LocalWithRoot(t testing.TB, base string, root *x509.Certificate) *Client {
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	return h.newClient(t, base, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: &tls.Config{RootCAs: pool}})
+}
+
+// LocalAt is Local at another of the Hub's addresses, such as hub.URL while
+// Local access serves the Admin's domain at home.
+func (h *Hub) LocalAt(t testing.TB, base string) *Client {
+	t.Helper()
+	c := h.Local(t)
+	c.base = base
+	return c
 }

@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -119,8 +120,8 @@ func New(ctx context.Context, db *pgxpool.Pool, users Users, restrictions Restri
 		AuthMethodPost:        true,
 		GrantTypeRefreshToken: true,
 		SupportedUILocales:    []language.Tag{language.English},
-		SupportedScopes:       []string{"openid", "profile", "offline_access"},
-		SupportedClaims:       []string{"sub", "aud", "exp", "iat", "iss", "auth_time", "nonce", "azp", "at_hash", "name", "preferred_username"},
+		SupportedScopes:       []string{"openid", "profile", "offline_access", configurationScope},
+		SupportedClaims:       []string{"sub", "aud", "exp", "iat", "iss", "auth_time", "nonce", "azp", "at_hash", "name", "preferred_username", "role"},
 	}
 	opts := []op.Option{}
 	if log != nil {
@@ -246,6 +247,17 @@ func (p *Provider) RevokeAll(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// RevokeUser ends every App sign-in of one User, as when the Admin is
+// recovered with the Recovery Kit.
+func (p *Provider) RevokeUser(ctx context.Context, tx pgx.Tx, userID int64) error {
+	for _, table := range []string{"oidc_access_tokens", "oidc_refresh_tokens", "oidc_auth_requests"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID); err != nil {
+			return fmt.Errorf("oidcprovider: %w", err)
+		}
+	}
+	return nil
+}
+
 // loginURL is where an authorization request sends the browser, followed
 // by the request's id.
 func (p *Provider) loginURL() string { return *p.hubURL.Load() + SignInPath + "?request=" }
@@ -348,8 +360,9 @@ func (p *Provider) Unregister(ctx context.Context, appID string) error {
 // SignInPurpose is what a waiting sign-in request is for, for the Hub's
 // sign-in page to say.
 type SignInPurpose struct {
-	AppID   string
-	AppName string
+	AppID         string
+	AppName       string
+	Configuration bool
 }
 
 // PurposeOf returns what the sign-in request id is for. binding is the value
@@ -360,7 +373,7 @@ func (p *Provider) PurposeOf(ctx context.Context, id, binding string) (SignInPur
 	if err != nil {
 		return SignInPurpose{}, err
 	}
-	return SignInPurpose{AppID: a.appID, AppName: a.appName}, nil
+	return SignInPurpose{AppID: a.appID, AppName: a.appName, Configuration: slices.Contains(a.scopes, configurationScope)}, nil
 }
 
 // Approve records that the sign-in request id is for u, who is signed in
@@ -377,7 +390,7 @@ func (p *Provider) Approve(ctx context.Context, id, binding string, u identity.U
 	if err != nil {
 		return "", err
 	}
-	if err := p.store.checkAllowed(ctx, p.store.db, a.appID, u.ID); err != nil {
+	if err := p.store.checkAllowed(ctx, p.store.db, a.appID, u.ID, a.scopes); err != nil {
 		return "", err
 	}
 	tag, err := p.store.db.Exec(ctx, `UPDATE oidc_auth_requests SET user_id = $2, auth_time = now()
