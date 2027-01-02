@@ -607,6 +607,10 @@ export const api = {
   alerts: () => call<{ alerts: Alert[]; history: Alert[] }>("GET", "/alerts"),
   respondAlert: (id: number, action: "acknowledge" | "snooze") =>
     call<void>("POST", `/alerts/${action}`, { id }),
+  /** The key to subscribe this browser with, and whether Critical Alerts are pushed to it. */
+  push: () => call<{ publicKey: string; registered: boolean }>("GET", "/push"),
+  registerPush: (subscription: PushSubscriptionJSON) => call<void>("PUT", "/push", subscription),
+  unregisterPush: () => call<void>("DELETE", "/push"),
   internet: () => call<Connection>("GET", "/internet"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
   setLocalAccess: (local: boolean) => call<Tunnel>("PUT", "/tunnel/local", { local }),

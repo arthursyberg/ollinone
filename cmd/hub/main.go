@@ -36,6 +36,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
+	"github.com/arthursyberg/OllinOne/internal/push"
 	"github.com/arthursyberg/OllinOne/internal/restrictions"
 	"github.com/arthursyberg/OllinOne/internal/router"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
@@ -140,6 +141,8 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	sec := secrets.NewStore(db, box)
+	pages := push.New(push.Config{DB: db, Secrets: sec, Home: home, Log: log,
+		Online: func() bool { return online.Online(ctx) }})
 	volumes, err := provisioner.NewDockerVolumes(cfg.Instance)
 	if err != nil {
 		return err
@@ -211,6 +214,9 @@ func run(log *slog.Logger) error {
 			if err := tun.Adopt(ctx, replace); err != nil {
 				return err
 			}
+		}
+		if err := pages.ForgetBrowsers(ctx); err != nil {
+			return err
 		}
 	}
 	domain, err := tun.Domain(ctx)
@@ -291,6 +297,7 @@ func run(log *slog.Logger) error {
 		Lifecycle:           apps,
 		Notices:             notify,
 		Alerts:              problems,
+		Push:                pages,
 		Backup:              backups,
 		AppUpdates:          appUpdates,
 		Home:                home,
@@ -349,10 +356,13 @@ func run(log *slog.Logger) error {
 		if st.Online {
 			log.Info("the internet is back")
 			shop.Resume()
+			pages.Resume(ctx)
 		} else {
 			log.Warn("no internet connection: remote backups and the Shop are paused")
 		}
 	})
+	// Push Critical Alerts to the Admin's browsers.
+	go pages.Run(ctx, cfg.CheckInterval, problems.Raised())
 	// Watch Apps' health and the data disk's free space, raising Alerts.
 	go apps.Watch(ctx, cfg.CheckInterval, problems)
 	// Watch the Tunnel: an Alert, and Tunnel Repair, once it stays down.

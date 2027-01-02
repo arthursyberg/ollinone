@@ -1,6 +1,8 @@
 import * as React from "react";
 
 import { api, type Alert } from "@/api";
+import { syncPush } from "@/lib/push";
+import { thisBrowser } from "@/lib/push-browser";
 import { managesHub, useUser } from "@/session";
 
 interface AlertsValue {
@@ -44,6 +46,10 @@ export function AlertsProvider({ children }: { children: React.ReactNode }) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [canSee, reload]);
+  React.useEffect(() => {
+    // The Alerts page shows what goes wrong with it.
+    if (canSee) syncPush(thisBrowser, api).catch(() => {});
+  }, [canSee]);
   const value = React.useMemo(() => ({ alerts: data?.alerts ?? null, history: data?.history ?? [], reload }), [data, reload]);
   return <AlertsContext.Provider value={value}>{children}</AlertsContext.Provider>;
 }

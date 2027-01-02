@@ -33,6 +33,16 @@ func (s *Service) ListSessions(ctx context.Context, u User, current string) ([]S
 	})
 }
 
+// SessionID returns the id of the session with this token, or ErrNoSession.
+func (s *Service) SessionID(ctx context.Context, token string) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(ctx, `SELECT id FROM sessions WHERE token_hash = $1`, tokenHash(token)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNoSession
+	}
+	return id, err
+}
+
 // RevokeSession signs u out of one of their sessions.
 func (s *Service) RevokeSession(ctx context.Context, u User, id int64) error {
 	tag, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND id = $2`, u.ID, id)
