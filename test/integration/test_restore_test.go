@@ -63,9 +63,11 @@ func watchRunners(t *testing.T, hub *harness.Hub, do func()) []string {
 	return out
 }
 
-// dataPacks lists the files of the restic repository at dir on the Core
-// that hold backed up files' contents, and not its structure.
-func dataPacks(t *testing.T, hub *harness.Hub, dir string) []string {
+// damageData returns shell commands, for the folder of the restic repository
+// at dir on the Core, that damage every piece of backed up files' contents and
+// none of its structure. One file of a repository may hold pieces of several
+// Apps.
+func damageData(t *testing.T, hub *harness.Hub, dir string) string {
 	t.Helper()
 	p := hub.Project()
 	out, err := exec.Command("docker", "run", "--rm", "--label", "ollinone.instance="+p, "--volume", dir+":/repo:ro",
@@ -75,27 +77,33 @@ func dataPacks(t *testing.T, hub *harness.Hub, dir string) []string {
 	if err != nil {
 		t.Fatalf("reading the repository's index: %v %s", err, stderrOf(err))
 	}
-	var packs []string
+	var damage strings.Builder
 	for in := json.NewDecoder(strings.NewReader(string(out))); in.More(); {
 		var index struct {
 			Packs []struct {
 				ID    string
-				Blobs []struct{ Type string }
+				Blobs []struct {
+					Type   string
+					Offset int64
+				}
 			}
 		}
 		if err := in.Decode(&index); err != nil {
 			t.Fatal(err)
 		}
 		for _, pack := range index.Packs {
-			if len(pack.Blobs) > 0 && pack.Blobs[0].Type == "data" {
-				packs = append(packs, "data/"+pack.ID[:2]+"/"+pack.ID)
+			for _, blob := range pack.Blobs {
+				if blob.Type == "data" {
+					file := "data/" + pack.ID[:2] + "/" + pack.ID
+					fmt.Fprintf(&damage, "chmod u+w %s\ndd if=/dev/urandom of=%s bs=1 count=16 seek=%d conv=notrunc 2>/dev/null\n", file, file, blob.Offset)
+				}
 			}
 		}
 	}
-	if len(packs) == 0 {
+	if damage.Len() == 0 {
 		t.Fatal("the repository holds no data")
 	}
-	return packs
+	return damage.String()
 }
 
 func TestEachDestinationIsTestRestoredInTurnWithinItsSpace(t *testing.T) {
@@ -217,9 +225,8 @@ func TestEachDestinationIsTestRestoredInTurnWithinItsSpace(t *testing.T) {
 
 	// Data damaged on the drive, which restic's check of the structure does
 	// not see, is Critical.
-	packs := dataPacks(t, hub, drive+"/ollinone-backups")
-	onHost(t, hub.Project(), drive, "cp -a /dest/ollinone-backups/data /dest/good && cd /dest/ollinone-backups && for f in "+
-		strings.Join(packs, " ")+"; do chmod u+w $f; dd if=/dev/urandom of=$f bs=16 count=1 conv=notrunc 2>/dev/null; done")
+	onHost(t, hub.Project(), drive, "set -e\ncp -a /dest/ollinone-backups/data /dest/good\ncd /dest/ollinone-backups\n"+
+		damageData(t, hub, drive+"/ollinone-backups"))
 	bad := test("external", otherID)
 	if bad.OK || bad.Error == "" || strings.Contains(bad.Error, "integrity check") {
 		t.Fatalf("a test of damaged data = %+v", bad)
