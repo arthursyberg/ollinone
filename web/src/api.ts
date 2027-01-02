@@ -446,8 +446,8 @@ export interface AppStatus extends InstalledApp {
   rollback: AppRollback | null;
 }
 
-// AppUpdate is a newer version of an installed App, waiting for an
-// Admin's approval.
+// AppUpdate is a newer version of an installed App. The Hub installs it at
+// night, unless that is turned off or it waits for an Admin.
 export interface AppUpdate {
   appId: string;
   name: string;
@@ -457,6 +457,8 @@ export interface AppUpdate {
   source: string;
   /** What to expect when backing the App up keeps it shut for long. */
   warning?: string;
+  /** Why the Hub does not install it by itself, if so. */
+  waits?: string;
 }
 
 // AppRollback is what rolling an App's last update back returns it to.
@@ -639,7 +641,9 @@ export const api = {
   approveAppSignIn: (request: string) => call<{ redirect: string }>("POST", "/app-sign-in", { request }),
   install: (appId: string, release: string, settings: SettingValues = {}) =>
     call<{ app: InstalledApp }>("POST", "/apps", { appId, release, settings }),
-  appUpdates: () => call<{ updates: AppUpdate[] }>("GET", "/apps/updates"),
+  appUpdates: () => call<{ updates: AppUpdate[]; automatic: boolean }>("GET", "/apps/updates"),
+  setAutomaticAppUpdates: (automatic: boolean) =>
+    call<{ automatic: boolean }>("PUT", "/apps/updates/automatic", { automatic }),
   updateApp: (id: string, version: string) =>
     call<{ app: InstalledApp; backup: string }>("POST", `/apps/${encodeURIComponent(id)}/update`, { version }),
   rollBackApp: (id: string) => call<{ app: InstalledApp }>("POST", `/apps/${encodeURIComponent(id)}/rollback`),

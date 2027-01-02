@@ -113,6 +113,10 @@ _Avoid_: Bundle, manifest, recipe
 The time an **App** is shut to everyone while the **Hub** updates it, rolls it back, restores a backup to it or replaces its passwords. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; an update that fails, or that the **Hub** stopped during, is rolled back by the **Hub** itself, and if that fails too the **Hold** lasts until the **App Data** is brought back from its **Recovery Point**. A restore that the **Hub** stopped during is done again.
 _Avoid_: Maintenance mode, maintenance gate, lock, downtime
 
+**Automatic Update**:
+The **Hub** moving an **App** to the newest version its **Source** lists, at night and without being asked. On unless the **Admin** turns it off for all **Apps**. A version that asks for more than the one installed, or that was rolled back before, waits for the **Admin**.
+_Avoid_: Auto-update, unattended upgrade, background update
+
 **Recovery Point**:
 The backup of all of an **App**'s **App Data** that the **Hub** takes during the **Hold** just before it updates the **App**. Together with the earlier version's **App Package**, it is what a rollback returns to, and it is kept until the **App**'s next update has its own.
 _Avoid_: Snapshot, restore point, pre-update backup

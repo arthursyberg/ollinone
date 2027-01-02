@@ -174,7 +174,7 @@ type updatesBody struct {
 
 type alertsBody struct {
 	Alerts []struct {
-		Kind, Subject, Message string
+		Kind, Subject, Message, Severity string
 	} `json:"alerts"`
 }
 
@@ -243,7 +243,7 @@ func TestTheCoreUpdatesItselfAndRollsBackAReleaseThatFailsToStart(t *testing.T) 
 
 	// The rollback shows in the Alerts list...
 	a := waitForAlerts(t, admin, func(a alertsBody) bool { return len(a.Alerts) > 0 })
-	if len(a.Alerts) != 1 || a.Alerts[0].Kind != "update_rolled_back" || a.Alerts[0].Subject != "1.1.0" ||
+	if len(a.Alerts) != 1 || a.Alerts[0].Kind != "update_rolled_back" || a.Alerts[0].Severity != "critical" || a.Alerts[0].Subject != "1.1.0" ||
 		!strings.Contains(a.Alerts[0].Message, "1.0.0") {
 		t.Fatalf("alerts after the rollback: %+v", a)
 	}
