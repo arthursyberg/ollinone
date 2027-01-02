@@ -21,7 +21,7 @@ A numbered version of everything a **Core** runs besides Debian: the **Hub** and
 _Avoid_: Version bundle, platform version, Core version
 
 **Alert**:
-A problem with a **Hub** that an **Admin** should know about, such as an **App** that keeps failing its health check, a nearly full disk or a failed backup. Every **Alert** sits in one list in the **Hub**, and stays there until the problem is gone; the **Hub** sends no email.
+A problem with a **Hub** that an **Admin** should know about, such as an **App** that keeps failing its health check, a nearly full disk or a failed backup. A Warning can be snoozed for an hour. A Critical Alert keeps a banner until the problem clears. An acknowledgement stops repeats while leaving the cause visible. A change of severity needs a new acknowledgement. The **Hub** records recoveries as Info in the Alert history.
 _Avoid_: Notification, warning, incident
 
 **Home Network**:

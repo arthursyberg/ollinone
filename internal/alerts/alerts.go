@@ -52,18 +52,27 @@ const (
 	TunnelDown Kind = "tunnel_down"
 )
 
-// Alert is one open problem.
+type Severity string
+
+const (
+	Info     Severity = "info"
+	Warning  Severity = "warning"
+	Critical Severity = "critical"
+)
+
+// Alert is an open problem or its resolution in History.
 type Alert struct {
 	Acknowledged bool
 	SnoozedUntil *time.Time
-	ID           int64
-	Severity     Severity
-	Kind         Kind
-	Subject      string
+	// ID survives repeated observations until severity changes or the problem clears.
+	ID       int64
+	Severity Severity
+	Kind     Kind
+	Subject  string
 	// Message tells an Admin what is wrong, in plain words.
 	Message string
 	// RaisedAt is when the problem was first seen; UpdatedAt when it was
-	// last raised again.
+	// last observed or resolved.
 	RaisedAt  time.Time
 	UpdatedAt time.Time
 }
@@ -86,12 +95,12 @@ func (a *Alerts) Raise(ctx context.Context, kind Kind, subject, message string) 
 }
 
 func (a *Alerts) raise(ctx context.Context, kind Kind, subject, message string, severity Severity) error {
-	_, err := a.db.Exec(ctx, `INSERT INTO alerts (kind, subject, message,severity) VALUES ($1, $2, $3,$4)
+	_, err := a.db.Exec(ctx, `INSERT INTO alerts (kind, subject, message, severity) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (kind, subject) DO UPDATE SET
-    occurrences = alerts.occurrences + 1,
-    severity = CASE WHEN alerts.kind = 'backup_failed' AND alerts.occurrences >= 2
-                    THEN 'critical' ELSE EXCLUDED.severity END,
-    message = EXCLUDED.message, updated_at = now()`,
+			occurrences = alerts.occurrences + 1,
+			severity = CASE WHEN alerts.kind = 'backup_failed' AND alerts.occurrences >= 2
+			                 THEN 'critical' ELSE EXCLUDED.severity END,
+			message = EXCLUDED.message, updated_at = now()`,
 		kind, subject, message, severity)
 	return err
 }
@@ -114,7 +123,8 @@ func (a *Alerts) ClearAllBut(ctx context.Context, kind Kind, keep []string) erro
 
 // List returns the open Alerts, oldest first.
 func (a *Alerts) List(ctx context.Context) ([]Alert, error) {
-	rows, err := a.db.Query(ctx, `SELECT acknowledged,CASE WHEN snoozed_until > now() THEN snoozed_until END,id,severity,kind, subject, message, raised_at, updated_at FROM alerts
+	rows, err := a.db.Query(ctx, `SELECT acknowledged, CASE WHEN snoozed_until > now() THEN snoozed_until END,
+		id, severity, kind, subject, message, raised_at, updated_at FROM alerts
 		ORDER BY raised_at, kind, subject`)
 	if err != nil {
 		return nil, err
@@ -124,7 +134,8 @@ func (a *Alerts) List(ctx context.Context) ([]Alert, error) {
 
 // History lists recent recoveries without interrupting the Admin.
 func (a *Alerts) History(ctx context.Context) ([]Alert, error) {
-	rows, err := a.db.Query(ctx, `SELECT false,NULL::timestamptz,id,'info',kind,subject,message,raised_at,resolved_at FROM alert_history ORDER BY resolved_at DESC,id DESC LIMIT 100`)
+	rows, err := a.db.Query(ctx, `SELECT false, NULL::timestamptz, id, 'info', kind, subject, message, raised_at, resolved_at
+		FROM alert_history ORDER BY resolved_at DESC, id DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +154,7 @@ func (a *Alerts) Respond(ctx context.Context, id int64, snooze bool) (bool, erro
 	query := `UPDATE alerts SET acknowledged=true, snoozed_until=NULL WHERE id=$1`
 	if snooze {
 		query = `UPDATE alerts SET snoozed_until=now()+interval '1 hour'
- WHERE id=$1 AND severity='warning' AND NOT acknowledged`
+			WHERE id=$1 AND severity='warning' AND NOT acknowledged`
 	}
 	result, err := a.db.Exec(ctx, query, id)
 	return result.RowsAffected() == 1, err

@@ -41,13 +41,6 @@ func (u DiskUsage) PercentFull() float64 {
 	return 100 * float64(u.Used) / float64(u.Used+u.Free)
 }
 
-type Severity string
-
-const (
-	Warning  Severity = "warning"
-	Critical Severity = "critical"
-)
-
 // Severity allows earlier warnings, never later than 80%.
 func (u DiskUsage) Severity(threshold float64) Severity {
 	full := u.PercentFull()
