@@ -35,7 +35,7 @@ type PendingKit struct {
 func (s *Service) StartRecovery(ctx context.Context, code, password string) (PendingKit, error) {
 	// Checked before the slow password hash, so only the Kit's holder can
 	// make the Hub work for it.
-	if _, err := soleAdminWithCode(ctx, s.db, code, ""); err != nil {
+	if _, err := soleAdminWithCode(ctx, s.db, code, false); err != nil {
 		return PendingKit{}, err
 	}
 	if err := validatePassword(password); err != nil {
@@ -47,7 +47,7 @@ func (s *Service) StartRecovery(ctx context.Context, code, password string) (Pen
 	}
 	var p PendingKit
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		u, err := soleAdminWithCode(ctx, tx, code, " FOR UPDATE")
+		u, err := soleAdminWithCode(ctx, tx, code, true)
 		if err != nil {
 			return err
 		}
@@ -121,9 +121,13 @@ func (s *Service) CompleteNewKit(ctx context.Context, u User, token, typed strin
 }
 
 // soleAdminWithCode returns the Hub's one Admin if code is the Recovery
-// Kit's. lock is " FOR UPDATE" to hold both rows, the User's first as
-// everywhere else.
-func soleAdminWithCode(ctx context.Context, db querier, code, lock string) (User, error) {
+// Kit's. With forUpdate the transaction db locks both rows, the User's first
+// as everywhere else.
+func soleAdminWithCode(ctx context.Context, db querier, code string, forUpdate bool) (User, error) {
+	lock := ""
+	if forUpdate {
+		lock = " FOR UPDATE"
+	}
 	rows, err := db.Query(ctx, `SELECT id, username, role, NOT dedicated_admin FROM users
 		WHERE role = 'admin' AND deleted_at IS NULL ORDER BY id`+lock)
 	if err != nil {

@@ -1,5 +1,5 @@
--- Apps held behind the maintenance gate while they are updated or rolled
--- back. The hold outlives the Hub: an App it was changing when the Hub
+-- Apps on Hold while they are updated or rolled
+-- back. The Hold outlives the Hub: an App it was changing when the Hub
 -- stopped stays shut until its recovery point is restored.
 CREATE TABLE app_holds (
     app_id            text PRIMARY KEY REFERENCES apps (id) ON DELETE CASCADE,

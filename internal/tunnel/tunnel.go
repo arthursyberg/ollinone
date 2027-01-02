@@ -483,7 +483,7 @@ func (s *Service) StartLocal(ctx context.Context) (string, error) {
 	return claim, nil
 }
 
-// LocalAccess reports whether local access continues after first-run setup.
+// LocalAccess reports whether Local access continues after first-run setup.
 func (s *Service) LocalAccess(ctx context.Context) (bool, error) {
 	var enabled bool
 	err := s.cfg.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tunnel WHERE local_access)`).Scan(&enabled)

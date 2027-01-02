@@ -228,6 +228,9 @@ func run(log *slog.Logger) error {
 		HubName:       cfg.HubName,
 		TunnelDomain:  domain,
 		Notices:       notify,
+		RestoreKept: func(ctx context.Context, backupID, appID string, through backup.RestoreFunc) error {
+			return backups.RestoreThrough(ctx, backupID, appID, through)
+		},
 	}, db, shop, data, sec, rt, oidc, log)
 	if err != nil {
 		return err

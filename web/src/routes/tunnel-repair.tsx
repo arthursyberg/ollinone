@@ -210,11 +210,11 @@ function StartRepair() {
         <FormFooter error={repair.error} pending={repair.pending} label="Connect the new tunnel" pendingLabel="Connecting…">
           {local && hubUrl ? (
             <p className="text-center text-sm text-muted-foreground">
-              Home Network access is on: at home, <a className="underline" href={hubUrl}>open your Hub</a>.
+              Local access is on: at home, <a className="underline" href={hubUrl}>open your Hub</a>.
             </p>
           ) : (
             <Button type="button" variant="secondary" size="lg" className="w-full" disabled={repair.pending} onClick={() => setAtHome(true)}>
-              Use Home Network access
+              Use Local access
             </Button>
           )}
         </FormFooter>
@@ -241,7 +241,7 @@ function RecoveryCodeField() {
   );
 }
 
-/** RepairLocal turns on Home Network access, for a Hub whose Tunnel cannot be repaired now. */
+/** RepairLocal turns on Local access, for a Hub whose Tunnel cannot be repaired now. */
 function RepairLocal({ onBack }: { onBack: () => void }) {
   const [done, setDone] = React.useState<LocalRepaired | null>(null);
   const repair = useAction(async (code: string) => setDone(await api.repairLocal(code)));
@@ -250,7 +250,7 @@ function RepairLocal({ onBack }: { onBack: () => void }) {
       <FlowScreen
         icon={CheckCircle2}
         kicker="Repair at home"
-        title="Home Network access is on"
+        title="Local access is on"
         lede="Your Hub and its Apps keep their addresses, and everyone stays signed in. Two things are left to do at home."
       >
         <ol className="list-decimal space-y-3 pl-5 text-[15px] [overflow-wrap:anywhere]">
@@ -278,7 +278,7 @@ function RepairLocal({ onBack }: { onBack: () => void }) {
       icon={House}
       kicker="Repair at home"
       title="Reach your Hub at home"
-      lede="Turn on Home Network access with the recovery code from your Recovery Kit. It needs no internet and no Cloudflare. Your Tunnel stays as it is, and you can repair it later."
+      lede="Turn on Local access with the recovery code from your Recovery Kit. It needs no internet and no Cloudflare. Your Tunnel stays as it is, and you can repair it later."
     >
       <form
         className="flex flex-1 flex-col gap-4"
@@ -288,11 +288,11 @@ function RepairLocal({ onBack }: { onBack: () => void }) {
         }}
       >
         <RecoveryCodeField />
-        {repair.pending && <Working>Starting Home Network access.</Working>}
+        {repair.pending && <Working>Starting Local access.</Working>}
         <FormFooter
           error={repair.error}
           pending={repair.pending}
-          label="Turn on Home Network access"
+          label="Turn on Local access"
           pendingLabel="Turning on…"
           onBack={repair.pending ? undefined : onBack}
         />

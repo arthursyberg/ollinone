@@ -284,7 +284,7 @@ function TokenStep({
         </>}
         <h2 className="font-display text-xl font-bold">Connect your Tunnel</h2>
         <p>For remote access, use a Cloudflare account and your own domain. No DNS API key is needed.</p>
-        <label className="flex gap-2"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} />Also keep Home Network access</label>
+        <label className="flex gap-2"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} />Also keep Local access</label>
         <TunnelTokenField required readOnly={connect.pending} />
         <TokenGuide />
         <CloudflareCosts />
@@ -377,7 +377,7 @@ function RoutesStep({
         <RouteList routes={status.routes ?? []} />
         <NotConnected status={status} />
         <div className="mt-auto pt-2">
-          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For local access point both names at the Core IP in your router’s local DNS."}</p>
+          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For Local access, point both names at the Core IP in your router’s local DNS."}</p>
           {proceed.error && <Alert variant="destructive">{proceed.error}</Alert>}
           <Button className="w-full" size="lg" disabled={proceed.pending} onClick={() => void proceed.run()}>Continue setup</Button>
         </div>

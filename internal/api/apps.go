@@ -362,6 +362,11 @@ func (s *server) installApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_in_shop", "no Source lists an App with this id")
 	case errors.Is(err, lifecycle.ErrReleaseChanged):
 		writeError(w, http.StatusConflict, "release_changed", "The listing changed. Reload this page and review the new release before installing.")
+	case errors.As(err, new(*lifecycle.UnrecoveredError)):
+		// First: it wraps what failed.
+		s.logError("bringing kept App Data back failed", in.AppID, err)
+		writeError(w, http.StatusBadGateway, "data_not_recovered",
+			"nothing was installed, and the App's kept data stays shut: a change to it did not finish, and it could not be brought back. Try again, restore a backup to it on the Backups page, or Purge it. "+err.Error())
 	case errors.As(err, &refused):
 		writeError(w, http.StatusUnprocessableEntity, "package_refused", err.Error())
 	case errors.As(err, &badSettings):

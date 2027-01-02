@@ -103,6 +103,10 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 		return err
 	}
 
+	if err := b.secrets.Verify(appID, saved); err != nil {
+		return err
+	}
+
 	// Before the App is stopped, each of its databases comes out of the
 	// backup: PostgreSQL's into new databases beside the App's, and Redis's
 	// read to the end, so a backup that cannot be read changes nothing.
@@ -150,7 +154,8 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 		redisDBs = append(redisDBs, rd)
 	}
 
-	return through(ctx, appID, a.DataVersion, func(ctx context.Context) error {
+	from := provisioner.Saved{BackupID: snap.ID, TakenAt: snap.TakenAt, DataVersion: a.DataVersion, Whole: a.covers(current)}
+	return through(ctx, appID, from, func(ctx context.Context) error {
 		if err := b.secrets.Restore(ctx, appID, saved); err != nil {
 			return err
 		}
@@ -180,6 +185,27 @@ func (b *Backup) restoreFrom(ctx context.Context, r repository, snap Snapshot, a
 		}
 		return nil
 	})
+}
+
+// covers reports whether the backup holds every database and storage area of
+// current.
+func (a appContents) covers(current provisioner.AppData) bool {
+	for _, d := range current.Postgres {
+		if !slices.Contains(a.Postgres, d.Name) {
+			return false
+		}
+	}
+	for _, d := range current.Redis {
+		if !slices.Contains(a.Redis, d.Name) {
+			return false
+		}
+	}
+	for _, st := range current.Storage {
+		if !slices.Contains(a.Storage, st.Name) {
+			return false
+		}
+	}
+	return true
 }
 
 // find returns the backup with this id, or the only one it starts.

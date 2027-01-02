@@ -14,7 +14,7 @@ import (
 )
 
 // Setup writes are restricted to the local HTTPS door by coreDoor.
-// Admins choose local-only or configure a Tunnel with optional local access.
+// Admins choose local-only or configure a Tunnel with optional Local access.
 func (s *server) routesTunnel(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/tunnel", s.adminOnly(s.getTunnel))
 	mux.HandleFunc("POST "+Prefix+"/setup/local", s.setupLocal)
@@ -33,7 +33,7 @@ const setupClaimCookie = "ollinone_setup_claim"
 
 // Local-only setup goes directly from the initial choice to stepAdmin.
 const (
-	stepTunnel = "tunnel" // choose local access or paste a Tunnel token
+	stepTunnel = "tunnel" // choose Local access or paste a Tunnel token
 	stepDomain = "domain" // type the domain
 	stepVerify = "verify" // add the routes, then follow the setup link
 	stepAdmin  = "admin"  // create the first Admin, or start a Hub Restore

@@ -12,7 +12,7 @@ import { type Command, matching } from "@/lib/palette";
 import { sections } from "@/lib/sections";
 import { useAction } from "@/lib/use-action";
 import { cn } from "@/lib/utils";
-import { useSession, useUser } from "@/session";
+import { managesHub, useSession, useUser } from "@/session";
 
 interface Line extends Command {
   icon: LucideIcon | React.ReactElement;
@@ -65,7 +65,7 @@ function useLines(): Line[] {
   const navigate = useNavigate();
   return React.useMemo(() => {
     const apps = mine.state === "loaded" ? mine.data : [];
-    const manages = user.role === "admin" && user.enrolled;
+    const manages = managesHub(user);
     const iconOf = (a: { id: string; name: string; icon: string }) => (
       <AppIcon name={a.name} src={a.icon} tone={appTone(statuses.get(a.id))} className="size-9" />
     );

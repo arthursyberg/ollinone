@@ -176,6 +176,12 @@ the current ones, with a script that installs them. Cores installed from
 OllinOne 0.1.1 need this once for the Updates screen's button; until then
 the Hub does not show it and the Core updates every night as before.
 
+They need it too to stop publishing ports 80 and 443 on IPv6. Docker makes
+visitors over IPv6 look like the Home Network to the Hub, so where the router
+lets IPv6 in, strangers reach what only the Home Network should. Until then,
+block both ports for IPv6 at the router. To see whether a Core is concerned,
+run `docker port ollinone-caddy-1`: it then lists `[::]:80` and `[::]:443`.
+
 First let the Core update to a Release that has the files (any after 0.1.1).
 Then log in as root with the Repair Key and run:
 

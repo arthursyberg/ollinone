@@ -33,7 +33,7 @@ The one SSH key that may log in to a **Core** as its superuser, from the **Home 
 _Avoid_: SSH key, authorized key, root key, admin key
 
 **Tunnel**:
-An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose local access, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
+An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose **Local access**, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
 
 **Local access**:
 HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
@@ -110,8 +110,12 @@ What an **App Author** publishes so a **Hub** can install an **App**: a manifest
 _Avoid_: Bundle, manifest, recipe
 
 **Hold**:
-The time an **App** is shut to everyone while the **Hub** updates it, rolls it back or replaces its passwords. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; an update that fails, or that the **Hub** stopped during, is rolled back by the **Hub** itself, and if that fails too the **Hold** lasts until a rollback works.
-_Avoid_: Maintenance mode, lock, downtime
+The time an **App** is shut to everyone while the **Hub** updates it, rolls it back, restores a backup to it or replaces its passwords. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; an update that fails, or that the **Hub** stopped during, is rolled back by the **Hub** itself, and if that fails too the **Hold** lasts until the **App Data** is brought back from its **Recovery Point**. A restore that the **Hub** stopped during is done again.
+_Avoid_: Maintenance mode, maintenance gate, lock, downtime
+
+**Recovery Point**:
+The backup of all of an **App**'s **App Data** that the **Hub** takes during the **Hold** just before it updates the **App**. Together with the earlier version's **App Package**, it is what a rollback returns to, and it is kept until the **App**'s next update has its own.
+_Avoid_: Snapshot, restore point, pre-update backup
 
 **Shop**:
 The **Hub** screen where an **Admin** browses and installs **Apps** from the **Official Source** and the **Community Source**.

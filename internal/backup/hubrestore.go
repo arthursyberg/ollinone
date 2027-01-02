@@ -18,7 +18,6 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
-	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
 // Whole-Hub restore: after a dead machine, an Admin installs a fresh Core
@@ -124,7 +123,7 @@ type HubRebuilder interface {
 	// puts back the App's App Data, then makes the containers of an
 	// installed App and starts it; and it replays the deleted-User list
 	// to the App.
-	Rebuild(ctx context.Context, appID string, dataVersion apppackage.DataVersion, restore func(context.Context) error) error
+	Rebuild(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error
 }
 
 // canonicalKey writes a backup key typed from a Recovery Kit exactly as
@@ -588,7 +587,7 @@ func (b *Backup) FinishHubRestore(ctx context.Context, hr *HubRestore, apps HubR
 			continue
 		}
 		b.log.Info("restoring an App", "app", id)
-		if err := apps.Rebuild(ctx, id, 0, func(context.Context) error { return nil }); err != nil {
+		if err := apps.Rebuild(ctx, id, provisioner.Saved{}, func(context.Context) error { return nil }); err != nil {
 			problems[id] = err
 		}
 	}

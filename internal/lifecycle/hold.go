@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -11,28 +12,33 @@ import (
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
-// The maintenance gate. While an App is updated or rolled back it is held:
+// The Hold. While an App is updated, rolled back or restored it is held:
 // every route to it answers with the holding page, its containers are
 // stopped, its databases refuse its sign-in, and nobody but the change
-// itself may start it. So nothing writes its App Data between the recovery
-// point and the version that runs next.
+// itself may start it. So nothing writes its App Data between the Recovery
+// Point and the version that runs next.
 //
-// A hold is a row in app_holds, so it survives a Hub that stops halfway.
+// A Hold is a row in app_holds, so it survives a Hub that stops halfway.
 // While preparing, nothing has changed and Watch simply starts the App
-// again. Once changing, the App stays held until a Replace succeeds: the
-// update's own rollback, one an Admin asks for, or the one that follows
-// Unfinished when the Hub is back.
+// again. Once changing, the App stays held until its App Data is brought
+// back (see unsafe.go): by the update's own rollback, by a rollback or
+// restore an Admin asks for, or by what follows Unfinished when the Hub is
+// back.
 
-// ErrHeld means the App is held for an update or a rollback.
-var ErrHeld = errors.New("lifecycle: the App is being updated or rolled back")
+// ErrHeld means the App is held for an update, a rollback or a restore.
+var ErrHeld = errors.New("lifecycle: the App is being updated, rolled back or restored")
 
 // Recovery is what brings a held App back: the version to run and the
 // pre-update backup that matches it.
 type Recovery struct {
+	// Manifest is nil when Restoring.
 	Manifest *apppackage.Manifest
 	// BackupID is empty when the App had no App Data to back up.
 	BackupID string
 	HeldAt   time.Time
+	// Restoring means that the change is a restore of that backup an Admin
+	// asked for, and is finished by doing it again.
+	Restoring bool
 }
 
 // Recovery returns what brings a held App whose change did not finish
@@ -41,13 +47,14 @@ type Recovery struct {
 func (l *Lifecycle) Recovery(ctx context.Context, appID string) (*Recovery, error) {
 	var raw string
 	var r Recovery
-	err := l.db.QueryRow(ctx, `SELECT recovery_manifest, recovery_backup, held_at FROM app_holds
-		WHERE app_id = $1 AND phase = 'changing' AND recovery_manifest IS NOT NULL`, appID).Scan(&raw, &r.BackupID, &r.HeldAt)
+	err := l.db.QueryRow(ctx, `SELECT coalesce(recovery_manifest, ''), recovery_backup, held_at, restoring FROM app_holds
+		WHERE app_id = $1 AND phase = 'changing' AND (restoring OR recovery_manifest IS NOT NULL)`, appID).
+		Scan(&raw, &r.BackupID, &r.HeldAt, &r.Restoring)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	if err != nil || r.Restoring {
+		return &r, err
 	}
 	r.Manifest, err = ParseManifest(raw)
 	return &r, err
@@ -62,7 +69,7 @@ func (l *Lifecycle) lockRunning(appID string) func() {
 	return mu.Unlock
 }
 
-// hold shuts the gate: new requests get the holding page and nobody may
+// hold begins the Hold: new requests get the holding page and nobody may
 // start the App. An App already held stays as it is.
 func (l *Lifecycle) hold(ctx context.Context, appID string) error {
 	defer l.lockRunning(appID)()
@@ -111,14 +118,14 @@ func (l *Lifecycle) Unfinished(ctx context.Context) ([]App, error) {
 	for _, a := range apps {
 		// It stays shut all the same, and Replace stops it again.
 		if err := l.stopWriters(ctx, a.ID); err != nil {
-			l.log.Error("stopping an App whose update did not finish", "app", a.ID, "err", err)
+			l.log.Error("stopping an App that a change did not finish on", "app", a.ID, "err", err)
 		}
 		out = append(out, a.App)
 	}
 	return out, nil
 }
 
-// release opens the gate, in one transaction with done (if not nil).
+// release ends the Hold, in one transaction with done (if not nil).
 // Requests reach the App again.
 func (l *Lifecycle) release(ctx context.Context, appID string, done func(context.Context, pgx.Tx) error) error {
 	err := pgx.BeginFunc(ctx, l.db, func(tx pgx.Tx) error {
@@ -141,16 +148,25 @@ func (l *Lifecycle) release(ctx context.Context, appID string, done func(context
 	return nil
 }
 
-// resume brings a held App of which nothing changed back as it was. It
-// opens the gate even if the App does not answer: the App is then no worse
-// than before, and Watch raises an Alert for it.
+// ErrResumeUnfinished means nothing of the App changed, but its databases
+// do not open again yet. It stays shut until Watch has opened them.
+var ErrResumeUnfinished = errors.New("lifecycle: the App's databases do not answer, so it stays shut until the Hub, which keeps trying by itself, can open them")
+
+// resume brings a held App of which nothing changed back as it was. The Hold
+// stays until the App's databases take its sign-in again, or the App would
+// run shut out of its own App Data with nothing to mend that; Watch resumes
+// it later. It ends even if the App does not answer: the App is then no
+// worse than before, and Watch raises an Alert for it.
 func (l *Lifecycle) resume(ctx context.Context, a installedApp) error {
 	// With nothing declared, its databases stay on the servers they are on.
 	data, err := l.data.Reopen(ctx, a.ID, apppackage.Needs{})
 	if err == nil {
 		err = l.docker.applyEnv(ctx, a.ID, data.Env)
 	}
-	if err == nil && !a.stopped {
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrResumeUnfinished, err)
+	}
+	if !a.stopped {
 		if err = l.docker.startApp(ctx, a.ID); err == nil {
 			err = l.waitHealthyAgain(ctx, a)
 		}

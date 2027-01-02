@@ -137,13 +137,12 @@ const (
 // down while restore runs, then starts it again with its App Data as
 // restored.
 type AppRestorer interface {
-	RestoreData(ctx context.Context, appID string, dataVersion apppackage.DataVersion, restore func(context.Context) error) error
+	RestoreData(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error
 }
 
-// RestoreFunc takes an App down while restore puts back its App Data at
-// data version dataVersion (0 if the backup did not record it), then
-// brings it up again. AppRestorer.RestoreData is one.
-type RestoreFunc func(ctx context.Context, appID string, dataVersion apppackage.DataVersion, restore func(context.Context) error) error
+// RestoreFunc takes an App down while restore puts back its App Data as
+// backup b holds it, then brings it up again. AppRestorer.RestoreData is one.
+type RestoreFunc = func(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error
 
 // Backup is the Backup module.
 type Backup struct {

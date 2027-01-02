@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -94,6 +95,7 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 	var badSettings *lifecycle.SettingsError
 	var tooNew *provisioner.DataTooNewError
 	var noRoom *backup.NoRoomError
+	var noWayBack *appupdates.NoWayBackError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"app": s.toAppJSON(app), "backup": snap.ID})
@@ -111,10 +113,19 @@ func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, appupdates.ErrVersionChanged):
 		writeError(w, http.StatusConflict, "version_changed",
 			"the App's Source now offers another version than the one approved; look at the updates again")
+	case errors.As(err, &noWayBack):
+		s.logError("App update refused", appID, err)
+		message := fmt.Sprintf("nothing was changed: if this update failed, the Hub could not go back, because it has no package of %s %s. ", noWayBack.Name, noWayBack.Version)
+		if errors.Is(err, sources.ErrNotListed) {
+			message += "The App's Source no longer has it either. To move to the new version all the same, back up now, then Uninstall the App and install it again: it keeps its data, but cannot go back to this version."
+		} else {
+			message += "Getting it from the App's Source failed; try again later."
+		}
+		writeError(w, http.StatusConflict, "no_way_back", message)
 	case errors.As(err, &noRoom):
 		writeError(w, http.StatusInsufficientStorage, "no_room", "nothing was changed: "+noRoom.Error())
 	case errors.Is(err, lifecycle.ErrHeld):
-		writeError(w, http.StatusConflict, "updating", "an earlier update of this App did not finish; roll it back first")
+		writeError(w, http.StatusConflict, "updating", "an earlier update or restore of this App did not finish; roll it back, or restore the backup again, first")
 	case errors.As(err, &refused):
 		writeError(w, http.StatusUnprocessableEntity, "package_refused", err.Error())
 	case errors.As(err, &tooNew):
@@ -142,6 +153,8 @@ func (s *server) rollBackApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"app": s.toAppJSON(app)})
 	case errors.Is(err, lifecycle.ErrNotInstalled):
 		writeError(w, http.StatusNotFound, "not_installed", "no installed App has this id")
+	case errors.Is(err, lifecycle.ErrHeld):
+		writeError(w, http.StatusConflict, "updating", "a restore of this App's data did not finish; restore the backup again first")
 	case errors.Is(err, appupdates.ErrNoRollback):
 		writeError(w, http.StatusConflict, "no_rollback", "the App has no update to roll back")
 	case errors.Is(err, appupdates.ErrRollbackChanged):

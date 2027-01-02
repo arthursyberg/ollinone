@@ -350,9 +350,26 @@ func (p *Provisioner) provisionStorage(ctx context.Context, appID, name, class s
 	return volume, p.cfg.Volumes.CreateVolume(ctx, volume, appID)
 }
 
+// dataTables are the tables with a row for each thing App Data is made of,
+// less the secrets.
+var dataTables = []string{"app_databases", "app_redis_databases", "app_storage"}
+
+// KeepAdded is Keep for what an update added to the App Data. It records the
+// update's Recovery Point (a backup, or "" for an App that had no App Data),
+// so that going back to that can remove it again (DropAdded).
+func (p *Provisioner) KeepAdded(ctx context.Context, appID, recoveryPoint string) error {
+	for _, table := range dataTables {
+		if _, err := p.db.Exec(ctx, `UPDATE `+table+` SET pending = false, added_after = $2 WHERE app_id = $1 AND pending`,
+			appID, recoveryPoint); err != nil {
+			return err
+		}
+	}
+	return p.cfg.Secrets.KeepAdded(ctx, appID, recoveryPoint)
+}
+
 // Keep marks the App's pending App Data as kept: it outlives this install.
 func (p *Provisioner) Keep(ctx context.Context, appID string) error {
-	for _, table := range []string{"app_databases", "app_redis_databases", "app_storage"} {
+	for _, table := range dataTables {
 		if _, err := p.db.Exec(ctx, `UPDATE `+table+` SET pending = false WHERE app_id = $1`, appID); err != nil {
 			return err
 		}
@@ -395,6 +412,6 @@ func envName(name string) string {
 
 func ident(s string) string { return pgx.Identifier{s}.Sanitize() }
 
-// literal quotes s as an SQL string literal. Only used for generated
-// passwords (hex), which DDL statements cannot take as parameters.
+// literal quotes s as an SQL string literal. Only used for backup ids, and
+// for generated passwords (hex), which DDL statements cannot take as parameters.
 func literal(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

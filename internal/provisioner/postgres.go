@@ -237,9 +237,10 @@ func (p *Provisioner) existing(ctx context.Context, name string) (*pgServer, err
 	return p.server(ctx, name)
 }
 
-// hold returns the server, listing and starting it if need be, and keeps it from being removed until release is called.
-// The server goes then if nothing is on it.
-func (p *Provisioner) hold(ctx context.Context, on Server) (s *pgServer, release func(), err error) {
+// reserve returns the server, listing and starting it if need be, and keeps
+// it from being removed until release is called. The server goes then if
+// nothing is on it.
+func (p *Provisioner) reserve(ctx context.Context, on Server) (s *pgServer, release func(), err error) {
 	name := on.Name
 	release = func() {}
 	if name != SharedServer {
@@ -656,7 +657,7 @@ func (st *StagedPostgres) load(ctx context.Context, taken Placement, dump io.Rea
 			return err
 		}
 	}
-	if st.target, st.release, err = p.hold(ctx, on); err != nil {
+	if st.target, st.release, err = p.reserve(ctx, on); err != nil {
 		return err
 	}
 	if on.Name != st.current {
@@ -807,7 +808,7 @@ func (p *Provisioner) TestLoad(ctx context.Context, appID string, taken Placemen
 	if err != nil {
 		return err
 	}
-	s, release, err := p.hold(ctx, on)
+	s, release, err := p.reserve(ctx, on)
 	if err != nil {
 		return err
 	}

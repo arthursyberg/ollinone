@@ -1,7 +1,7 @@
 import * as React from "react";
 
 import { api, type Alert } from "@/api";
-import { useUser } from "@/session";
+import { managesHub, useUser } from "@/session";
 
 interface AlertsValue {
   /** The Alerts raised, or null until known (and for Users who are not Admins). */
@@ -22,7 +22,7 @@ const pollEvery = 60_000;
 export function AlertsProvider({ children }: { children: React.ReactNode }) {
   const user = useUser();
   // Admin screens, Alerts included, open only with a second factor.
-  const canSee = user.role === "admin" && user.enrolled;
+  const canSee = managesHub(user);
   const [alerts, setAlerts] = React.useState<Alert[] | null>(null);
   const reload = React.useCallback(async () => {
     if (!canSee) return setAlerts(null);

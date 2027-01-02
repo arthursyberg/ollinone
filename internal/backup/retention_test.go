@@ -296,3 +296,19 @@ func TestABackupSaysWhatItLeavesOut(t *testing.T) {
 		t.Fatalf("omissions = %+v", got)
 	}
 }
+
+// A backup that half-changed App Data waits for stays, with all its parts.
+func TestWithoutSparesNeededBackupsAndTheirParts(t *testing.T) {
+	set := func(main string, parts ...string) backupSet {
+		s := backupSet{main: tagged{ID: main}}
+		for _, p := range parts {
+			s.parts = append(s.parts, tagged{ID: p})
+		}
+		return s
+	}
+	backups := []backupSet{set("old", "old-db", "shared"), set("needed", "needed-db", "shared"), set("new")}
+	got := without([]string{"old", "old-db", "needed", "needed-db", "shared"}, backups, []string{"needed", ""})
+	if want := []string{"old", "old-db"}; !slices.Equal(got, want) {
+		t.Errorf("without = %v, want %v", got, want)
+	}
+}

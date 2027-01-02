@@ -22,6 +22,7 @@
 //	PUT  /redis?key=k&value=v  set k in its Redis database; GET /redis?key=k reads it
 //	GET  /redis/select?db=n    whether its Redis user may switch to database n
 //	GET  /redis/cmd?arg=A&arg=B whether its Redis user may run the command A B
+//	GET  /extra                how often it has started on the databases and storage called "extra..." (see extra.go)
 //	PUT  /files?name=x         write the body to x in its storage area; GET reads it
 //	POST /ballast, GET /ballast fill its databases, and digest them (see ballast.go)
 //	POST /sick, POST /well     make /healthz fail, or pass again
@@ -94,6 +95,10 @@ func main() {
 		log.Fatal("crashing on purpose (FIXTURE_MODE=crash)")
 	}
 
+	mux := http.NewServeMux()
+	if err := extraRoutes(ctx, mux); err != nil {
+		log.Fatal(err)
+	}
 	var sick atomic.Bool
 	if os.Getenv("FIXTURE_MODE") == "migrate" {
 		if err := migrate(ctx, db, rdb); err != nil {
@@ -102,7 +107,6 @@ func main() {
 		log.Print("migrated the notes")
 		sick.Store(true)
 	}
-	mux := http.NewServeMux()
 	auth := newSignIn(mux)
 	auth.personalRoutes(mux, db)
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {

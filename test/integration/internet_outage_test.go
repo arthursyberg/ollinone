@@ -19,7 +19,8 @@ import (
 const otherNotesID = "org.ollinone.fixture-other"
 
 // recordAlerts keeps every Alert the Hub raises from now on, also those it
-// clears again, and returns what lists them.
+// clears again, and returns what lists them. It reads the Hub's database,
+// since the Hub shows nobody the Alerts it cleared.
 func recordAlerts(t *testing.T, hub *harness.Hub) func() string {
 	t.Helper()
 	sql := func(q string) string {

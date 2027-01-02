@@ -11,10 +11,10 @@ import (
 )
 
 // Kept App Data after Uninstall: what stops it being reached while no App
-// uses it (Release), what it weighs (DataBytes, KeptApps), and the two
+// uses it (Release), what it weighs (DataBytes, KeptApps), and the three
 // ways App Data is destroyed: DropPending, for what an unfinished install
-// made, and Purge, for everything an App kept. Nothing else in the Hub
-// removes App Data.
+// made, DropAdded, for what an update that is rolled back added, and Purge,
+// for everything an App kept. Nothing else in the Hub removes App Data.
 
 // DropPending removes the App Data an unfinished install of the App
 // created, and forgets it. Kept App Data is left alone. It is safe to
@@ -22,6 +22,18 @@ import (
 func (p *Provisioner) DropPending(ctx context.Context, appID string) error {
 	errs := p.drop(ctx, appID, pendingRows)
 	return errors.Join(append(errs, p.cfg.Secrets.DropPending(ctx, appID))...)
+}
+
+// DropAdded removes the App Data that the update with this Recovery Point
+// added (KeepAdded), and nothing that was there before it. The caller has
+// restored that Recovery Point, and no version runs that uses what goes. It
+// is safe to repeat.
+func (p *Provisioner) DropAdded(ctx context.Context, appID, recoveryPoint string) error {
+	errs := p.drop(ctx, appID, rowsOf(`app_id = $1 AND added_after = `+literal(recoveryPoint)))
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return p.cfg.Secrets.DropAdded(ctx, appID, recoveryPoint)
 }
 
 // Purge permanently destroys all of the App's App Data: its PostgreSQL

@@ -103,8 +103,8 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HUB_HOSTS` | `hub.home.arpa` | Comma-separated names or IP addresses of the Hub inside the Core. Its first name is the one Apps' servers reach the Hub's issuer by. |
 | `OLLINONE_HOME_NETWORKS` | *(see below)* | Comma-separated CIDRs counted as the home network. |
 | `OLLINONE_DB_PASSWORD` | `hub` | Password of the Hub's PostgreSQL user. The Hub signs in over a Unix socket only it shares with PostgreSQL; `postgres/pg_hba.conf` refuses this user over the network, which every App can reach. |
-| `OLLINONE_HTTPS_PUBLISH` | `443:443` | Caddy local HTTPS. Browser origins require port 443. |
-| `OLLINONE_HTTP_PUBLISH` | `80:80` | Docker port publishing for Caddy's Core address. |
+| `OLLINONE_HTTPS_PUBLISH` | `0.0.0.0:443:443` | Docker port publishing for Caddy's local HTTPS. Browser origins require port 443. Keep it on IPv4: Docker makes every visitor over IPv6 look like the Home Network. |
+| `OLLINONE_HTTP_PUBLISH` | `0.0.0.0:80:80` | Docker port publishing for Caddy's Core address. Keep it on IPv4 too. |
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
 | `OLLINONE_POSTGRES_16_IMAGE` / `OLLINONE_POSTGRES_17_IMAGE` | pinned in the Hub | The image the Hub runs a PostgreSQL server of that major from, when an App needs it and the shared server is another major. |
@@ -124,7 +124,6 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Ingress Repair over local HTTPS, on the home network. |
 | `OLLINONE_INTERNET_CHECK` | `github.com:443,region1.v2.argotunnel.com:7844` | Comma-separated `host:port` addresses the Hub tries to connect to, sending nothing, to tell an Internet Outage from other problems: while none answers, the Shop and backups to a bucket pause without an Alert. `off` never looks. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
-| `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup before it raises an Alert. |
 | `OLLINONE_NOTICE_RETRY_MIN` | `30s` | How long the Hub waits before sending an App a notice it did not acknowledge again; the wait doubles at each failure, up to an hour. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup to a destination before it raises an Alert. |
 | `OLLINONE_BACKUP_TEST_EVERY` | `168h` | How often each Backup Destination is checked and test-restored from, after the nightly backup. |
@@ -140,6 +139,9 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 
 The Hub process itself also reads `OLLINONE_DATABASE_URL`, `OLLINONE_LISTEN`,
 `OLLINONE_CADDY_ADMIN`, `OLLINONE_CADDY_INTERNAL`, `OLLINONE_INSTANCE`,
+`OLLINONE_APP_HOLDS_DIR` (the folder it shares with Caddy, where a file named
+after an App has Caddy answer with the holding page; without it a Hold loads
+a new Caddy config instead),
 `OLLINONE_TRUSTED_PROXIES`,
 `OLLINONE_SOURCES_CACHE`, `OLLINONE_DATA_DISK_PATH`, `OLLINONE_DISK_RECOVERY_KEY_FILE`,
 `OLLINONE_BACKUP_KEY_FILE` and `OLLINONE_BACKUP_STAGING_DIR`, which
@@ -198,7 +200,7 @@ Once the Tunnel has been down for `OLLINONE_TUNNEL_REPAIR_AFTER`, open
 that name and trusts the Core, as in local setup above. Only there, type the
 recovery code from the Recovery Kit: it can reset the Admin, so the Hub refuses
 it over plain HTTP. Local HTTPS needs port 443, which a Core installed before
-local access publishes only after `core/upgrade/upgrade.sh`. Either give the Tunnel a new token, or turn on local access,
+Local access publishes only after `core/upgrade/upgrade.sh`. Either give the Tunnel a new token, or turn on Local access,
 which needs neither the internet nor Cloudflare. Then point `hub.<domain>` and
 `*.<domain>` at the Core in the router's local DNS and trust the Core on each
 device, as above. Local access stays on once the Tunnel is back.

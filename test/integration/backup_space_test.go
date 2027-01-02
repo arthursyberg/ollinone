@@ -316,7 +316,12 @@ func earlierBackupsStayRestorable(t *testing.T, commit string) {
 	if err := os.Mkdir(drive, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	source := harness.FixtureSource(t, harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK})
+	notesAt := func(dataVersion string) harness.FixtureApp {
+		return harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: func(m string) string {
+			return strings.Replace(m, "dataVersion: 1", "dataVersion: "+dataVersion, 1)
+		}}
+	}
+	source := harness.FixtureSource(t, notesAt("2"))
 	opts := []harness.Option{harness.WithOfficialSource(source), harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders), notTonight()}
 	hub := harness.Start(t, opts...)
 	t.Cleanup(func() { onHost(t, hub.Project(), folders, "rm -rf /dest/*") })
@@ -360,9 +365,15 @@ func earlierBackupsStayRestorable(t *testing.T, commit string) {
 		if got := readNotesData(t, admin, notesURL); !sameData(got, want.data) {
 			t.Fatalf("restored to %s the App finds %+v, want %+v", want.id, got, want.data)
 		}
-		if got := hub.Compose(t, "exec", "-T", "--env", "PGPASSWORD=hub", "postgres", "psql", "--username", "hub", "--tuples-only", "--no-align",
-			"--command", "SELECT data_version FROM app_data_versions WHERE app_id = '"+notesID+"'", "hub"); strings.TrimSpace(got) != "1" {
-			t.Errorf("restored to %s the App Data has data version %q, want 1", want.id, got)
-		}
+		// The App Data is known to be of data version 2 again: a version of
+		// the App for 1 may not open it, and one for 2 may.
+		wantStatus(t, "Uninstall", uninstall(admin, notesID, nil), http.StatusNoContent)
+		harness.PublishToSource(t, source, notesAt("1"))
+		refreshShop(t, admin)
+		wantError(t, "installing a version that cannot read it", install(admin, notesID), http.StatusConflict, "data_too_new")
+		harness.PublishToSource(t, source, notesAt("2"))
+		refreshShop(t, admin)
+		installNotes(t, admin, notesID)
+		wantNotesData(t, admin, notesURL, "installing it again", want.data)
 	}
 }

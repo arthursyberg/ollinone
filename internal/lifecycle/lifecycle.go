@@ -65,6 +65,11 @@ type Config struct {
 	// Notices delivers Core notices to Apps. Nil sends none (tests of
 	// other modules).
 	Notices Notices
+	// RestoreKept has through put the kept App Data of an Uninstalled App
+	// back from the backup. Nil means the Hub has no backups (tests of
+	// other modules).
+	RestoreKept func(ctx context.Context, backupID, appID string,
+		through func(ctx context.Context, appID string, b provisioner.Saved, restore func(context.Context) error) error) error
 }
 
 // Notices is what App Lifecycle needs of Notices (internal/notices).
@@ -148,6 +153,9 @@ type Lifecycle struct {
 	running sync.Map
 	// Retry publication if Docker or Caddy failed after the database commit.
 	routesDirty bool
+	// mended has the Uninstalled Apps whose half-changed App Data was
+	// brought back and not opened since. Guarded by mu.
+	mended map[string]bool
 	// domain is the Tunnel's domain, or "" before setup has it.
 	domain atomic.Pointer[string]
 }
@@ -173,7 +181,7 @@ func New(cfg Config, db *pgxpool.Pool, shop *sources.Shop, data *provisioner.Pro
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	l := &Lifecycle{cfg: cfg, db: db, shop: shop, data: data, secrets: sec, router: rt, clients: clients, docker: docker, log: log, probe: probe}
+	l := &Lifecycle{cfg: cfg, db: db, shop: shop, data: data, secrets: sec, router: rt, clients: clients, docker: docker, log: log, probe: probe, mended: map[string]bool{}}
 	l.domain.Store(&cfg.TunnelDomain)
 	return l, nil
 }
@@ -219,10 +227,6 @@ func (l *Lifecycle) Install(ctx context.Context, appID, release string, settings
 	if err := l.data.Check(ctx, m.Needs); err != nil {
 		return App{}, err
 	}
-	// Kept App Data may come from a newer version than this one.
-	if err := l.data.CheckDataVersion(ctx, m.ID, m.DataVersion); err != nil {
-		return App{}, err
-	}
 	values, problems := apppackage.ResolveSettings(m.Settings, settings)
 	if len(problems) > 0 {
 		return App{}, &SettingsError{Problems: problems}
@@ -230,10 +234,20 @@ func (l *Lifecycle) Install(ctx context.Context, appID, release string, settings
 	if l.cfg.AppDomain == "" {
 		return App{}, ErrNoAppDomain
 	}
-
 	ctx = context.WithoutCancel(ctx)
+	if err := l.recoverKept(ctx, m.ID); err != nil {
+		return App{}, err
+	}
+	// Kept App Data may come from a newer version than this one.
+	if err := l.data.CheckDataVersion(ctx, m.ID, m.DataVersion); err != nil {
+		return App{}, err
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.openable(ctx, m.ID); err != nil {
+		return App{}, err
+	}
 
 	in := &install{l: l, m: m, source: listing.Source, settings: values}
 	app, err := in.run(ctx)
@@ -367,7 +381,12 @@ func (in *install) run(ctx context.Context) (App, error) {
 		if _, err := tx.Exec(ctx, `UPDATE apps SET state = 'installed', replaying = true WHERE id = $1`, m.ID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM uninstalled_apps WHERE id = $1`, m.ID)
+		if _, err := tx.Exec(ctx, `DELETE FROM uninstalled_apps WHERE id = $1`, m.ID); err != nil {
+			return err
+		}
+		// Its App Data was brought back before, if it had to be, and this
+		// version runs on it.
+		_, err := tx.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, m.ID)
 		return err
 	})
 	if err != nil {
@@ -410,7 +429,7 @@ func (l *Lifecycle) syncRoutes(ctx context.Context, installing string) error {
 		return err
 	}
 	rows, err := l.db.Query(ctx, `SELECT id, name, host, upstream, state = 'installed' AND NOT replaying,
-			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id) FROM apps
+			state = 'installed' AND EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id) FROM apps
 		WHERE state = 'installed' OR id = $1 ORDER BY id`, installing)
 	if err != nil {
 		return err

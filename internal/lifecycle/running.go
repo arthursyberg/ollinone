@@ -41,7 +41,7 @@ const (
 	Restarting State = "restarting"
 	// Down: a container is missing or exited, and nothing restarts it.
 	Down State = "down"
-	// Updating: the App is held while it is updated or rolled back.
+	// Updating: the App is held while it is updated, rolled back or restored.
 	Updating State = "updating"
 )
 
@@ -76,8 +76,12 @@ type installedApp struct {
 	host        string
 	healthCheck string
 	stopped     bool
-	// held: the App is being updated or rolled back (see hold.go).
+	// held: the App is being updated, rolled back or restored (see hold.go).
 	held bool
+	// restoring: it is held for a restore of its App Data.
+	restoring bool
+	// preparing: it is held, and nothing of it has changed.
+	preparing bool
 	// rotating: it is held only to be given new credentials (see rotate.go).
 	rotating bool
 }
@@ -102,14 +106,16 @@ func (l *Lifecycle) installed(ctx context.Context, appID string) (installedApp, 
 func (l *Lifecycle) queryInstalled(ctx context.Context, where string, args ...any) ([]installedApp, error) {
 	rows, err := l.db.Query(ctx, `SELECT id, name, version, source, host, coalesce(health_check, ''), stopped, replaying,
 			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id),
-			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND rotating)
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND rotating),
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND phase = 'preparing'),
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND restoring)
 		FROM apps WHERE state = 'installed' `+where+` ORDER BY name, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (installedApp, error) {
 		var a installedApp
-		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.Replaying, &a.held, &a.rotating)
+		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.Replaying, &a.held, &a.rotating, &a.preparing, &a.restoring)
 		a.URL = l.appURL(a.host)
 		return a, err
 	})
@@ -397,7 +403,13 @@ func (l *Lifecycle) problem(ctx context.Context, a installedApp) (string, error)
 		if a.rotating {
 			return fmt.Sprintf("%s is shut because giving it new passwords did not finish. Its App Data is safe, and the Hub keeps trying by itself.", a.Name), nil
 		}
-		return fmt.Sprintf("%s is shut because its update did not finish. To open it again, roll it back, or Uninstall it and install it again.", a.Name), nil
+		if a.preparing {
+			return fmt.Sprintf("%s is shut because its databases did not open again after a change that did not go ahead. Its App Data is safe, and the Hub keeps trying by itself.", a.Name), nil
+		}
+		if a.restoring {
+			return fmt.Sprintf("%s is shut because restoring a backup of its App Data did not finish. To open it again, restore that backup again on the Backups page, or an earlier one that holds all of its App Data.", a.Name), nil
+		}
+		return fmt.Sprintf("%s is shut because its update did not finish. Roll it back to open it again. If that keeps failing, its App Data stays as it is, shut, also if you Uninstall the App: installing it again first brings that App Data back from its Recovery Point.", a.Name), nil
 	}
 	if a.stopped {
 		return "", nil
