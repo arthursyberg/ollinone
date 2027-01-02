@@ -195,7 +195,7 @@ func TestBackupsGoOffTheMachineAndAreTestRestored(t *testing.T) {
 	if results["external"].OK || !results["hub-disk"].OK || !results["bucket"].OK {
 		t.Fatalf("test restore with the drive's data gone = %+v", results)
 	}
-	if a, ok := findAlert(alerts(t, admin), "test_restore_failed", "external"); !ok || a.Message == "" {
+	if a, ok := findAlert(alerts(t, admin), "test_restore_failed", "external"); !ok || a.Severity != "critical" || a.Message == "" {
 		t.Fatalf("no test_restore_failed Alert: %+v", alerts(t, admin))
 	}
 

@@ -14,7 +14,8 @@ import { useHubApps } from "@/hub-apps";
  */
 export function AlertsPage() {
   const problems = useProblems();
-  const { reload } = useAlerts();
+  const { alerts, history, reload } = useAlerts();
+  const snoozed = alerts?.filter((a) => a.snoozedUntil);
   const apps = useHubApps().reload;
   React.useEffect(() => {
     void reload();
@@ -39,6 +40,23 @@ export function AlertsPage() {
             </li>
           ))}
         </ul>
+      )}
+      {!!snoozed?.length && (
+        <section className="space-y-3">
+          <h2 className="text-xl font-bold">Snoozed warnings</h2>
+          {snoozed.map((a) => <p key={a.id} className="[overflow-wrap:anywhere]">
+            Until {new Date(a.snoozedUntil!).toLocaleString()} · {a.message}
+          </p>)}
+        </section>
+      )}
+      {history.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-xl font-bold">History</h2>
+          {history.map((a) => <p key={a.id} className="[overflow-wrap:anywhere]">
+            <strong>Info · Resolved {new Date(a.updatedAt).toLocaleString()}</strong><br />
+            {a.message}
+          </p>)}
+        </section>
       )}
     </div>
   );

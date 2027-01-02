@@ -6,11 +6,12 @@ import { useUser } from "@/session";
 interface AlertsValue {
   /** The Alerts raised, or null until known (and for Users who are not Admins). */
   alerts: Alert[] | null;
+  history: Alert[];
   /** reload asks the Hub again now, such as after a fix. */
   reload: () => Promise<void>;
 }
 
-const AlertsContext = React.createContext<AlertsValue>({ alerts: null, reload: async () => {} });
+const AlertsContext = React.createContext<AlertsValue>({ alerts: null, history: [], reload: async () => {} });
 
 // How often an open page asks the Hub for its Alerts.
 const pollEvery = 60_000;
@@ -23,11 +24,11 @@ export function AlertsProvider({ children }: { children: React.ReactNode }) {
   const user = useUser();
   // Admin screens, Alerts included, open only with a second factor.
   const canSee = user.role === "admin" && user.secondFactor;
-  const [alerts, setAlerts] = React.useState<Alert[] | null>(null);
+  const [data, setData] = React.useState<Awaited<ReturnType<typeof api.alerts>> | null>(null);
   const reload = React.useCallback(async () => {
-    if (!canSee) return setAlerts(null);
+    if (!canSee) return setData(null);
     try {
-      setAlerts((await api.alerts()).alerts);
+      setData(await api.alerts());
     } catch {
       // Keep what was shown; the next poll tries again.
     }
@@ -43,7 +44,7 @@ export function AlertsProvider({ children }: { children: React.ReactNode }) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [canSee, reload]);
-  const value = React.useMemo(() => ({ alerts, reload }), [alerts, reload]);
+  const value = React.useMemo(() => ({ alerts: data?.alerts ?? null, history: data?.history ?? [], reload }), [data, reload]);
   return <AlertsContext.Provider value={value}>{children}</AlertsContext.Provider>;
 }
 

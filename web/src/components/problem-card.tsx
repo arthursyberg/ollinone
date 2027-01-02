@@ -57,6 +57,16 @@ const fixLabels: Record<Fix["do"], { label: string; pending: string }> = {
 /** ProblemCard is one thing that needs an Admin, with the button that may fix it. */
 export function ProblemCard({ problem }: { problem: Problem }) {
   const fix = useFix();
+  const { reload } = useAlerts();
+  const alert = problem.alert;
+  const response = useAction(async (choice: "snooze" | "acknowledge") => {
+    if (!alert) return;
+    try {
+      await api.respondAlert(alert.id, choice);
+    } finally {
+      await reload();
+    }
+  });
   const [said, setSaid] = React.useState("");
   const action = useAction(async (f: Fix) => {
     setSaid("");
@@ -67,6 +77,10 @@ export function ProblemCard({ problem }: { problem: Problem }) {
   return (
     <div className="flex flex-col gap-3.5 rounded-3xl bg-attention p-5 text-attention-foreground">
       <div>
+        {alert && <p className="font-bold">
+          {alert.severity === "critical" ? "Critical" : "Warning"}
+          {alert.acknowledged && " · Acknowledged"}
+        </p>}
         <p className="text-lg leading-snug font-bold [overflow-wrap:anywhere]">{problem.message}</p>
         {problem.since && (
           <p className="mt-1 text-[15px]">
@@ -74,12 +88,23 @@ export function ProblemCard({ problem }: { problem: Problem }) {
           </p>
         )}
       </div>
+      {response.error && <p role="alert">{response.error}</p>}
       {(said || action.error) && (
         <p ref={text} className="text-[15px] leading-snug font-semibold">
           {action.error || said}
         </p>
       )}
       <div className="flex flex-wrap gap-2">
+        {alert && !alert.acknowledged && (
+          <Button variant="onAttentionOutline" disabled={response.pending} onClick={() => void response.run("acknowledge")}>
+            Acknowledge
+          </Button>
+        )}
+        {alert?.severity === "warning" && !alert.acknowledged && (
+          <Button variant="onAttentionOutline" disabled={response.pending} onClick={() => void response.run("snooze")}>
+            Snooze for 1 hour
+          </Button>
+        )}
         {problem.fix && labels && (
           <Button variant="onAttention" disabled={action.pending} onClick={() => void action.run(problem.fix!)}>
             {action.pending ? labels.pending : labels.label}

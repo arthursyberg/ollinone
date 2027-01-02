@@ -173,7 +173,7 @@ func TestBackupProblemsAreAlerts(t *testing.T) {
 
 	// No backup for longer than allowed is an Alert, until one succeeds.
 	eventually(t, time.Minute, "the overdue backup Alert", func() string {
-		if _, ok := findAlert(alerts(t, admin), "backup_overdue", "hub-disk"); !ok {
+		if a, ok := findAlert(alerts(t, admin), "backup_overdue", "hub-disk"); !ok || a.Severity != "warning" {
 			return "missing"
 		}
 		return ""
@@ -199,11 +199,24 @@ func TestBackupProblemsAreAlerts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("damaging the repository: %v %s", err, out)
 	}
-	if r := admin.WithTimeout(5*time.Minute).Post("/api/v1/backups", nil); r.StatusCode != http.StatusBadGateway {
-		t.Fatalf("backing up to a damaged repository: %s %s", r.Status, r.Body)
-	}
-	if a, ok := findAlert(alerts(t, admin), "backup_failed", "hub-disk"); !ok || a.Message == "" {
-		t.Fatalf("no backup_failed Alert: %+v", alerts(t, admin))
+	var id int64
+	for i, want := range []string{"warning", "warning", "critical", "critical"} {
+		if r := admin.WithTimeout(5*time.Minute).Post("/api/v1/backups", nil); r.StatusCode != http.StatusBadGateway {
+			t.Fatalf("backing up to a damaged repository: %s %s", r.Status, r.Body)
+		}
+		a, ok := findAlert(alerts(t, admin), "backup_failed", "hub-disk")
+		if !ok || a.Severity != want || a.Message == "" || a.ID == 0 || a.Acknowledged != (i == 3) || (a.SnoozedUntil != nil) != (i == 1) {
+			t.Fatalf("after failure %d want %s, got %+v", i+1, want, a)
+		}
+		switch i {
+		case 0:
+			id = a.ID
+			wantStatus(t, "snooze", admin.Post("/api/v1/alerts/snooze", map[string]int64{"id": id}), 204)
+		case 2:
+			wantStatus(t, "stale acknowledgement", admin.Post("/api/v1/alerts/acknowledge", map[string]int64{"id": id}), 409)
+			wantStatus(t, "cannot snooze Critical", admin.Post("/api/v1/alerts/snooze", map[string]int64{"id": a.ID}), 409)
+			wantStatus(t, "acknowledge", admin.Post("/api/v1/alerts/acknowledge", map[string]int64{"id": a.ID}), 204)
+		}
 	}
 }
 

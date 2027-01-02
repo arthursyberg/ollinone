@@ -5,7 +5,7 @@ import type { Alert, AppStatus } from "../api";
 import { appTone, problemOf, problemsNow } from "./attention.ts";
 
 const at = "2026-12-24T10:00:00Z";
-const alert = (kind: string, subject: string): Alert => ({ kind, subject, message: "m", raisedAt: at, updatedAt: at });
+const alert = (kind: string, subject: string): Alert => ({ id: 1, severity: "warning", acknowledged: false, kind, subject, message: "m", raisedAt: at, updatedAt: at });
 const status = (id: string, state: AppStatus["state"], health: AppStatus["health"]) =>
   ({ id, name: id, state, health }) as AppStatus;
 
@@ -29,4 +29,9 @@ test("a failing App shows once, before and after its Alert; a stopped one is no 
   const failing = status("x.notes", "running", "unhealthy");
   assert.equal(problemsNow([], [failing, status("b", "stopped", "unknown")]).length, 1);
   assert.equal(problemsNow([alert("app_unhealthy", "x.notes")], [failing]).length, 1);
+});
+
+test("a snoozed App stays off the launcher even during a failing health check", () => {
+  const a = { ...alert("app_unhealthy", "notes"), snoozedUntil: "2031-01-01T00:00:00Z" };
+  assert.deepEqual(problemsNow([a], [status("notes", "running", "unhealthy")]), []);
 });

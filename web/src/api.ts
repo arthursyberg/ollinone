@@ -378,6 +378,10 @@ export interface KeptData {
 }
 
 export interface Alert {
+  id: number;
+  severity: "info" | "warning" | "critical";
+  acknowledged: boolean;
+  snoozedUntil?: string;
   kind: string;
   subject: string;
   message: string;
@@ -477,7 +481,9 @@ export const api = {
   updates: () => call<Updates>("GET", "/updates"),
   /** Asks the Core to check now, and to install a newer Release if there is one. */
   checkForUpdates: () => call<{ requestedAt: string }>("POST", "/updates/check"),
-  alerts: () => call<{ alerts: Alert[] }>("GET", "/alerts"),
+  alerts: () => call<{ alerts: Alert[]; history: Alert[] }>("GET", "/alerts"),
+  respondAlert: (id: number, action: "acknowledge" | "snooze") =>
+    call<void>("POST", `/alerts/${action}`, { id }),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
   startTunnelChange: (token: string, domain: string) => call<TunnelChange>("POST", "/tunnel/change", { token, domain }),
   tunnelChange: () => call<TunnelChange>("GET", "/tunnel/change"),

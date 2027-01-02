@@ -269,8 +269,20 @@ func TestTunnelRepairIsOnlyForTheHomeNetwork(t *testing.T) {
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
 	admin.client = signedInAgain(t, hub, admin.client)
 	takeTunnelDown(t, hub)
+	if _, ok := findAlert(alerts(t, admin.client), "tunnel_down", "tunnel"); ok {
+		t.Fatal("transient outage paged immediately")
+	}
 	waitRepairOpen(t, hub.Home(t))
 	waitAlert(t, admin.client, hub.URL, true)
+	a, ok := findAlert(alerts(t, admin.client), "tunnel_down", "tunnel")
+	if !ok || a.Severity != "critical" {
+		t.Fatalf("sustained outage = %+v", a)
+	}
+	wantStatus(t, "acknowledge", admin.client.Post("/api/v1/alerts/acknowledge", map[string]int64{"id": a.ID}), 204)
+	time.Sleep(2 * time.Second)
+	if repeat, ok := findAlert(alerts(t, admin.client), "tunnel_down", "tunnel"); !ok || repeat.ID != a.ID || !repeat.Acknowledged {
+		t.Fatalf("acknowledgement lost: %+v", repeat)
+	}
 
 	// The Tunnel comes back by itself: the page and the Alert go.
 	if out, err := exec.Command("docker", "unpause", hub.Project()+"-cloudflared").CombinedOutput(); err != nil {
@@ -280,6 +292,11 @@ func TestTunnelRepairIsOnlyForTheHomeNetwork(t *testing.T) {
 		t.Fatalf("Tunnel Repair open once the Tunnel is back: %+v", st)
 	}
 	waitAlert(t, admin.client, hub.URL, false)
+	var out struct{ History []alert }
+	admin.client.Get("/api/v1/alerts").JSON(t, &out)
+	if info, ok := findAlert(out.History, "tunnel_down", "tunnel"); !ok || info.Severity != "info" || info.ID != a.ID {
+		t.Fatalf("recovery history: %+v", out.History)
+	}
 	takeTunnelDown(t, hub)
 	waitRepairOpen(t, hub.Home(t))
 

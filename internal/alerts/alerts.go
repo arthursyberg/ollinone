@@ -1,11 +1,4 @@
-// Package alerts is the Hub's single list of problems, shown to Admins in
-// the Hub (the Hub sends no email or other notifications).
-//
-// Each Alert is one open problem, identified by its kind and its subject
-// (what it concerns: an App's id, a disk, a backup destination). The
-// module that noticed a problem raises it, and clears it itself once the
-// problem is gone, so the list only ever shows what is wrong now. Raising
-// a problem that is already open only updates its message.
+// Package alerts tracks the Hub’s open problems and recent recoveries.
 package alerts
 
 import (
@@ -23,6 +16,7 @@ const (
 	// AppUnhealthy: an App that should be running keeps failing its
 	// health check, or keeps crashing. Subject: the App's id.
 	AppUnhealthy Kind = "app_unhealthy"
+	DriveFailing Kind = "drive_failing"
 	// DiskNearlyFull: the disk holding App Data is nearly full. Subject:
 	// the disk.
 	DiskNearlyFull Kind = "disk_nearly_full"
@@ -54,8 +48,12 @@ const (
 
 // Alert is one open problem.
 type Alert struct {
-	Kind    Kind
-	Subject string
+	Acknowledged bool
+	SnoozedUntil *time.Time
+	ID           int64
+	Severity     Severity
+	Kind         Kind
+	Subject      string
 	// Message tells an Admin what is wrong, in plain words.
 	Message string
 	// RaisedAt is when the problem was first seen; UpdatedAt when it was
@@ -73,9 +71,22 @@ func New(db *pgxpool.Pool) *Alerts { return &Alerts{db: db} }
 // Raise opens an Alert, or updates the message of the open one with the
 // same kind and subject.
 func (a *Alerts) Raise(ctx context.Context, kind Kind, subject, message string) error {
-	_, err := a.db.Exec(ctx, `INSERT INTO alerts (kind, subject, message) VALUES ($1, $2, $3)
-		ON CONFLICT (kind, subject) DO UPDATE SET message = EXCLUDED.message, updated_at = now()`,
-		kind, subject, message)
+	severity := Warning
+	switch kind {
+	case DriveFailing, TestRestoreFailed, TunnelDown, UpdateRolledBack, UpdateRollbackFailed:
+		severity = Critical
+	}
+	return a.raise(ctx, kind, subject, message, severity)
+}
+
+func (a *Alerts) raise(ctx context.Context, kind Kind, subject, message string, severity Severity) error {
+	_, err := a.db.Exec(ctx, `INSERT INTO alerts (kind, subject, message,severity) VALUES ($1, $2, $3,$4)
+		ON CONFLICT (kind, subject) DO UPDATE SET
+    occurrences = alerts.occurrences + 1,
+    severity = CASE WHEN alerts.kind = 'backup_failed' AND alerts.occurrences >= 2
+                    THEN 'critical' ELSE EXCLUDED.severity END,
+    message = EXCLUDED.message, updated_at = now()`,
+		kind, subject, message, severity)
 	return err
 }
 
@@ -97,13 +108,37 @@ func (a *Alerts) ClearAllBut(ctx context.Context, kind Kind, keep []string) erro
 
 // List returns the open Alerts, oldest first.
 func (a *Alerts) List(ctx context.Context) ([]Alert, error) {
-	rows, err := a.db.Query(ctx, `SELECT kind, subject, message, raised_at, updated_at FROM alerts
+	rows, err := a.db.Query(ctx, `SELECT acknowledged,CASE WHEN snoozed_until > now() THEN snoozed_until END,id,severity,kind, subject, message, raised_at, updated_at FROM alerts
 		ORDER BY raised_at, kind, subject`)
 	if err != nil {
 		return nil, err
 	}
+	return collect(rows)
+}
+
+// History lists recent recoveries without interrupting the Admin.
+func (a *Alerts) History(ctx context.Context) ([]Alert, error) {
+	rows, err := a.db.Query(ctx, `SELECT false,NULL::timestamptz,id,'info',kind,subject,message,raised_at,resolved_at FROM alert_history ORDER BY resolved_at DESC,id DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows)
+}
+
+func collect(rows pgx.Rows) ([]Alert, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Alert, error) {
 		var x Alert
-		return x, r.Scan(&x.Kind, &x.Subject, &x.Message, &x.RaisedAt, &x.UpdatedAt)
+		return x, r.Scan(&x.Acknowledged, &x.SnoozedUntil, &x.ID, &x.Severity, &x.Kind, &x.Subject, &x.Message, &x.RaisedAt, &x.UpdatedAt)
 	})
+}
+
+// Respond records an Admin action on this occurrence only.
+func (a *Alerts) Respond(ctx context.Context, id int64, snooze bool) (bool, error) {
+	query := `UPDATE alerts SET acknowledged=true, snoozed_until=NULL WHERE id=$1`
+	if snooze {
+		query = `UPDATE alerts SET snoozed_until=now()+interval '1 hour'
+ WHERE id=$1 AND severity='warning' AND NOT acknowledged`
+	}
+	result, err := a.db.Exec(ctx, query, id)
+	return result.RowsAffected() == 1, err
 }

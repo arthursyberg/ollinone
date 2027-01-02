@@ -236,7 +236,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, errors.New("OLLINONE_SSH_SETUP_WINDOW is not a duration such as 1h")
 	}
 	c.SSHSetupWindow = sshWindow
-	percent, err := strconv.ParseFloat(get("OLLINONE_DISK_ALERT_PERCENT", "90"), 64)
+	percent, err := strconv.ParseFloat(get("OLLINONE_DISK_ALERT_PERCENT", "80"), 64)
 	if err != nil || percent <= 0 || percent > 100 {
 		return c, errors.New("OLLINONE_DISK_ALERT_PERCENT is not a percentage such as 90")
 	}

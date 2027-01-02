@@ -41,8 +41,27 @@ func (u DiskUsage) PercentFull() float64 {
 	return 100 * float64(u.Used) / float64(u.Used+u.Free)
 }
 
-// DiskWatcher raises a DiskNearlyFull Alert while the disk holding Path is at
-// least AlertPercent full, and clears it once it is not.
+type Severity string
+
+const (
+	Warning  Severity = "warning"
+	Critical Severity = "critical"
+)
+
+// Severity allows earlier warnings, never later than 80%.
+func (u DiskUsage) Severity(threshold float64) Severity {
+	full := u.PercentFull()
+	if full > 95 {
+		return Critical
+	}
+	if full > 80 || full > threshold {
+		return Warning
+	}
+	return ""
+}
+
+// DiskWatcher raises a DiskNearlyFull Alert while the disk holding Path exceeds
+// the warning threshold, and clears it once it is not.
 type DiskWatcher struct {
 	Path         string
 	AlertPercent float64
@@ -59,10 +78,10 @@ func (w *DiskWatcher) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if full := u.PercentFull(); full >= w.AlertPercent {
-		return w.Alerts.Raise(ctx, DiskNearlyFull, dataDisk, fmt.Sprintf(
+	if severity := u.Severity(w.AlertPercent); severity != "" {
+		return w.Alerts.raise(ctx, DiskNearlyFull, dataDisk, fmt.Sprintf(
 			"The disk holding App Data is %.0f%% full, with %s free. Uninstall and Purge Apps you no longer need, or move to a bigger disk.",
-			full, Bytes(u.Free)))
+			u.PercentFull(), Bytes(u.Free)), severity)
 	}
 	return w.Alerts.Clear(ctx, DiskNearlyFull, dataDisk)
 }
@@ -70,6 +89,9 @@ func (w *DiskWatcher) Check(ctx context.Context) error {
 // Run checks the disk every interval until ctx ends.
 func (w *DiskWatcher) Run(ctx context.Context, interval time.Duration) {
 	Every(ctx, interval, func() {
+		if err := w.checkDrives(ctx); err != nil && ctx.Err() == nil {
+			w.Log.Warn("checking drive health", "err", err)
+		}
 		if err := w.Check(ctx); err != nil && ctx.Err() == nil {
 			w.Log.Warn("checking disk space", "path", w.Path, "err", err)
 		}

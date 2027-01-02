@@ -90,7 +90,7 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_SOURCES_REFRESH_INTERVAL` | `1h` | How often the Hub fetches both Sources again, so new Apps and versions appear on their own. An App installed from the Community Source switches to the Official Source once promoted there, keeping its App Data. |
 | `OLLINONE_APP_START_TIMEOUT` | `3m` | How long a new App may take to pass its health check before its install is rolled back. |
 | `OLLINONE_CHECK_INTERVAL` | `30s` | How often the Hub checks each App's health and the data disk's free space. An App that fails three checks in a row raises an Alert. |
-| `OLLINONE_DISK_ALERT_PERCENT` | `90` | How full the disk holding App Data may get before the Hub raises an Alert. |
+| `OLLINONE_DISK_ALERT_PERCENT` | `80` | Warn above this percentage. Higher values still warn above 80%. Above 95% is always Critical. |
 | `OLLINONE_DOCKER_GID` | `999` | Group id that owns the Docker socket; the Hub joins it to start Apps. |
 | `OLLINONE_DOCKER_SOCKET` | `/var/run/docker.sock` | The Docker socket on the machine. |
 | `OLLINONE_CLOUDFLARED_IMAGE` | a pinned `cloudflare/cloudflared` | The cloudflared image the Hub runs for the Tunnel. |
