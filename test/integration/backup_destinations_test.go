@@ -301,6 +301,8 @@ func TestBucketHistoryProtectsOlderSnapshot(t *testing.T) {
 	t.Parallel()
 	hub := harness.Start(t, harness.WithEnv("HUBTEST_DELETION_WINDOW", "1s"), harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	// Enroll the retained account before backup so the restored Hub can verify its second factor.
+	signedInClient(t, hub, "personal", personalPassword)
 	endpoint, server := s3Server(t, hub.Project())
 	bucket := map[string]string{"kind": "s3", "endpoint": endpoint, "bucket": "hub", "prefix": "home", "accessKeyId": "testkey", "secretAccessKey": "testsecret123"}
 	wantStatus(t, "save bucket", setDestination(admin.client, "bucket", bucket), http.StatusNoContent)

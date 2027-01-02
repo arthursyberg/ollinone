@@ -310,6 +310,8 @@ func TestOfflineHistoryRequiresReview(t *testing.T) {
 	old := harness.Start(t, opts...)
 	t.Cleanup(func() { onHost(t, old.Project(), folders, "rm -rf /dest/*") })
 	ana := setUpAdminWithSecondFactor(t, old, "ana")
+	// Enroll the retained account before backup so the restored Hub can verify its second factor.
+	signedInClient(t, old, "personal", personalPassword)
 	wantStatus(t, "adding drive", setDestination(ana.client, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
 	takeBackup(t, ana.client)
 	onHost(t, old.Project(), drive, "cp /dest/ollinone-backups/deletions.enc /dest/previous")
