@@ -22,6 +22,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
+	"github.com/arthursyberg/OllinOne/internal/push"
 	"github.com/arthursyberg/OllinOne/internal/restrictions"
 	"github.com/arthursyberg/OllinOne/internal/sources"
 	"github.com/arthursyberg/OllinOne/internal/sshkey"
@@ -50,6 +51,8 @@ type Deps struct {
 	Notices *notices.Notices
 	// Alerts is the list of Hub problems Admins see.
 	Alerts *alerts.Alerts
+	// Push sends Critical Alerts to the Admin's browsers.
+	Push *push.Service
 	// Backup takes and restores backups and holds the backup key for the
 	// Recovery Kit. Nil leaves backups out of the API.
 	Backup *backup.Backup
@@ -104,6 +107,7 @@ func New(d Deps) http.Handler {
 	s.routesRestrictions(mux)
 	s.routesAppUpdates(mux)
 	s.routesRunning(mux)
+	s.routesPush(mux)
 	s.routesUpdates(mux)
 	s.routesUninstall(mux)
 	s.routesTunnel(mux)

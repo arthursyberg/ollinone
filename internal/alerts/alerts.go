@@ -78,10 +78,17 @@ type Alert struct {
 }
 
 // Alerts is the list, kept in the Hub's own database.
-type Alerts struct{ db *pgxpool.Pool }
+type Alerts struct {
+	db     *pgxpool.Pool
+	raised chan struct{}
+}
 
 // New returns the Alerts list kept in db.
-func New(db *pgxpool.Pool) *Alerts { return &Alerts{db: db} }
+func New(db *pgxpool.Pool) *Alerts { return &Alerts{db: db, raised: make(chan struct{}, 1)} }
+
+// Raised receives after an Alert was raised or observed again, for the one
+// reader that pages the Admin. Raising never waits for that reader.
+func (a *Alerts) Raised() <-chan struct{} { return a.raised }
 
 // Raise opens an Alert, or updates the message of the open one with the
 // same kind and subject.
@@ -102,6 +109,12 @@ func (a *Alerts) raise(ctx context.Context, kind Kind, subject, message string, 
 			                 THEN 'critical' ELSE EXCLUDED.severity END,
 			message = EXCLUDED.message, updated_at = now()`,
 		kind, subject, message, severity)
+	if err == nil {
+		select {
+		case a.raised <- struct{}{}:
+		default:
+		}
+	}
 	return err
 }
 
