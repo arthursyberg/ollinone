@@ -204,11 +204,13 @@ func run(log *slog.Logger) error {
 			return errors.Join(users.EndAllSessions(ctx, tx), oidc.RevokeAll(ctx, tx))
 		},
 	})
-	// A restored Hub runs on the Tunnel set up on this Core before the
-	// restore, not the backup's: its domain is the one read below.
+	// A restored Hub keeps the backup's saved Ingress unless the Admin
+	// explicitly asked to replace it with this Core's access settings.
 	if restoring != nil {
-		if err := tun.Adopt(ctx, restoring.Tunnel()); err != nil {
-			return err
+		if replace, ok := restoring.ReplaceIngress(); ok {
+			if err := tun.Adopt(ctx, replace); err != nil {
+				return err
+			}
 		}
 	}
 	domain, err := tun.Domain(ctx)

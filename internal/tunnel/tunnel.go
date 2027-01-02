@@ -359,6 +359,49 @@ func (s *Service) Adopt(ctx context.Context, set Settings) error {
 	return nil
 }
 
+// ValidateRestored checks that db holds a verified Ingress whose sealed token
+// opens with box and whose domain/token are valid, then clears any stale setup
+// claim or setup token from before the backup.
+func ValidateRestored(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, box *secrets.Box) error {
+	var domain, tunnelID string
+	var sealed []byte
+	var verified, local bool
+	err := db.QueryRow(ctx, `SELECT domain, tunnel_id, token_sealed, verified, local_access FROM tunnel`).
+		Scan(&domain, &tunnelID, &sealed, &verified, &local)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("tunnel: the backup holds no access settings")
+	}
+	if err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	if !verified {
+		return errors.New("tunnel: the backup's access settings were never verified")
+	}
+	token, err := box.Open(sealLabel, sealed)
+	if err != nil {
+		return fmt.Errorf("tunnel: the backup's tunnel token: %w", err)
+	}
+	if !local || token != "" || domain != "" {
+		tok, err := ParseToken(token)
+		if err != nil {
+			return fmt.Errorf("tunnel: the backup's tunnel token: %w", err)
+		}
+		if tunnelID != "" && tok.TunnelID != tunnelID {
+			return errors.New("tunnel: the backup's tunnel token does not match its tunnel id")
+		}
+		if _, err := ParseDomain(domain); err != nil {
+			return fmt.Errorf("tunnel: the backup's domain: %w", err)
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE tunnel SET setup_token_hash = NULL, setup_token_expires_at = NULL, claim_hash = NULL`); err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	return nil
+}
+
 // NewSetupToken returns a new one-time setup token, replacing any earlier
 // one, for a local HTTPS setup link. It lasts the configured lifetime.
 func (s *Service) NewSetupToken(ctx context.Context) (string, error) {

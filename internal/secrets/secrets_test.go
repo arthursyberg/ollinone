@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/arthursyberg/OllinOne/internal/store/storetest"
 )
 
 func TestKeyIsCreatedOnceAndKept(t *testing.T) {
@@ -84,5 +86,31 @@ func TestGeneratedSecretsAreLongAndDistinct(t *testing.T) {
 	}
 	if a == b {
 		t.Fatal("two generated secrets are equal")
+	}
+}
+
+func TestVerifyAllChecksRestoredAppSecrets(t *testing.T) {
+	ctx := t.Context()
+	db := storetest.Start(t).Open(t, 4)
+	box, err := NewBox(bytes.Repeat([]byte{3}, keySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewBox(bytes.Repeat([]byte{4}, keySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyAll(ctx, db, box); err != nil {
+		t.Fatalf("empty app_secrets failed: %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app_secrets (app_id, name, sealed, pending) VALUES ($1, $2, $3, false)`,
+		"org.example.notes", "key", box.Seal(label("org.example.notes", "key"), "secret")); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyAll(ctx, db, box); err != nil {
+		t.Fatalf("valid app_secrets failed: %v", err)
+	}
+	if err := VerifyAll(ctx, db, other); err == nil {
+		t.Fatal("app_secrets sealed with another key passed VerifyAll")
 	}
 }
