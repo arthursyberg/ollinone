@@ -103,6 +103,7 @@ export function DialogActions({ children }: { children: React.ReactNode }) {
 /**
  * ConfirmDialog is a Dialog with nothing to fill in: it runs confirm on its
  * main button, closes once that worked and says what went wrong otherwise.
+ * It stays open when confirm answers false: there is more to ask.
  */
 export function ConfirmDialog({
   open,
@@ -122,11 +123,10 @@ export function ConfirmDialog({
   confirmLabel: string;
   pendingLabel?: string;
   destructive?: boolean;
-  confirm: () => Promise<void>;
+  confirm: () => Promise<void | false>;
 }) {
   const action = useAction(async () => {
-    await confirm();
-    onClose();
+    if ((await confirm()) !== false) onClose();
   });
   const { setError } = action;
   React.useLayoutEffect(() => {
@@ -169,7 +169,7 @@ export function ConfirmButton({
   question: React.ReactNode;
   confirmLabel: string;
   pendingLabel?: string;
-  confirm: () => Promise<void>;
+  confirm: () => Promise<void | false>;
 } & Omit<React.ComponentProps<typeof Button>, "onClick" | "title">) {
   const [asking, setAsking] = React.useState(false);
   return (

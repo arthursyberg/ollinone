@@ -19,9 +19,13 @@ func fakeCore(t *testing.T, dir string) (taken func() int) {
 	go func() {
 		defer close(stopped)
 		for {
+			// Hold the count while removing: Ask returns as soon as the
+			// request is gone, and the count is read right after.
+			v := <-n
 			if os.Remove(filepath.Join(dir, "request")) == nil {
-				n <- <-n + 1
+				v++
 			}
+			n <- v
 			select {
 			case <-done:
 				return

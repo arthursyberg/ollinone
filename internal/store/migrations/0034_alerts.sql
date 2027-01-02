@@ -23,7 +23,7 @@ CREATE TRIGGER alert_transition BEFORE UPDATE OF severity ON alerts
 FOR EACH ROW EXECUTE FUNCTION alert_transition();
 
 UPDATE alerts SET severity='critical'
-WHERE kind IN ('tunnel_down','test_restore_failed','update_rolled_back','update_rollback_failed','drive_failing');
+WHERE kind IN ('app_update_rolled_back','tunnel_down','test_restore_failed','update_rolled_back','update_rollback_failed','drive_failing');
 
 -- Clear, ClearAllBut and destination removal all resolve by deleting.
 CREATE TABLE alert_history (

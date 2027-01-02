@@ -3,6 +3,7 @@ import * as React from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 
 import { AlertsProvider, useAlerts } from "@/alerts";
+import { ConnectionNotice } from "@/components/connection-notice";
 import { Loading } from "@/components/flow-screen";
 import { PaletteProvider, usePalette } from "@/components/palette";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,7 @@ export function AppShell() {
             </a>
             <TopBar />
             {admin && <CriticalBanner />}
+            <ConnectionNotice />
             <main id="main" tabIndex={-1} className={cn("flex flex-1 flex-col outline-none", admin && "pb-24 short:pb-0 md:pb-0")}>
               <React.Suspense fallback={<Loading />}>
                 <Outlet />

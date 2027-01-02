@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -27,16 +28,22 @@ func startForRepair(t *testing.T, opts ...harness.Option) *harness.Hub {
 
 // takeTunnelDown cuts the Tunnel off from Cloudflare, as a revoked token
 // or a deleted tunnel would: cloudflared stays, but never answers ready.
-// It sets up a condition; it changes nothing the Hub is told.
+// It sets up a condition; it changes nothing the Hub is told. After a repair
+// or a restart the Hub may still be replacing cloudflared, so it waits for
+// one that runs.
 func takeTunnelDown(t *testing.T, hub *harness.Hub) {
 	t.Helper()
-	if out, err := exec.Command("docker", "pause", hub.Project()+"-cloudflared").CombinedOutput(); err != nil {
-		t.Fatalf("taking the Tunnel down: %v\n%s", err, out)
-	}
+	eventually(t, 30*time.Second, "taking the Tunnel down", func() string {
+		if out, err := exec.Command("docker", "pause", hub.Project()+"-cloudflared").CombinedOutput(); err != nil {
+			return fmt.Sprintf("%v: %s", err, out)
+		}
+		return ""
+	})
 }
 
 type tunnelRepair struct {
 	Open   bool
+	Local  bool
 	Domain string
 	HubURL string
 	Change *tunnelChange
@@ -100,7 +107,7 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	hub := startForRepair(t)
 	admin := setUpAdminWithSecondFactor(t, hub, "ana")
 	admin.client = signedInAgain(t, hub, admin.client)
-	home := hub.Home(t).WithTimeout(time.Minute)
+	home, local := hub.Home(t), hub.Local(t).WithTimeout(time.Minute)
 	token := harness.TunnelToken("n3w-s3cret")
 
 	// While the Tunnel is healthy, the Core's address offers nothing.
@@ -111,7 +118,7 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	if r := home.Get("/tunnel-repair"); r.StatusCode != http.StatusPermanentRedirect || r.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("the repair page with the Tunnel healthy: %s, Cache-Control %q", r.Status, r.Header.Get("Cache-Control"))
 	}
-	wantError(t, "repairing a healthy Tunnel", repair(home, admin.recoveryCode, token, ""), http.StatusConflict, "tunnel_repair_closed")
+	wantError(t, "repairing a healthy Tunnel", repair(local, admin.recoveryCode, token, ""), http.StatusConflict, "tunnel_repair_closed")
 	if hasAlert(t, admin.client, hub.URL, "tunnel_down") {
 		t.Fatal("a tunnel_down Alert with the Tunnel healthy")
 	}
@@ -141,11 +148,11 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 		map[string]string{"recoveryCode": admin.recoveryCode, "token": token}), http.StatusForbidden, "not_at_core_address")
 
 	// The recovery code is asked for, never a password.
-	wantError(t, "a wrong recovery code", repair(home, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF", token, ""), http.StatusUnauthorized, "bad_recovery_code")
-	wantError(t, "the Admin's password", repair(home, admin.password, token, ""), http.StatusUnauthorized, "bad_recovery_code")
+	wantError(t, "a wrong recovery code", repair(local, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF", token, ""), http.StatusUnauthorized, "bad_recovery_code")
+	wantError(t, "the Admin's password", repair(local, admin.password, token, ""), http.StatusUnauthorized, "bad_recovery_code")
 
 	// A token that does not connect saves nothing, and says why.
-	r := repair(home, admin.recoveryCode, harness.TunnelToken("refused"), "")
+	r := repair(local, admin.recoveryCode, harness.TunnelToken("refused"), "")
 	wantError(t, "a token that does not connect", r, http.StatusBadGateway, "tunnel_not_connected")
 	if !strings.Contains(string(r.Body), "Invalid tunnel secret") {
 		t.Fatalf("no cloudflared logs in %s", r.Body)
@@ -164,7 +171,7 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	if c := changeSettles(t, admin.client); c.State != "verifying" {
 		t.Fatalf("a change from settings = %+v", c)
 	}
-	wantError(t, "a wrong recovery code during a change", repair(home, "wrong", token, ""), http.StatusUnauthorized, "bad_recovery_code")
+	wantError(t, "a wrong recovery code during a change", repair(local, "wrong", token, ""), http.StatusUnauthorized, "bad_recovery_code")
 	if c := changeSettles(t, admin.client); c.State != "verifying" {
 		t.Fatalf("a change from settings after a wrong recovery code = %+v", c)
 	}
@@ -175,7 +182,7 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	// The page keeps asking meanwhile, and stays open throughout.
 	repaired := make(chan *harness.Response, 1)
 	go func() {
-		repaired <- repair(home, " "+strings.ToLower(admin.recoveryCode)+" ", token, "https://Moved.example.org/")
+		repaired <- repair(local, " "+strings.ToLower(admin.recoveryCode)+" ", token, "https://Moved.example.org/")
 	}()
 	for r = nil; r == nil; {
 		select {
@@ -235,7 +242,7 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	if r := home.Get("/tunnel-repair"); r.StatusCode != http.StatusPermanentRedirect || r.Header.Get("Location") != newHub+"/tunnel-repair" {
 		t.Fatalf("the repair page after the repair: %s, Location %q", r.Status, r.Header.Get("Location"))
 	}
-	wantError(t, "repairing again", repair(home, admin.recoveryCode, token, ""), http.StatusConflict, "tunnel_repair_closed")
+	wantError(t, "repairing again", repair(local, admin.recoveryCode, token, ""), http.StatusConflict, "tunnel_repair_closed")
 
 	// The Admin reaches the Hub through the Tunnel at its new domain, sees
 	// it connected, and the Alert clears.
@@ -257,10 +264,10 @@ func TestTunnelRepairGivesADownHubANewTunnel(t *testing.T) {
 	takeTunnelDown(t, hub)
 	waitRepairOpen(t, home)
 	for i := 1; i < 5; i++ {
-		wantError(t, "a wrong recovery code", repair(home, "wrong", token, ""), http.StatusUnauthorized, "bad_recovery_code")
+		wantError(t, "a wrong recovery code", repair(local, "wrong", token, ""), http.StatusUnauthorized, "bad_recovery_code")
 	}
-	wantError(t, "the fifth wrong code", repair(home, "wrong", token, ""), http.StatusTooManyRequests, "too_many_attempts")
-	wantError(t, "the right code after too many", repair(home, admin.recoveryCode, token, ""), http.StatusTooManyRequests, "too_many_attempts")
+	wantError(t, "the fifth wrong code", repair(local, "wrong", token, ""), http.StatusTooManyRequests, "too_many_attempts")
+	wantError(t, "the right code after too many", repair(local, admin.recoveryCode, token, ""), http.StatusTooManyRequests, "too_many_attempts")
 }
 
 func TestTunnelRepairIsOnlyForTheHomeNetwork(t *testing.T) {
@@ -300,13 +307,16 @@ func TestTunnelRepairIsOnlyForTheHomeNetwork(t *testing.T) {
 	takeTunnelDown(t, hub)
 	waitRepairOpen(t, hub.Home(t))
 
+	atLocal := hub.Local(t)
 	// Count only a documentation range as home, so this test's own
 	// address is outside it.
 	hub.SetEnv(t, "OLLINONE_HOME_NETWORKS", "192.0.2.0/24")
 	time.Sleep(2 * repairAfter)
 	away := hub.Home(t).WithTimeout(time.Minute)
 	wantError(t, "Tunnel Repair from outside", away.Get("/api/v1/tunnel-repair"), http.StatusForbidden, "not_home_network")
+	wantError(t, "turning on Local access from outside", repairLocal(away, admin.recoveryCode), http.StatusForbidden, "not_home_network")
 	wantError(t, "repairing from outside", repair(away, admin.recoveryCode, harness.TunnelToken("n3w"), ""), http.StatusForbidden, "not_home_network")
+	wantError(t, "repairing from outside at local HTTPS", repair(atLocal, admin.recoveryCode, harness.TunnelToken("n3w"), ""), http.StatusForbidden, "not_home_network")
 	r := away.DoWithHeaders(http.MethodPost, "/api/v1/tunnel-repair",
 		map[string]string{"recoveryCode": admin.recoveryCode, "token": harness.TunnelToken("n3w")},
 		http.Header{"X-Forwarded-For": {"192.0.2.10"}})

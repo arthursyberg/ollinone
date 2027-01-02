@@ -32,8 +32,12 @@ jobs:
       - run: go test ./...
 
   integration:
-    name: Integration tests (Seam 1)
+    name: Integration tests (Seam 1, ${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +56,37 @@ jobs:
       - name: Ensure Chromium is installed for browser tests
         run: command -v google-chrome || command -v chromium || command -v chromium-browser || (sudo apt-get update && sudo apt-get install -y chromium-browser)
       - name: Seam 1 tests against real Docker, PostgreSQL and Caddy
-        run: go test -tags integration -timeout 30m -v ./test/integration/...
+        # Each test runs in exactly one part: every third one of the list.
+        shell: bash
+        run: |
+          tests=$(go test -tags integration -list '^Test' ./test/integration/ | grep '^Test' | grep -v '^TestScopedHost' |
+            awk 'NR % 3 == ${{ matrix.part }} - 1' | paste -sd '|')
+          test -n "$tests"
+          go test -tags integration -timeout 30m -v -run "^($tests)\$" ./test/integration/
+
+  scoped-host:
+    name: Install alongside existing services (${{ matrix.distro }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, ubuntu]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build front end
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Install, restart and roll back on a disposable machine
+        run: go test -tags integration -timeout 25m -v -run '^TestScopedHost.*/${{ matrix.distro }}$' ./test/integration/
 
   image:
     name: Hub image builds from source

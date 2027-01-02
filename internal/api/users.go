@@ -17,6 +17,7 @@ func (s *server) routesUsers(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/users", s.adminOnly(s.listUsers))
 	mux.HandleFunc("PUT "+Prefix+"/users/{username}/role", s.adminOnly(s.setRole))
 	mux.HandleFunc("POST "+Prefix+"/users/{username}/password-reset", s.adminOnly(s.createPasswordReset))
+	mux.HandleFunc("POST "+Prefix+"/users/{username}/sign-in-link", s.adminOnly(s.createSignInLink))
 	mux.HandleFunc("DELETE "+Prefix+"/users/{username}/second-factor", s.adminOnly(s.resetSecondFactor))
 	mux.HandleFunc("GET "+Prefix+"/invites", s.adminOnly(s.listInvites))
 	mux.HandleFunc("POST "+Prefix+"/invites", s.adminOnly(s.createInvite))
@@ -30,12 +31,13 @@ type userInfoJSON struct {
 	Username     string     `json:"username"`
 	Role         string     `json:"role"`
 	SecondFactor bool       `json:"secondFactor"`
+	Passkey      bool       `json:"passkey"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastSignInAt *time.Time `json:"lastSignInAt"`
 }
 
 func toUserInfoJSON(u identity.UserInfo) userInfoJSON {
-	return userInfoJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor,
+	return userInfoJSON{Username: u.Username, Role: string(u.Role), SecondFactor: u.SecondFactor, Passkey: u.Passkey,
 		CreatedAt: u.CreatedAt, LastSignInAt: u.LastSignInAt}
 }
 
@@ -56,7 +58,7 @@ func (s *server) toLinkJSON(page string, l identity.Link) linkJSON {
 }
 
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.Identity.ListUsers(r.Context())
+	users, err := s.Identity.ListUsers(r.Context(), s.passkeySite(r).Domain)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -80,6 +82,17 @@ func (s *server) createPasswordReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, s.toLinkJSON("/reset-password", l))
+}
+
+// createSignInLink makes a link that gets a User past the second step
+// once, with their password, to set up a Passkey or an authenticator app.
+func (s *server) createSignInLink(w http.ResponseWriter, r *http.Request) {
+	l, err := s.Identity.CreateSignInLink(r.Context(), currentUser(r), r.PathValue("username"))
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.toLinkJSON("/sign-in", l))
 }
 
 func (s *server) resetSecondFactor(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +144,8 @@ func (s *server) revokeInvite(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// join creates a User from an invite link and signs them in.
+// join creates a User from an invite link and signs them in, to set up a
+// Passkey or an authenticator app.
 func (s *server) join(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token    string `json:"token"`

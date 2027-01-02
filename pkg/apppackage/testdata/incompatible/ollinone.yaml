@@ -15,7 +15,7 @@ web: {address: notes, port: 8080, healthCheck: /healthz}
 needs:
   databases:
     - {name: main, engine: postgres, version: 99, extensions: [pg_trgm, pg_trgm, "bad name"]}
-    - {name: sessions, engine: redis, isolated: true, extensions: [hstore]}
+    - {name: sessions, engine: redis, isolated: true, extensions: [hstore], retention: exclude}
   storage:
     - {name: local, class: database, retention: exclude}
     - {name: uploads, class: mystery, retention: never}

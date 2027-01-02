@@ -24,6 +24,10 @@ func trustFixture(t testing.TB, repo, name string) string {
 	if filepath.Base(repo) != ".git" {
 		t.Fatalf("expected a fixture Git repository: %s", repo)
 	}
+	// A second Hub of the same Source must not take it from the first.
+	if entry, ok := fixtures.Load(repo); ok && entry.(fixtureSigner).source == name {
+		return entry.(fixtureSigner).key.Public().(minisign.PublicKey).String()
+	}
 	pub, key, err := minisign.GenerateEdDSAKey(nil)
 	if err != nil {
 		t.Fatal(err)

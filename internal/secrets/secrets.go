@@ -187,6 +187,19 @@ func (s *Store) Keep(ctx context.Context, appID string) error {
 	return err
 }
 
+// KeepAdded is Keep for the secrets an update added, whose Recovery Point is
+// that backup.
+func (s *Store) KeepAdded(ctx context.Context, appID, recoveryPoint string) error {
+	_, err := s.db.Exec(ctx, `UPDATE app_secrets SET pending = false, added_after = $2 WHERE app_id = $1 AND pending`, appID, recoveryPoint)
+	return err
+}
+
+// DropAdded forgets the secrets KeepAdded kept for that Recovery Point.
+func (s *Store) DropAdded(ctx context.Context, appID, recoveryPoint string) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM app_secrets WHERE app_id = $1 AND added_after = $2`, appID, recoveryPoint)
+	return err
+}
+
 // DropPending forgets the secrets an unfinished install of the App
 // generated. It is safe to repeat.
 func (s *Store) DropPending(ctx context.Context, appID string) error {

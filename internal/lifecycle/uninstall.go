@@ -42,6 +42,9 @@ type KeptData struct {
 	UninstalledAt time.Time
 	// Bytes is the disk it takes, or -1 when it could not be measured.
 	Bytes int64
+	// Unsafe says the App Data may be half changed: installing the App
+	// again brings it back from its Recovery Point first.
+	Unsafe bool
 }
 
 // Uninstall removes an installed App and keeps its App Data.
@@ -63,6 +66,11 @@ func (l *Lifecycle) Uninstall(ctx context.Context, appID string) error {
 		// Its settings, and its sign-in client with every token issued
 		// to it, go with it (ON DELETE CASCADE).
 		if _, err := tx.Exec(ctx, `DELETE FROM apps WHERE id = $1 AND state = 'installed'`, appID); err != nil {
+			return err
+		}
+		// A Hold that says how to bring half-changed App Data back stays
+		// with that App Data (see unsafe.go).
+		if _, err := tx.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1 AND phase <> 'changing'`, appID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO uninstalled_apps (id, name) VALUES ($1, $2)
@@ -122,6 +130,14 @@ func (l *Lifecycle) purge(ctx context.Context, appID string) error {
 	if _, err := l.db.Exec(ctx, `DELETE FROM app_restrictions WHERE app_id = $1`, appID); err != nil {
 		return err
 	}
+	// So does what would have brought it back.
+	if _, err := l.db.Exec(ctx, `DELETE FROM app_holds WHERE app_id = $1`, appID); err != nil {
+		return err
+	}
+	// So does how long to keep its backups.
+	if _, err := l.db.Exec(ctx, `DELETE FROM backup_retention WHERE app_id = $1`, appID); err != nil {
+		return err
+	}
 	// Notices waiting for it are moot: nothing of any User's is left.
 	_, err := l.db.Exec(ctx, `DELETE FROM notice_deliveries WHERE app_id = $1`, appID)
 	return err
@@ -145,6 +161,11 @@ func (l *Lifecycle) KeptData(ctx context.Context) ([]KeptData, error) {
 		if at != nil {
 			k.UninstalledAt = *at
 		}
+		damage, err := l.unsafeData(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		k.Unsafe = damage != nil
 		if k.Bytes, err = l.data.DataBytes(ctx, id); err != nil {
 			// One unmeasured size must not hide the list, and its Purge.
 			l.log.Warn("measuring kept App Data", "app", id, "err", err)

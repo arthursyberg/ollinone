@@ -1,6 +1,8 @@
 import {
   Clock,
+  Fingerprint,
   KeyRound,
+  Link as LinkIcon,
   MoreHorizontal,
   ShieldCheck,
   ShieldOff,
@@ -43,7 +45,7 @@ type Data =
 type Shown = { title: string; link: Link };
 
 /**
- * UsersPage is where Admins manage people: invite them, reset their password or second factor, and delete
+ * UsersPage is where Admins manage people: invite them, reset their password or lost device, and delete
  * them, with each User Deletion's 24-hour undo shown until it ends.
  */
 export function UsersPage() {
@@ -373,14 +375,19 @@ function UserRow({
             <span className="font-bold break-all">{u.username}</span>
             {me && <span className="text-sm text-muted-foreground">(you)</span>}
             {admin && <Badge>Admin</Badge>}
-            {u.secondFactor ? (
+            {u.passkey && (
+              <Badge>
+                <Fingerprint className="size-3.5 text-primary" aria-hidden="true" />
+                Passkey
+              </Badge>
+            )}
+            {u.secondFactor && (
               <Badge>
                 <ShieldCheck className="size-3.5 text-primary" aria-hidden="true" />
                 Two-factor on
               </Badge>
-            ) : (
-              <Badge muted>Two-factor off</Badge>
             )}
+            {!u.passkey && !u.secondFactor && <Badge muted>{admin ? "Password only" : "Needs a sign-in link"}</Badge>}
           </span>
           <span className="block text-sm text-muted-foreground">
             {u.lastSignInAt ? <>Last signed in <Ago iso={u.lastSignInAt} /></> : "Never signed in"}
@@ -404,18 +411,30 @@ function UserRow({
                 <KeyRound aria-hidden="true" />
                 Reset password
               </DropdownMenuItem>
-              {u.secondFactor && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  void run(async () => {
+                    onLink({ title: `Sign-in link for ${u.username}`, link: await api.createSignInLink(u.username) });
+                  })
+                }
+              >
+                <LinkIcon aria-hidden="true" />
+                Make a sign-in link
+              </DropdownMenuItem>
+              {(u.secondFactor || u.passkey) && (
                 <DropdownMenuItem
                   onSelect={() =>
                     void run(async () => {
                       await api.resetSecondFactor(u.username);
+                      const link = await api.createSignInLink(u.username);
                       await reload();
-                      return `Two-factor sign-in is off for ${u.username}. They can turn it on again.`;
+                      onLink({ title: `Sign-in link for ${u.username}`, link });
+                      return `${u.username} is signed out everywhere, and their Passkeys and authenticator app no longer work. Send them the link to set up new ones.`;
                     })
                   }
                 >
                   <ShieldOff aria-hidden="true" />
-                  Clear two-factor sign-in
+                  Lost device: reset sign-in
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />

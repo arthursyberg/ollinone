@@ -1,4 +1,3 @@
-import { ShieldAlert } from "lucide-react";
 import * as React from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation } from "react-router";
 
@@ -35,7 +34,7 @@ export function SettingsLayout() {
   const back = area === "system" && /^\/settings\/[^/]+\/?$/.test(pathname);
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-5 pt-3 pb-12">
-      {user.secondFactor && within.length > 1 && (
+      {within.length > 1 && (
         <nav aria-label={area === "people" ? "People" : "System"} className={cn(area === "system" && "hidden md:block")}>
           <ul className="flex flex-wrap gap-1">
             {within.map((s) => (
@@ -63,7 +62,7 @@ export function SettingsLayout() {
         </Link>
       )}
       <div className={cn("w-full min-w-0", area !== "shop" && pathname.replace(/\/$/, "") !== "/settings" && "max-w-4xl")}>
-        <React.Suspense fallback={<Loading />}>{user.secondFactor ? <Outlet /> : <SecondFactorNeeded />}</React.Suspense>
+        <React.Suspense fallback={<Loading />}><Outlet /></React.Suspense>
       </div>
     </div>
   );
@@ -284,7 +283,7 @@ function RecoveryKitTile() {
   const [data] = useLoad(() => api.recoveryKit());
   const outdated = data.state === "loaded" && !data.data.backupKeySaved && !!data.data.backupKey;
   return (
-    <Tile title="Recovery Kit" tone={outdated ? "bad" : "ok"} next={outdated ? { to: "/recovery-kit", label: "Add the backup key" } : undefined}>
+    <Tile title="Recovery Kit" tone={outdated ? "bad" : "ok"} next={{ to: "/recovery-kit", label: outdated ? "Add the backup key" : "Make a new one" }}>
       {told(data, () =>
         outdated
           ? "Yours has no backup key yet: without it, nobody can open your backups."
@@ -298,8 +297,10 @@ function SshTile() {
   const [data] = useLoad(() => api.repairKey());
   return (
     <Tile title="SSH" to="/settings/ssh">
-      {told(data, ({ key }) =>
-        key ? (
+      {told(data, ({ key, hostManaged }) =>
+        hostManaged ? (
+          "Managed on the machine itself. OllinOne leaves it alone."
+        ) : key ? (
           <span className="[overflow-wrap:anywhere]">
             One Repair Key may log in from home: {key.type}
             {key.comment && ` ${key.comment}`}.
@@ -309,21 +310,5 @@ function SshTile() {
         ),
       )}
     </Tile>
-  );
-}
-
-function SecondFactorNeeded() {
-  const heading = useScreenTitle("System");
-  return (
-    <Card className="flex max-w-xl flex-col items-start gap-3 p-7">
-      <ShieldAlert className="size-9" aria-hidden="true" />
-      <h1 ref={heading} tabIndex={-1} className="font-display text-2xl font-extrabold tracking-tight outline-none">
-        Turn on two-factor sign-in first
-      </h1>
-      <p className="text-muted-foreground">Admins must use two-factor sign-in to manage the Hub. Turn it on, then come back.</p>
-      <Button asChild>
-        <Link to="/security">Turn on two-factor sign-in</Link>
-      </Button>
-    </Card>
   );
 }

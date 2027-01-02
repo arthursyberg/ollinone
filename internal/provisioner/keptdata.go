@@ -11,10 +11,10 @@ import (
 )
 
 // Kept App Data after Uninstall: what stops it being reached while no App
-// uses it (Release), what it weighs (DataBytes, KeptApps), and the two
+// uses it (Release), what it weighs (DataBytes, KeptApps), and the three
 // ways App Data is destroyed: DropPending, for what an unfinished install
-// made, and Purge, for everything an App kept. Nothing else in the Hub
-// removes App Data.
+// made, DropAdded, for what an update that is rolled back added, and Purge,
+// for everything an App kept. Nothing else in the Hub removes App Data.
 
 // DropPending removes the App Data an unfinished install of the App
 // created, and forgets it. Kept App Data is left alone. It is safe to
@@ -22,6 +22,18 @@ import (
 func (p *Provisioner) DropPending(ctx context.Context, appID string) error {
 	errs := p.drop(ctx, appID, pendingRows)
 	return errors.Join(append(errs, p.cfg.Secrets.DropPending(ctx, appID))...)
+}
+
+// DropAdded removes the App Data that the update with this Recovery Point
+// added (KeepAdded), and nothing that was there before it. The caller has
+// restored that Recovery Point, and no version runs that uses what goes. It
+// is safe to repeat.
+func (p *Provisioner) DropAdded(ctx context.Context, appID, recoveryPoint string) error {
+	errs := p.drop(ctx, appID, rowsOf(`app_id = $1 AND added_after = `+literal(recoveryPoint)))
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return p.cfg.Secrets.DropAdded(ctx, appID, recoveryPoint)
 }
 
 // Purge permanently destroys all of the App's App Data: its PostgreSQL
@@ -91,27 +103,47 @@ func (p *Provisioner) volumes(ctx context.Context, appID string, rows rowsOf) ([
 }
 
 func (p *Provisioner) dropPostgres(ctx context.Context, appID string, which rowsOf) error {
-	rows, err := p.db.Query(ctx, `SELECT database, role FROM app_databases WHERE `+string(which), appID)
+	rows, err := p.db.Query(ctx, `SELECT database, role, server, other_server FROM app_databases WHERE `+string(which), appID)
 	if err != nil {
 		return err
 	}
-	type pair struct{ database, role string }
-	pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
-		var x pair
-		return x, r.Scan(&x.database, &x.role)
+	type row struct {
+		database, role, server string
+		old                    *string
+	}
+	found, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var x row
+		return x, r.Scan(&x.database, &x.role, &x.server, &x.old)
 	})
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, x := range pairs {
-		_, err := p.db.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, ident(x.database)))
-		if err == nil {
-			_, err = p.db.Exec(ctx, fmt.Sprintf(`DROP ROLE IF EXISTS %s`, ident(x.role)))
+	for _, x := range found {
+		on := []string{x.server}
+		if x.old != nil {
+			on = append(on, *x.old)
 		}
-		if err == nil {
-			_, err = p.db.Exec(ctx, `DELETE FROM app_databases WHERE database = $1`, x.database)
-		}
+		err := func() error {
+			for _, name := range on {
+				s, err := p.existing(ctx, name)
+				if err == nil && s != nil {
+					err = s.dropApp(ctx, x.database, x.role)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := p.db.Exec(ctx, `DELETE FROM app_databases WHERE database = $1`, x.database); err != nil {
+				return err
+			}
+			for _, name := range on {
+				if err := p.prune(ctx, name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("provisioner: dropping %s: %w", x.database, err))
 		}
@@ -174,21 +206,25 @@ func (p *Provisioner) dropStorage(ctx context.Context, appID string, rows rowsOf
 // installed. It is safe to repeat.
 func (p *Provisioner) Release(ctx context.Context, appID string) error {
 	var errs []error
-	rows, err := p.db.Query(ctx, `SELECT role FROM app_databases WHERE app_id = $1`, appID)
+	rows, err := p.db.Query(ctx, `SELECT role, server FROM app_databases WHERE app_id = $1`, appID)
 	if err != nil {
 		return err
 	}
-	roles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type login struct{ Role, Server string }
+	logins, err := pgx.CollectRows(rows, pgx.RowToStructByPos[login])
 	if err != nil {
 		return err
 	}
-	for _, role := range roles {
-		_, err := p.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s NOLOGIN`, ident(role)))
-		if err == nil {
-			_, err = p.db.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, role)
+	for _, x := range logins {
+		s, err := p.existing(ctx, x.Server)
+		if err == nil && s != nil {
+			_, err = s.db.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s NOLOGIN`, ident(x.Role)))
+			if err == nil {
+				err = s.endSessions(ctx, x.Role)
+			}
 		}
 		if err != nil && !isUndefinedObject(err) {
-			errs = append(errs, fmt.Errorf("provisioner: closing role %s: %w", role, err))
+			errs = append(errs, fmt.Errorf("provisioner: closing role %s: %w", x.Role, err))
 		}
 	}
 	if p.cfg.Valkey == nil {
@@ -220,41 +256,66 @@ func (p *Provisioner) Release(ctx context.Context, appID string) error {
 // PostgreSQL databases, the memory its Redis databases use and its file
 // storage. Secrets are too small to count.
 func (p *Provisioner) DataBytes(ctx context.Context, appID string) (int64, error) {
-	var n int64
-	err := p.db.QueryRow(ctx, `SELECT coalesce(sum(pg_database_size(database)), 0)::bigint
-		FROM app_databases WHERE app_id = $1 AND NOT pending`, appID).Scan(&n)
+	databases, files, err := p.DataSizes(ctx, appID)
+	return databases + files, err
+}
+
+// DataSizes returns what DataBytes does, databases and file storage apart.
+func (p *Provisioner) DataSizes(ctx context.Context, appID string) (databases, files int64, err error) {
+	rows, err := p.db.Query(ctx, `SELECT server, array_agg(database) FROM app_databases
+		WHERE app_id = $1 AND NOT pending GROUP BY server`, appID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
+	}
+	type held struct {
+		Server    string
+		Databases []string
+	}
+	on, err := pgx.CollectRows(rows, pgx.RowToStructByPos[held])
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, x := range on {
+		s, err := p.server(ctx, x.Server)
+		if err != nil {
+			return 0, 0, err
+		}
+		var size int64
+		if err := s.db.QueryRow(ctx, `SELECT coalesce(sum(pg_database_size(datname)), 0)::bigint
+			FROM pg_database WHERE datname = ANY($1)`, x.Databases).Scan(&size); err != nil {
+			return 0, 0, err
+		}
+		databases += size
 	}
 	if p.cfg.Valkey != nil {
 		dbs, err := p.redisDBs(ctx, appID, keptRows)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		for _, x := range dbs {
 			b, err := p.redisBytes(ctx, x.index)
 			if err != nil {
-				return 0, fmt.Errorf("provisioner: sizing Redis database %d: %w", x.index, err)
+				return 0, 0, fmt.Errorf("provisioner: sizing Redis database %d: %w", x.index, err)
 			}
-			n += b
+			databases += b
 		}
 	}
 	if p.cfg.Volumes != nil {
 		volumes, err := p.volumes(ctx, appID, keptRows)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if len(volumes) > 0 {
 			sizes, err := p.cfg.Volumes.VolumeSizes(ctx)
 			if err != nil {
-				return 0, fmt.Errorf("provisioner: sizing file storage: %w", err)
+				return 0, 0, fmt.Errorf("provisioner: sizing file storage: %w", err)
 			}
 			for _, v := range volumes {
-				n += sizes[v]
+				files += sizes[v]
 			}
 		}
 	}
-	return n, nil
+	return databases, files, nil
 }
 
 // redisSample is how many keys of a Redis database redisBytes weighs; a
@@ -321,4 +382,21 @@ func isUndefinedObject(err error) bool {
 // to close.
 func isNoSuchClient(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "No such client")
+}
+
+// endSessions closes the role's connections and waits until their backends
+// are gone: PostgreSQL runs a statement on after its client has vanished,
+// and would still commit what it writes.
+func (s *pgServer) endSessions(ctx context.Context, role string) error {
+	if _, err := s.db.Exec(ctx, `SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE usename = $1`, role); err != nil {
+		return err
+	}
+	var left int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = $1`, role).Scan(&left); err != nil {
+		return err
+	}
+	if left > 0 {
+		return fmt.Errorf("%d of its connections did not close", left)
+	}
+	return nil
 }

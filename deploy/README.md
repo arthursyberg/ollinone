@@ -18,7 +18,10 @@ All three options offer Hub Restore before creating accounts.
   (Caddy joins every App's network, and its admin API has no
   authentication, so it must not listen on a network.) Everything else
   (its servers and routes) is pushed by the Hub through Caddy's admin API (`POST /load` with the full config, built from Hub state)
-  on every Hub start and whenever an App is installed.
+  on every Hub start and whenever an App is installed. Each load replaces
+  Caddy's servers and can drop a request that arrives meanwhile, so what
+  changes while people work does not go through it: an App is held by a file
+  in the `app-holds` volume, which Caddy only reads (ADR 0025).
 - **Apps** are started by the Hub through the Docker socket, which is mounted
   into the Hub. Each App gets its own network, joined by its containers,
   Caddy and PostgreSQL, and is served at `https://<app>.<domain>` on the selected routes. Inside the Core, the Hub reaches every App (health checks, Notices),
@@ -36,15 +39,35 @@ All three options offer Hub Restore before creating accounts.
   databases; only the Hub's role may open the Hub's database, and only over
   the socket the two share.
   Migrations in `internal/store/migrations` run on Hub start.
+  Apps that declare another major version than this server's get their
+  databases on a server of that major, which the Hub runs itself as
+  `<project>-postgres<major>` (container and volume, labelled
+  `ollinone.platform=postgres<major>`) while any App has App Data there. See
+  `docs/adr/0023-apps-run-on-the-postgres-major-they-declare.md`.
+  An App that asks for an isolated instance, or for an extension the other
+  servers lack, gets a server of its own,
+  `<project>-postgres<major>-<hash of the App's id>`. The label
+  `ollinone.isolated-for` on its container and volume names the App. See
+  `docs/adr/0029-an-app-may-have-a-postgres-instance-of-its-own.md`.
 - **Backups** are restic snapshots, encrypted with the backup encryption key from
   the Recovery Kit (kept next to the secrets key in the `hub-secrets` volume),
   written to the `<project>-backups` volume on the Hub's disk. Each night the
-  Hub dumps every App's PostgreSQL databases (with `pg_dump`, run inside the
-  PostgreSQL container) and Redis databases into the `backup-staging` volume,
-  then runs restic in a short-lived container without network that also
-  mounts every App's file-storage volume, so databases, files and secrets are
-  one snapshot. The Hub's own database and secrets key go in it too.
-  Retention keeps 7 daily, 4 weekly and 12 monthly snapshots. With the key, the
+  Hub streams every App's PostgreSQL databases (with `pg_dump`, run inside the
+  container of the PostgreSQL server that holds each) and Redis databases into restic, which runs in
+  short-lived containers without network, saves every App's file-storage
+  volumes, then takes a snapshot of Apps' secrets that names all of those. The
+  Hub's own database and secrets key go in it too. Each database and each
+  file-storage volume is a restic snapshot tagged `ollinone-part`, sharing its `set=` tag with the backup it
+  belongs to (see `docs/adr/0026-databases-stream-into-backups.md`). Only
+  SQLite databases, in storage of class `database`, take working space: the
+  `backup-staging` volume holds a copy of one at a time, and a backup fails
+  rather than take the last twentieth of that disk (at most 1 GiB).
+  Each destination keeps 7 daily, 4 weekly and 12 monthly backups of the Hub's
+  own state and of App Data that is Critical, 7 daily and 4 weekly of App Data
+  that is Standard, and leaves out media and caches that are set to Exclude:
+  as the App Package says, or as the Admin chooses in the Hub (Backups) for an
+  App and destination (see `docs/adr/0031-retention-goes-by-data-class.md`).
+  With the key, the
   repository opens with plain restic (`restic -r <path> snapshots`).
 - **Backup Destinations** off the machine are added in the Hub (Backups):
   an external drive or network share, and an S3-compatible bucket. Each is
@@ -59,9 +82,9 @@ All three options offer Hub Restore before creating accounts.
   password and the bucket's secret key are sealed with the Hub's secrets key
   in its database. After the nightly backup, each destination not tested for
   `OLLINONE_BACKUP_TEST_EVERY` gets `restic check` and a test restore of a
-  sampled App from its latest backup: its dumps load into a scratch database,
+  sampled App from its latest backup: its dumps stream into a scratch database,
   its secrets open, and its files restore into a scratch volume that restic
-  verifies.
+  verifies and where its SQLite databases are checked.
 - **Restoring a whole Hub** onto a fresh Core is offered in first-run setup,
   in place of creating the first Admin: with the backup encryption key from
   the Recovery Kit and the drive, share or bucket the Hub backed up to, the
@@ -80,10 +103,12 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_HUB_HOSTS` | `hub.home.arpa` | Comma-separated names or IP addresses of the Hub inside the Core. Its first name is the one Apps' servers reach the Hub's issuer by. |
 | `OLLINONE_HOME_NETWORKS` | *(see below)* | Comma-separated CIDRs counted as the home network. |
 | `OLLINONE_DB_PASSWORD` | `hub` | Password of the Hub's PostgreSQL user. The Hub signs in over a Unix socket only it shares with PostgreSQL; `postgres/pg_hba.conf` refuses this user over the network, which every App can reach. |
-| `OLLINONE_HTTPS_PUBLISH` | `443:443` | Caddy local HTTPS. Browser origins require port 443. |
-| `OLLINONE_HTTP_PUBLISH` | `80:80` | Docker port publishing for Caddy's Core address. |
+| `OLLINONE_HTTPS_PUBLISH` | `0.0.0.0:443:443` | Docker port publishing for Caddy's local HTTPS. Browser origins require port 443. Keep it on IPv4: Docker makes every visitor over IPv6 look like the Home Network. |
+| `OLLINONE_HTTP_PUBLISH` | `0.0.0.0:80:80` | Docker port publishing for Caddy's Core address. Keep it on IPv4 too. |
 | `OLLINONE_HUB_IMAGE` | `ollinone/hub:dev` | Hub image to run. |
 | `OLLINONE_POSTGRES_IMAGE` / `OLLINONE_VALKEY_IMAGE` / `OLLINONE_CADDY_IMAGE` | see `compose.yaml` | PostgreSQL, Valkey and Caddy images to run. On a Core, these and `OLLINONE_HUB_IMAGE` come from the running Release (see `core/README.md`). |
+| `OLLINONE_POSTGRES_16_IMAGE` / `OLLINONE_POSTGRES_17_IMAGE` | pinned in the Hub | The image the Hub runs a PostgreSQL server of that major from, when an App needs it and the shared server is another major. |
+| `OLLINONE_POSTGRES_16_ISOLATED_IMAGE` / `OLLINONE_POSTGRES_17_ISOLATED_IMAGE` | pinned in the Hub | The image of Apps' isolated PostgreSQL instances of that major. It must have pgvector, and the C library of the image before it: PostgreSQL's data does not move between Alpine and Debian images. |
 | `OLLINONE_APP_DOMAIN` | first name in `OLLINONE_HUB_HOSTS` | Apps' home addresses inside the Core are `<app>.<domain>`; also used locally unless a Tunnel domain is selected. |
 | `OLLINONE_OFFICIAL_SOURCE_KEY` / `OLLINONE_COMMUNITY_SOURCE_KEY` | unset | Trusted Minisign Ed25519 public key for each Source, base64 line only. Obtain independently from the maintainer. An unset key prevents that Source from listing Apps. [Sign and migrate packages](../docs/app-package.md#publishing-a-signed-package) before upgrading. |
 | `OLLINONE_OFFICIAL_SOURCE` / `OLLINONE_COMMUNITY_SOURCE` | OllinOne's fixed addresses (see `internal/sources`) | Git URLs of the Sources the Shop lists; `off` leaves one out. A path on the Hub's disk must be a bare repository. |
@@ -96,21 +121,27 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_CLOUDFLARED_IMAGE` | a pinned `cloudflare/cloudflared` | The cloudflared image the Hub runs for the Tunnel. |
 | `OLLINONE_TUNNEL_CHECK_TIMEOUT` | `30s` | How long a new Cloudflare Tunnel may take to connect before the Hub gives up and saves nothing. |
 | `OLLINONE_SETUP_TOKEN_LIFETIME` | `10m` | How long the one-time link that carries the Admin's browser to the local HTTPS setup page works during first-run setup, and how long a change of token or domain, from settings or Tunnel Repair, waits for a browser to reach the Hub before everything goes back. |
-| `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Tunnel Repair at the Core's own address, on the home network. |
+| `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Ingress Repair over local HTTPS, on the home network. |
+| `OLLINONE_INTERNET_CHECK` | `github.com:443,region1.v2.argotunnel.com:7844` | Comma-separated `host:port` addresses the Hub tries to connect to, sending nothing, to tell an Internet Outage from other problems: while none answers, the Shop and backups to a bucket pause without an Alert. `off` never looks. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
-| `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup before it raises an Alert. |
 | `OLLINONE_NOTICE_RETRY_MIN` | `30s` | How long the Hub waits before sending an App a notice it did not acknowledge again; the wait doubles at each failure, up to an hour. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup to a destination before it raises an Alert. |
 | `OLLINONE_BACKUP_TEST_EVERY` | `168h` | How often each Backup Destination is checked and test-restored from, after the nightly backup. |
 | `OLLINONE_BACKUP_HOST_FOLDERS` | `/media,/mnt` | Comma-separated folders of the machine in which an Admin may pick a folder (where a drive or share is already mounted) as a Backup Destination. |
+| `OLLINONE_UPDATE_RESERVE_MB` | `512` | Disk space, in MB, that updating an App must leave free besides the App's recovery point. With less, the update is refused and the App runs on. |
 | `TZ` | *(UTC)* | The Hub's time zone, such as `America/Chicago`, for the nightly backup's time. |
-| `OLLINONE_CORE_DIR` | *(empty volume)* | Folder the Core installer leaves files in for the Hub, mounted read-only. If it holds `disk-recovery-key`, first-run setup adds that key to the Recovery Kit. A Core sets it to `/var/lib/ollinone/core`. |
+| `OLLINONE_CORE_DIR` | *(empty volume)* | Folder the Core installer leaves files in for the Hub, mounted read-only. If it holds `disk-recovery-key`, the Recovery Kit includes that key, unless `OLLINONE_DISK_ENCRYPTION` is `host`. A Core sets it to `/var/lib/ollinone/core`. |
+| `OLLINONE_DISK_ENCRYPTION` | `core` | Who manages encryption of the data disk: `core` puts its recovery key in the Recovery Kit, `host` (the machine's own administrator) never does. |
 | `OLLINONE_SSH_DIR` | *(empty volume)* | One of the two Core folders the Hub may write: it keeps the SSH key for repairs there as `authorized_keys`, which the Core's sshd reads. A Core sets it to `/var/lib/ollinone/ssh`; elsewhere nothing reads it. |
 | `OLLINONE_UPDATE_REQUEST_DIR` | *(empty volume, not used)* | The other Core folder the Hub may write: it leaves an Admin's request to update now there, which the Core takes. A Core sets it to `/var/lib/ollinone/update-request`; where it is not set, the Hub does not offer to update now. |
+| `OLLINONE_HOST_MODE` | `appliance` | `scoped` where OllinOne shares the machine with other services (Scoped Host Mode, `core/scoped/install.sh` sets it): the Hub then takes no Repair Key and never touches SSH. |
 | `OLLINONE_SSH_SETUP_WINDOW` | `1h` | How long after the first Admin is created first-run setup still offers its optional SSH key step, which needs no second factor. Afterwards the key is set in settings. |
 
 The Hub process itself also reads `OLLINONE_DATABASE_URL`, `OLLINONE_LISTEN`,
 `OLLINONE_CADDY_ADMIN`, `OLLINONE_CADDY_INTERNAL`, `OLLINONE_INSTANCE`,
+`OLLINONE_APP_HOLDS_DIR` (the folder it shares with Caddy, where a file named
+after an App has Caddy answer with the holding page; without it a Hold loads
+a new Caddy config instead),
 `OLLINONE_TRUSTED_PROXIES`,
 `OLLINONE_SOURCES_CACHE`, `OLLINONE_DATA_DISK_PATH`, `OLLINONE_DISK_RECOVERY_KEY_FILE`,
 `OLLINONE_BACKUP_KEY_FILE` and `OLLINONE_BACKUP_STAGING_DIR`, which
@@ -160,6 +191,19 @@ Cloudflare and needs no published port. Cloudflare sends every request for
 `http://caddy:8081`, which is never published. Nothing turns the Tunnel
 off. Remove the cloudflared container before `docker compose down`, or the
 network cannot be removed.
+
+## When nobody can reach the Hub
+
+Once the Tunnel has been down for `OLLINONE_TUNNEL_REPAIR_AFTER`, open
+`http://<Core IP>/tunnel-repair` at home. It leads to
+`https://hub.home.arpa/tunnel-repair`, which a device can open once it finds
+that name and trusts the Core, as in local setup above. Only there, type the
+recovery code from the Recovery Kit: it can reset the Admin, so the Hub refuses
+it over plain HTTP. Local HTTPS needs port 443, which a Core installed before
+Local access publishes only after `core/upgrade/upgrade.sh`. Either give the Tunnel a new token, or turn on Local access,
+which needs neither the internet nor Cloudflare. Then point `hub.<domain>` and
+`*.<domain>` at the Core in the router's local DNS and trust the Core on each
+device, as above. Local access stays on once the Tunnel is back.
 
 ## The home network
 

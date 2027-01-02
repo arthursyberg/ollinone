@@ -8,6 +8,10 @@ OllinOne is a self-hosted hub for an all-in-one app suite. It holds no apps of i
 The OllinOne operating system, installed from a thumbstick onto a machine that then runs only OllinOne. Hosts the **Hub** and decides what an **App** may use.
 _Avoid_: OS, base image, host
 
+**Scoped Host Mode**:
+Running OllinOne on a Debian Stable or Ubuntu LTS machine that already has other services and its own administrator. OllinOne then manages only its own systemd units, folder and Docker objects. SSH, the firewall, disk encryption and everything else stay as they are, so there is no **Repair Key**. Otherwise the machine runs only OllinOne: appliance mode.
+_Avoid_: Shared mode, host install, agent mode
+
 **Hub**:
 The web app a **Core** serves, where **Users** sign in and an **Admin** manages **Apps**. One **Hub** serves one household or small team.
 _Avoid_: Dashboard, server, instance, tenant
@@ -21,7 +25,7 @@ A problem with a **Hub** that an **Admin** should know about, such as an **App**
 _Avoid_: Notification, warning, incident
 
 **Home Network**:
-The addresses a household's own devices use at home. First-run setup starts only from the **Home Network**, **Tunnel Repair** is only offered on it, and the **Repair Key** only works from it. A connection that comes through the **Tunnel** is never from the **Home Network**, whatever address it shows.
+The addresses a household's own devices use at home. First-run setup starts only from the **Home Network**, **Ingress Repair** is only offered on it, and the **Repair Key** only works from it. A connection that comes through the **Tunnel** is never from the **Home Network**, whatever address it shows.
 _Avoid_: LAN, local network, intranet
 
 **Repair Key**:
@@ -29,13 +33,25 @@ The one SSH key that may log in to a **Core** as its superuser, from the **Home 
 _Avoid_: SSH key, authorized key, root key, admin key
 
 **Tunnel**:
-An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose local access, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
+An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose **Local access**, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
 
 **Local access**:
 HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
 
+**Internet Outage**:
+A time when the **Hub** cannot reach the internet at all. Sign-in, **Apps** and backups at home go on; the **Shop**, the **Tunnel** and backups to a bucket pause, and catch up by themselves. It raises no **Alert**: the **Hub** shows every **User** a notice instead.
+_Avoid_: Offline mode, WAN loss
+
+**Ingress**:
+A way devices reach a **Hub** and its **Apps**: **Local access** or the **Tunnel**. A remote **Ingress** works away from home too.
+_Avoid_: Entry point, connection, route
+
+**Ingress Repair**:
+Getting back into a **Hub** once every remote **Ingress** is down, from a page over local HTTPS that appears only then, only on the **Home Network**, and only for the recovery code from the **Recovery Kit**. It offers **Tunnel Repair**, or turns on **Local access**.
+_Avoid_: Recovery mode, fallback access
+
 **Tunnel Repair**:
-Giving a **Hub** a new tunnel token while its **Tunnel** is down and nobody can reach it, from a page at the **Core**'s own address that appears only then, only on the home network, and only for the recovery code from the **Recovery Kit**.
+The **Ingress Repair** that gives a **Hub** a new tunnel token.
 _Avoid_: Recovery mode, reconnect, fallback access
 
 ## People
@@ -47,6 +63,14 @@ _Avoid_: Account, member
 **Admin**:
 The one operator login that manages a configured **Hub** and its **Apps**. It can open App configuration under `/admin`. Personal records and exports require a separate **User** login. On upgrade, the chosen former Admin verifies the **Recovery Kit** and creates that separate operator login. All former Admin logins become personal **Users**.
 _Avoid_: Owner, superuser
+
+**Passkey**:
+A sign-in kept on a **User**'s device and unlocked with its PIN, fingerprint or face, with no password to type. It works only at the **Hub** address where it was registered. The fallback is a password plus a code from an authenticator app; a password alone never signs anyone in.
+_Avoid_: Security key, biometric login, WebAuthn credential
+
+**Sign-in Link**:
+A one-time link an **Admin** hands to a **User** who has neither a **Passkey** nor an authenticator app, or lost them. With the **User**'s password it lets them in once, to set up a new one.
+_Avoid_: Magic link, enrollment link, recovery link
 
 **Restriction**:
 An **Admin**'s choice that only the **Users** they name may open an **App**. Every other **User** doesn't see the **App** on their home screen and is refused when signing in to it. Without one, every **User** may open every **App**. Kept with the **App Data**, so it holds again if the **App** is **Uninstalled** and installed again, and goes with a **Purge**.
@@ -85,6 +109,14 @@ _Avoid_: Docs app, manual, example app
 What an **App Author** publishes so a **Hub** can install an **App**: a manifest declaring what the **App** needs from the **Core**, its container image digests and assets, and a signed inventory of those files.
 _Avoid_: Bundle, manifest, recipe
 
+**Hold**:
+The time an **App** is shut to everyone while the **Hub** updates it, rolls it back, restores a backup to it or replaces its passwords. Anyone who opens it sees a holding page that says when to try again, and nothing writes its **App Data**. A **Hold** ends once the **App** answers again; an update that fails, or that the **Hub** stopped during, is rolled back by the **Hub** itself, and if that fails too the **Hold** lasts until the **App Data** is brought back from its **Recovery Point**. A restore that the **Hub** stopped during is done again.
+_Avoid_: Maintenance mode, maintenance gate, lock, downtime
+
+**Recovery Point**:
+The backup of all of an **App**'s **App Data** that the **Hub** takes during the **Hold** just before it updates the **App**. Together with the earlier version's **App Package**, it is what a rollback returns to, and it is kept until the **App**'s next update has its own.
+_Avoid_: Snapshot, restore point, pre-update backup
+
 **Shop**:
 The **Hub** screen where an **Admin** browses and installs **Apps** from the **Official Source** and the **Community Source**.
 _Avoid_: Store, marketplace, catalog
@@ -112,12 +144,16 @@ Removing an **App** from a **Hub**. The **Hub** keeps its **App Data**, secrets,
 _Avoid_: Remove, delete
 
 **Recovery Kit**:
-The printed set of emergency keys an **Admin** keeps outside the **Hub**: a recovery code for regaining **Admin** access and for **Tunnel Repair**, the backup encryption key, and the disk's recovery key. Without it, backups of **App Data** cannot be restored.
+The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Ingress Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored.
 _Avoid_: Backup key, recovery code, recovery sheet
 
 **Backup Destination**:
 A place a **Hub** writes its nightly backups to: its own disk always, plus at most one external drive or network share and one S3-compatible bucket the **Admin** owns. Each holds the backups on its own, encrypted with the backup key from the **Recovery Kit**, and is tested before it is saved.
 _Avoid_: Repository, target, backup location
+
+**Retention**:
+How long a **Backup Destination** keeps backups of an **App**'s **App Data**, by data class. Critical keeps 7 daily, 4 weekly and 12 monthly backups, and Standard 7 daily and 4 weekly. Exclude leaves files out of new backups, which only media and caches allow. The **App Package** recommends one for each database and storage area, and an **Admin** may choose another for an **App** at one destination.
+_Avoid_: Backup policy, retention profile, backup schedule
 
 **Test Restore**:
 The weekly proof that a **Backup Destination**'s backups can be read back: the **Hub** checks the destination's integrity, restores a sampled **App**'s **App Data** from its latest backup into a scratch area and checks it, without touching the **App** itself. A failed **Test Restore** is an **Alert**.

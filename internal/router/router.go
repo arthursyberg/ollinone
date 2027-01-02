@@ -6,9 +6,11 @@ package router
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"sync"
@@ -24,6 +26,10 @@ type Config struct {
 	// network and the admin API has no authentication: an App must never
 	// reach it.
 	CaddyAdmin string
+	// HoldsDir is the directory in which the Hub marks held Apps for Caddy,
+	// which both see at this path (see holding.go). Empty on a Core whose
+	// Compose file is older than it: holding an App then loads a new config.
+	HoldsDir string
 	// HubHosts are the addresses the Hub is served at (names or IPs).
 	HubHosts   []string
 	HomeRanges []string
@@ -88,6 +94,12 @@ type AppRoute struct {
 	// InternalOnly reserves access for the Hub while an App installs or
 	// processes deletion Notices after a restore.
 	InternalOnly bool
+	// Held answers every request for the App with the holding page, at
+	// every door: the App is being updated or rolled back. Only the Hub's
+	// own health check (see AsHub) still reaches it.
+	Held bool
+	// Name is what the App is called, for the holding page.
+	Name string
 	// Host is the App's own address, such as notes.hub.home.arpa.
 	Host string
 	// TunnelHost is the App's address under the Admin's own domain, such
@@ -111,12 +123,14 @@ type Router struct {
 	// trialHub is another address the Hub is served at through the
 	// Tunnel, while a change of the Tunnel's domain is being proven.
 	trialHub string
+	// probe is the value of probeHeader only the Hub knows.
+	probe string
 }
 
 // New returns a Router for cfg.
 func New(cfg Config) *Router {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return &Router{cfg: cfg, client: &http.Client{
+	return &Router{cfg: cfg, probe: rand.Text(), client: &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -145,7 +159,14 @@ func (r *Router) Sync(ctx context.Context, tunnelHub string, apps []AppRoute) er
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.synced, r.tunnelHub, r.apps = true, tunnelHub, apps
-	return r.loadRetrying(ctx)
+	// Doors shut before the config changes, and open after.
+	if err := r.markHeld(apps); err != nil {
+		return err
+	}
+	if err := r.loadRetrying(ctx); err != nil {
+		return err
+	}
+	return r.unmarkOthers(apps)
 }
 
 // SetTrialHub serves the Hub at host through the Tunnel as well, and ""
@@ -156,6 +177,18 @@ func (r *Router) SetTrialHub(ctx context.Context, host string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.trialHub = host
+	if !r.synced {
+		return nil
+	}
+	return r.loadRetrying(ctx)
+}
+
+// Reload loads the routes of the last Sync again, for when Config.LocalAccess
+// answers otherwise than it did then, and waits until Local access serves
+// what it should. Before any Sync it does nothing: the first one asks.
+func (r *Router) Reload(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !r.synced {
 		return nil
 	}
@@ -229,12 +262,19 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		// The exact App id: Caddy refuses the whole config if two routes
 		// share an @id.
 		id := "app-" + a.AppID
-		routes = append(routes, appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}"))
-		if a.InternalOnly {
+		internal := appRoute(id, a.Host, a.Upstream, "http", "{http.request.remote.host}")
+		if a.Held || r.cfg.HoldsDir != "" {
+			probe := maps.Clone(internal)
+			probe["@id"] = "probe-" + id
+			probe["match"] = []obj{{"host": []string{a.Host}, "header": obj{probeHeader: []string{r.probe}}}}
+			routes = append(routes, probe)
+		}
+		routes = append(routes, r.doors(a, internal)...)
+		if a.InternalOnly && !a.Held {
 			continue
 		}
 		if tunnelHub != "" && a.TunnelHost != "" && a.TunnelHost != tunnelHub {
-			tunnelRoutes = append(tunnelRoutes, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))
+			tunnelRoutes = append(tunnelRoutes, r.doors(a, appRoute("tunnel-"+id, a.TunnelHost, a.Upstream, "https", "{http.request.header.Cf-Connecting-Ip}"))...)
 		}
 		host := a.Host
 		if tunnelHub != "" {
@@ -243,7 +283,7 @@ func (r *Router) caddyConfig(tunnelHub string, apps []AppRoute, both bool) obj {
 		if tunnelHub == "" || (both && host != "" && host != tunnelHub) {
 			route := appRoute("local-"+id, host, a.Upstream, "https", "{http.request.remote.host}")
 			route["match"] = []obj{{"host": []string{host}, "remote_ip": obj{"ranges": r.cfg.HomeRanges}, "not": []obj{{"header": obj{"Cf-Connecting-Ip": []string{"*"}}}}}}
-			local = append(local, route)
+			local = append(local, r.doors(a, route)...)
 		}
 	}
 
@@ -339,7 +379,7 @@ func proxyRoute(id string, match obj, upstream string, setHeaders obj) obj {
 	}
 	proxy["headers"] = obj{"request": headers}
 	scrub := obj{"handler": "headers", "request": obj{"delete": []string{
-		"Forwarded", "X-Forwarded-*", "X-Real-Ip", "X-Original-*", "X-Rewrite-Url", "X-Request-Id", "True-Client-Ip", DoorHeader,
+		"Forwarded", "X-Forwarded-*", "X-Real-Ip", "X-Original-*", "X-Rewrite-Url", "X-Request-Id", "True-Client-Ip", DoorHeader, probeHeader,
 	}}}
 	route := obj{
 		"@id":      id,
@@ -352,8 +392,26 @@ func proxyRoute(id string, match obj, upstream string, setHeaders obj) obj {
 	return route
 }
 
-// RootCertificate reads only the public PEM root over the private admin socket.
+// RootCertificate reads only the public PEM root over the private admin
+// socket. Caddy replaces the admin API's server with every config it loads,
+// and can drop a request made right after, so it asks again for a moment.
 func (r *Router) RootCertificate(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for {
+		root, err := r.rootCertificate(ctx)
+		if err == nil {
+			return root, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (r *Router) rootCertificate(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://caddy-admin/pki/ca/local", nil)
 	if err != nil {
 		return "", err
