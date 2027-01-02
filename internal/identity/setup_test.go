@@ -24,10 +24,14 @@ func TestSetupCommitsOneAdminAndOnePersonalLogin(t *testing.T) {
 	}
 	start := make(chan struct{})
 	results := make(chan error, 2)
+	links := make(chan identity.Link, 2)
 	for range 2 {
 		go func() {
 			<-start
-			_, err := s.CompleteSetup(ctx, p.Token, p.RecoveryKit.RecoveryCode, "browser")
+			done, err := s.CompleteSetup(ctx, p.Token, p.RecoveryKit.RecoveryCode, "browser")
+			if err == nil {
+				links <- done.PersonalLink
+			}
 			results <- err
 		}()
 	}
@@ -41,13 +45,21 @@ func TestSetupCommitsOneAdminAndOnePersonalLogin(t *testing.T) {
 	}
 	db.Close()
 	s = identity.New(server.Open(t, 4))
-	users, err := s.ListUsers(ctx)
+	users, err := s.ListUsers(ctx, "hub.example.com")
 	if err != nil || len(users) != 2 || users[0].Username != "ana" || users[0].Role != identity.RoleUser || users[1].Username != "operator" || users[1].Role != identity.RoleAdmin {
 		t.Fatalf("after restart: %+v %v", users, err)
 	}
-	login, err := s.SignIn(ctx, identity.Credentials{Username: "ana", Password: personal})
+	var missing *identity.SecondStepError
+	if _, err = s.SignIn(ctx, identity.Credentials{Username: "ana", Password: personal}); !errors.As(err, &missing) || missing.Code != "sign_in_link_required" {
+		t.Fatalf("personal sign-in with a password alone: %v", err)
+	}
+	link := <-links
+	login, err := s.SignIn(ctx, identity.Credentials{Username: "ana", Password: personal, Link: link.Token})
 	if err != nil || login.User.Role != identity.RoleUser {
 		t.Fatalf("personal sign-in: %+v %v", login.User, err)
+	}
+	if _, err = s.SignIn(ctx, identity.Credentials{Username: "ana", Password: personal, Link: link.Token}); !errors.Is(err, identity.ErrSignInLinkInvalid) {
+		t.Fatalf("using a sign-in link twice: %v", err)
 	}
 	if _, err = s.SignIn(ctx, identity.Credentials{Username: "ana", Password: password}); !errors.Is(err, identity.ErrBadCredentials) {
 		t.Fatalf("personal login with admin password: %v", err)

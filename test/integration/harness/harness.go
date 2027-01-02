@@ -83,7 +83,11 @@ type Hub struct {
 	// is the local browser’s setup cookie.
 	tunnelSetUp bool
 	legacySetup bool
-	claim       []*http.Cookie
+	// tunnelOnly says setup chose the Tunnel without Local access.
+	tunnelOnly bool
+	// machine says the Hub runs on a Machine, at addresses that are known.
+	machine bool
+	claim   []*http.Cookie
 }
 
 // Option configures a Hub before it starts.
@@ -98,12 +102,21 @@ type config struct {
 	official  string
 	community string
 	noTunnel  bool
+	// workingSpace is the size of the disk for backups' working space, in MB.
+	workingSpace int
+	noLocal      bool
 }
 
 // WithoutTunnel leaves a fresh Hub at the first step of first-run setup,
 // where its Tunnel is not set up yet, for tests of that setup.
 func WithoutTunnel() Option {
 	return func(c *config) { c.noTunnel = true }
+}
+
+// WithoutLocalAccess has Start choose the Tunnel alone, as every Hub did
+// before Local access: after setup, only edge clients reach the Hub.
+func WithoutLocalAccess() Option {
+	return func(c *config) { c.noLocal = true }
 }
 
 // WithDomain has Start type domain, instead of Domain, in the Tunnel steps
@@ -142,6 +155,12 @@ func WithImage(image string) Option {
 	return func(c *config) { c.image = image }
 }
 
+// WithSmallWorkingSpace gives the Hub's working space for backups a disk of
+// its own, in memory, of this many megabytes.
+func WithSmallWorkingSpace(megabytes int) Option {
+	return func(c *config) { c.workingSpace = megabytes }
+}
+
 // WithHost sets the Hub's own name on the home network (OLLINONE_HUB_HOSTS).
 func WithHost(host string) Option {
 	return func(c *config) { c.host = host }
@@ -171,6 +190,7 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	h := &Hub{
 		Domain:      cfg.domain,
 		legacySetup: cfg.image != "",
+		tunnelOnly:  cfg.noLocal,
 		Host:        "hub." + cfg.domain,
 		URL:         "https://hub." + cfg.domain,
 		HomeHost:    cfg.host,
@@ -182,6 +202,14 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	if cfg.official != "" || cfg.community != "" {
 		h.files = append(h.files, sourceOverride(t, cfg.official, cfg.community))
 	}
+	if cfg.workingSpace > 0 {
+		f := filepath.Join(t.TempDir(), "working-space.yaml")
+		yaml := fmt.Sprintf("volumes:\n  backup-staging:\n    driver: local\n    driver_opts:\n      type: tmpfs\n      device: tmpfs\n      o: size=%dm,uid=10001,mode=0700\n", cfg.workingSpace)
+		if err := os.WriteFile(f, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.files = append(h.files, f)
+	}
 	h.env = append(os.Environ(),
 		"OLLINONE_HUB_IMAGE="+image,
 		"OLLINONE_DOCKER_GID="+dockerGID(t),
@@ -192,6 +220,9 @@ func Start(t testing.TB, opts ...Option) *Hub {
 		// names its own with WithOfficialSource and WithCommunitySource.
 		"OLLINONE_OFFICIAL_SOURCE=off",
 		"OLLINONE_COMMUNITY_SOURCE=off",
+		// Nor does it look for the real internet; WithInternet has it look
+		// for a test's own.
+		"OLLINONE_INTERNET_CHECK=off",
 	)
 	for k, v := range cfg.env {
 		h.env = append(h.env, k+"="+v)
@@ -235,7 +266,7 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 		host = h.Host
 	} else {
 		home = h.Local(t)
-		body["local"] = true
+		body["local"] = !h.tunnelOnly
 	}
 	home = home.WithTimeout(time.Minute)
 	for _, step := range []struct {
@@ -261,7 +292,7 @@ func (h *Hub) setUpTunnel(t testing.TB) {
 	}
 	if h.legacySetup {
 		home = h.Client(t)
-	} else {
+	} else if !h.tunnelOnly {
 		// Both routes serve this host. Use local TLS for setup and the issuer's
 		// origin for the browser’s host-only session and OIDC binding cookies.
 		home.base = h.URL
@@ -288,7 +319,9 @@ func (h *Hub) SetupClient(t testing.TB) *Client {
 		c = h.Client(t)
 	} else {
 		c = h.Local(t)
-		c.base = h.URL
+		if !h.tunnelOnly {
+			c.base = h.URL
+		}
 	}
 	c.SetCookies(h.claim)
 	return c
@@ -469,6 +502,9 @@ func (h *Hub) compose(args ...string) (string, error) {
 // discoverPorts finds Caddy's random host ports. They change whenever the
 // Caddy container restarts, so it runs on every readiness check.
 func (h *Hub) discoverPorts() error {
+	if h.machine {
+		return nil
+	}
 	for _, p := range []struct {
 		container string
 		addr      *string
@@ -547,6 +583,7 @@ func buildImage(tag string) error {
 func Cleanup() {
 	cleanupFixtures()
 	cleanupCloudflared()
+	cleanupCoreFiles()
 	if builtHere {
 		_ = exec.Command("docker", "image", "rm", "--force", imageName).Run()
 	}

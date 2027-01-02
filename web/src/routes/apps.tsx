@@ -1,4 +1,4 @@
-import { ChevronRight, FileText, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
+import { ChevronRight, FileText, KeyRound, Play, RotateCcw, RotateCw, Square, Store, Trash2 } from "lucide-react";
 import * as React from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
@@ -200,6 +200,11 @@ function KeptDataSection() {
                   {k.bytes === null ? "Size unknown" : byteSize(k.bytes)}
                   {k.uninstalledAt && ` · Uninstalled ${when(k.uninstalledAt)}`}
                 </span>
+                {k.unsafe && (
+                  <span className="block text-sm text-muted-foreground">
+                    A change to this App Data did not finish. Installing the App again first brings it back as it was before.
+                  </span>
+                )}
               </span>
               <span className="flex gap-2">
                 <Button asChild variant="secondary" size="sm">
@@ -381,6 +386,7 @@ function OneApp({ id }: { id: string }) {
       <RunningCard st={st} onChange={setSt} />
       <VersionCard st={st} onChange={load} />
       <RestrictionCard app={st} />
+      <PasswordsCard st={st} onChange={load} />
       <LogsCard appId={st.id} onLoaded={() => void load()} />
       <UninstallCard st={st} />
     </div>
@@ -439,12 +445,12 @@ function RunningCard({ st, onChange }: { st: AppStatus; onChange: (st: AppStatus
             Start
           </Button>
         ) : (
-          <Button variant="secondary" onClick={() => void act.run("stop")} disabled={act.pending}>
+          <Button variant="secondary" onClick={() => void act.run("stop")} disabled={act.pending || st.state === "updating"}>
             <Square aria-hidden="true" />
             Stop
           </Button>
         )}
-        <Button variant="secondary" onClick={() => void act.run("restart")} disabled={act.pending}>
+        <Button variant="secondary" onClick={() => void act.run("restart")} disabled={act.pending || st.state === "updating"}>
           <RotateCw aria-hidden="true" />
           Restart
         </Button>
@@ -499,8 +505,10 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
             {st.update.changes || "The App Author did not say what changed."}
           </div>
           <p className="text-sm text-muted-foreground">
-            The Hub backs {st.name} up just before updating it, so you can roll the update back.
+            The Hub backs {st.name} up just before updating it, so you can roll the update back. Nobody can use{" "}
+            {st.name} until the update is done.
           </p>
+          {st.update.warning && <Alert>{st.update.warning}</Alert>}
           {update.pending && (
             <Working>
               Backing {st.name} up, then updating it to {st.update.version}. This can take a few minutes.
@@ -515,7 +523,9 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
       {st.rollback && (
         <div className="flex flex-col gap-3">
           <p>
-            Updated from {st.rollback.version} on {when(st.rollback.updatedAt)}.
+            {st.state === "updating"
+              ? `The update from ${st.rollback.version} on ${when(st.rollback.updatedAt)} has not finished.`
+              : `Updated from ${st.rollback.version} on ${when(st.rollback.updatedAt)}.`}
           </p>
           <Button
             variant="outline"
@@ -565,6 +575,53 @@ function RestrictionCard({ app }: { app: AppStatus }) {
           </div>
         )}
       </LoadedView>
+    </CardSection>
+  );
+}
+
+/** PasswordsCard gives the App new database passwords and a new sign-in secret, which nobody ever types. */
+function PasswordsCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<void> }) {
+  const [asking, setAsking] = React.useState(false);
+  const [done, setDone] = React.useState(false);
+  return (
+    <CardSection title="Passwords">
+      {done && <Alert>{st.name} has new passwords.</Alert>}
+      <p className="text-muted-foreground">
+        {st.name} signs in to its databases with passwords only it and the Hub know. Every update replaces them. Replace
+        them now if they may have leaked.
+      </p>
+      <Button
+        variant="secondary"
+        className="self-start"
+        onClick={() => {
+          setDone(false);
+          setAsking(true);
+        }}
+        disabled={st.state === "updating"}
+      >
+        <KeyRound aria-hidden="true" />
+        Replace passwords…
+      </Button>
+      <ConfirmDialog
+        open={asking}
+        onClose={() => setAsking(false)}
+        title={`Replace the passwords of ${st.name}?`}
+        confirmLabel="Replace passwords"
+        pendingLabel="Replacing…"
+        confirm={async () => {
+          try {
+            await api.rotateCredentials(st.id);
+            setDone(true);
+          } finally {
+            await onChange();
+          }
+        }}
+      >
+        <p>
+          Nobody can use {st.name} for a moment while it restarts. Its App Data stays as it is, and nobody has to do
+          anything.
+        </p>
+      </ConfirmDialog>
     </CardSection>
   );
 }

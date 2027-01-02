@@ -478,7 +478,13 @@ func (s *Service) arriveForChange(link, host string) (*change, error) {
 func (s *Service) saveChange(ctx context.Context, c *change) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := pgx.BeginFunc(ctx, s.cfg.DB, func(tx pgx.Tx) error {
+	// Local access may have been turned on since the change began.
+	cur, _, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	c.next.local = cur.local
+	err = pgx.BeginFunc(ctx, s.cfg.DB, func(tx pgx.Tx) error {
 		if err := s.saveIn(ctx, tx, c.next); err != nil {
 			return err
 		}

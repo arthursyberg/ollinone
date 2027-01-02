@@ -1,13 +1,25 @@
 // Client for the Hub API (/api/v1). Every front-end action goes through it.
 
+import type { Connection } from "./lib/connection";
+import type { CreationJSON, RequestJSON } from "./lib/passkey";
+
 export interface User {
   username: string;
   role: "admin" | "user";
   legacyAdmin?: boolean;
+  /** Whether their authenticator app is set up. */
   secondFactor: boolean;
+  /** Whether they have a Passkey that works at this address. */
+  passkey: boolean;
+  /** Either of the two. Until then the Hub only lets them set one up. */
+  enrolled: boolean;
 }
 
-export interface UserInfo extends User {
+export interface UserInfo {
+  username: string;
+  role: "admin" | "user";
+  secondFactor: boolean;
+  passkey: boolean;
   createdAt: string;
   lastSignInAt: string | null;
 }
@@ -60,7 +72,27 @@ export interface SignInRequest {
   username: string;
   password: string;
   code?: string;
+  /** The token of a sign-in link an Admin made. */
+  link?: string;
   recoveryCode?: string;
+}
+
+export interface Passkey {
+  id: number;
+  name: string;
+  domain: string;
+  /** Whether it works at this address. */
+  here: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** What finishing first-run setup hands out: links for each login's first sign-in elsewhere. */
+export interface SetupDone {
+  user: User;
+  personalLink: Link;
+  /** Present when the Hub is not served at the address setup ran at. */
+  adminLink?: Link;
 }
 
 /** What a sign-in that an App started is for; see internal/api/app_sign_in.go. */
@@ -73,8 +105,9 @@ export interface AppSignInQuestion {
 export interface SignedIn {
   user: User;
   // Present when the Recovery Kit's emergency code was used: its
-  // replacement, shown only once.
-  recoveryKit?: { recoveryCode: string };
+  // replacement, shown only once and in force once typed back.
+  recoveryKit?: RecoveryKit & { recoveryCode: string };
+  kitToken?: string;
 }
 
 /** A published application the tunnel needs in the Cloudflare dashboard. */
@@ -120,8 +153,11 @@ export interface HubRestoreStatus {
   updatedAt: string;
 }
 
-/** The keys of a Recovery Kit. */
+/** The keys of a Recovery Kit, and what its page says about using them. */
 export interface RecoveryKit {
+  adminUsername?: string;
+  /** The Hub's addresses, the one that works away from home first. */
+  hubUrls?: string[];
   recoveryCode?: string;
   diskRecoveryKey?: string;
   backupKey?: string;
@@ -129,6 +165,18 @@ export interface RecoveryKit {
 
 export interface SetupStarted {
   setupToken: string;
+  recoveryKit: RecoveryKit & { recoveryCode: string };
+}
+
+/** A recovery begun with the Recovery Kit: its new code, in force once typed back. */
+export interface RecoveryStarted {
+  recoveryToken: string;
+  recoveryKit: RecoveryKit & { recoveryCode: string };
+}
+
+/** A whole new Recovery Kit, in force once its code is typed back. */
+export interface NewKit {
+  kitToken: string;
   recoveryKit: RecoveryKit & { recoveryCode: string };
 }
 
@@ -150,6 +198,44 @@ export interface Backups {
   lastSuccessAt: string | null;
   lastFailureAt: string | null;
   lastError: string;
+}
+
+/** How long backups are kept: critical goes back 12 months, standard 4 weeks; exclude leaves files out. */
+export type RetentionLevel = "critical" | "standard" | "exclude";
+
+/** One database or storage area of an App, and how long a destination keeps its backups. */
+export interface RetainedItem {
+  name: string;
+  class: string;
+  recommended: RetentionLevel;
+  level: RetentionLevel;
+}
+
+/**
+ * How long one destination keeps one App's backups. data and media are what
+ * the Admin chose, or empty to follow the App Package: data for databases,
+ * configuration and data, which cannot be left out, and media for media and
+ * caches.
+ */
+export interface AppRetention {
+  app: string;
+  destination: Destination["name"];
+  data: RetentionLevel | "";
+  media: RetentionLevel | "";
+  items: RetainedItem[];
+}
+
+/** What a backup does not hold of an App: one storage area, or all of its data when it has no name. */
+export interface Omission {
+  app: string;
+  name?: string;
+  class?: string;
+  reason: "excluded" | "expired";
+}
+
+/** omittedBy returns what a backup leaves out, when a restore was refused until the Admin has seen it. */
+export function omittedBy(err: unknown): Omission[] | null {
+  return err instanceof ApiError && err.code === "backup_omits" ? (err.data.omitted as Omission[]) : null;
 }
 
 export type DestinationKind = "hub-disk" | "folder" | "drive" | "nfs" | "smb" | "s3";
@@ -180,6 +266,8 @@ export interface Destination {
   lastTestAt: string | null;
   lastTestApp: string;
   lastTestError: string;
+  /** When the next backup there began to wait for the internet. */
+  pausedSince: string | null;
 }
 
 export interface TestRestoreResult {
@@ -187,6 +275,8 @@ export interface TestRestoreResult {
   app: string;
   ok: boolean;
   error?: string;
+  /** Not tested, because the Hub has no internet. */
+  paused?: boolean;
 }
 
 export interface Update {
@@ -246,7 +336,7 @@ export interface ShopApp {
 
 // AppNeeds is the App Data an App needs from the Hub.
 export interface AppNeeds {
-  databases: { name: string; engine: string }[];
+  databases: { name: string; engine: string; version?: string; isolated?: boolean; extensions?: string[] }[];
   storage: string[];
   secrets: string[];
 }
@@ -311,12 +401,24 @@ export interface TunnelChange {
   error?: string;
 }
 
-/** Tunnel Repair, at the Core's own address; see internal/api/tunnel_repair.go. */
+/** Tunnel Repair, at local HTTPS; see internal/api/tunnel_repair.go. */
 export interface TunnelRepairStatus {
   open: boolean;
+  /** Whether Local access is on. */
+  local?: boolean;
+  /** Where this was asked: at the Core's own address there is only the way to localUrl. */
+  door?: "core" | "local";
+  localUrl?: string;
   domain?: string;
   hubUrl?: string;
   change?: TunnelChange;
+}
+
+/** Local access once a repair turned it on; see internal/api/ingress_repair.go. */
+export interface LocalRepaired {
+  hubUrl: string;
+  /** The names to point at the Core at home. */
+  hostnames: string[];
 }
 
 /** The Repair Key: the one SSH key that may log in to the Core; see internal/api/ssh_key.go. */
@@ -334,7 +436,7 @@ export interface AppRestriction {
 }
 
 export interface AppStatus extends InstalledApp {
-  state: "running" | "stopped" | "restarting" | "down";
+  state: "running" | "stopped" | "restarting" | "down" | "updating";
   health: "healthy" | "unhealthy" | "unknown";
   healthDetail?: string;
   restarts: number;
@@ -352,6 +454,8 @@ export interface AppUpdate {
   version: string;
   changes: string;
   source: string;
+  /** What to expect when backing the App up keeps it shut for long. */
+  warning?: string;
 }
 
 // AppRollback is what rolling an App's last update back returns it to.
@@ -376,6 +480,9 @@ export interface KeptData {
   uninstalledAt: string | null;
   // bytes is null when its size could not be measured.
   bytes: number | null;
+  // unsafe: a change to it did not finish, so installing the App again
+  // brings it back first.
+  unsafe?: boolean;
 }
 
 export interface Alert {
@@ -436,7 +543,7 @@ export const api = {
   startSetup: (username: string, password: string, personalUsername: string, personalPassword: string) =>
     call<SetupStarted>("POST", "/setup", { username, password, personalUsername, personalPassword }),
   completeSetup: (setupToken: string, recoveryCode: string) =>
-    call<{ user: User }>("POST", "/setup/complete", { setupToken, recoveryCode }),
+    call<SetupDone>("POST", "/setup/complete", { setupToken, recoveryCode }),
   setupLocal: () => call<SetupStatus>("POST", "/setup/local"),
   setupTunnel: (token: string, local: boolean) => call<SetupStatus>("POST", "/setup/tunnel", { token, local }),
   setupDomain: (domain: string) => call<SetupStatus>("POST", "/setup/domain", { domain }),
@@ -444,11 +551,16 @@ export const api = {
   claimSetup: (token: string) => call<SetupStatus>("POST", "/setup/claim", { token }),
   setupRepairKey: (key: string) => call<{ key: RepairKey }>("POST", "/setup/ssh-key", { key }),
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
-  restoreHub: (body: Record<string, string>, review?: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", { ...body, review }),
+  restoreHub: (body: Record<string, string | boolean>, review?: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", { ...body, review }),
   session: () => signInRead<{ user: User }>("/session"),
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
   signIn: (req: SignInRequest) => call<SignedIn>("POST", "/session", req),
+  confirmRecoveryCode: (kitToken: string, recoveryCode: string) =>
+    call<void>("POST", "/session/recovery-code", { kitToken, recoveryCode }),
+  startPasskeySignIn: () => call<{ challenge: string; options: RequestJSON }>("POST", "/session/passkey/options"),
+  passkeySignIn: (answer: { challenge: string; credential: unknown }) =>
+    call<{ user: User }>("POST", "/session/passkey", answer),
   signOut: () => call<void>("DELETE", "/session"),
 
   join: (token: string, username: string, password: string) =>
@@ -461,12 +573,21 @@ export const api = {
   startSecondFactor: () => call<{ secret: string; uri: string }>("POST", "/me/second-factor"),
   confirmSecondFactor: (code: string) => call<void>("POST", "/me/second-factor/confirm", { code }),
   turnOffSecondFactor: (code: string) => call<void>("DELETE", "/me/second-factor", { code }),
+  passkeys: () =>
+    call<{ passkeys: Passkey[]; domain: string; temporaryDomain: boolean }>("GET", "/me/passkeys"),
+  startPasskey: (acceptTemporaryDomain: boolean) =>
+    call<{ challenge: string; options: CreationJSON }>("POST", "/me/passkeys/options", { acceptTemporaryDomain }),
+  finishPasskey: (answer: { challenge: string; credential: unknown; name: string }) =>
+    call<Passkey>("POST", "/me/passkeys", answer),
+  removePasskey: (id: number) => call<void>("DELETE", `/me/passkeys/${id}`),
   sessions: () => call<{ sessions: SessionInfo[] }>("GET", "/me/sessions"),
   revokeSession: (id: number) => call<void>("DELETE", `/me/sessions/${id}`),
 
   users: () => call<{ users: UserInfo[] }>("GET", "/users"),
   createPasswordReset: (username: string) =>
     call<Link>("POST", `/users/${encodeURIComponent(username)}/password-reset`),
+  createSignInLink: (username: string) =>
+    call<Link>("POST", `/users/${encodeURIComponent(username)}/sign-in-link`),
   resetSecondFactor: (username: string) => call<void>("DELETE", `/users/${encodeURIComponent(username)}/second-factor`),
   deleteUser: (username: string) => call<UserDeletion>("DELETE", `/users/${encodeURIComponent(username)}`),
   userDeletions: () => call<{ deletions: UserDeletion[] }>("GET", "/user-deletions"),
@@ -478,6 +599,7 @@ export const api = {
   updates: () => call<Updates>("GET", "/updates"),
   /** Asks the Core to check now, and to install a newer Release if there is one. */
   checkForUpdates: () => call<{ requestedAt: string }>("POST", "/updates/check"),
+  internet: () => call<Connection>("GET", "/internet"),
   alerts: () => call<{ alerts: Alert[] }>("GET", "/alerts"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
   localRecords: (domain: string, address: string) => call<{ records: string }>("GET", `/canonical-domain?${new URLSearchParams({ domain, address })}`),
@@ -490,8 +612,10 @@ export const api = {
   tunnelRepair: () => call<TunnelRepairStatus>("GET", "/tunnel-repair"),
   repairTunnel: (recoveryCode: string, token: string, domain: string) =>
     call<{ change: TunnelChange }>("POST", "/tunnel-repair", { recoveryCode, token, domain }),
+  repairLocal: (recoveryCode: string) => call<LocalRepaired>("POST", "/ingress-repair/local", { recoveryCode }),
 
-  repairKey: () => call<{ key: RepairKey | null }>("GET", "/ssh-key"),
+  /** hostManaged: OllinOne shares this machine, and takes no Repair Key. */
+  repairKey: () => call<{ key: RepairKey | null; hostManaged?: boolean }>("GET", "/ssh-key"),
   setRepairKey: (key: string) => call<{ key: RepairKey }>("PUT", "/ssh-key", { key }),
   removeRepairKey: () => call<void>("DELETE", "/ssh-key"),
 
@@ -521,13 +645,18 @@ export const api = {
   appStatus: (id: string) => call<{ app: AppStatus }>("GET", `/apps/${encodeURIComponent(id)}`),
   appAction: (id: string, action: "stop" | "start" | "restart") =>
     call<{ app: AppStatus }>("POST", `/apps/${encodeURIComponent(id)}/${action}`),
+  rotateCredentials: (id: string) =>
+    call<{ app: AppStatus }>("POST", `/apps/${encodeURIComponent(id)}/rotate-credentials`),
   appLogs: (id: string, tail = 200) =>
     call<{ lines: LogLine[] }>("GET", `/apps/${encodeURIComponent(id)}/logs?tail=${tail}`),
   uninstall: (id: string) => call<void>("DELETE", `/apps/${encodeURIComponent(id)}`),
   backups: () => call<Backups>("GET", "/backups"),
   takeBackup: () => call<{ backup: Backup }>("POST", "/backups"),
-  restoreApp: (backupId: string, appId: string) =>
-    call<void>("POST", `/backups/${encodeURIComponent(backupId)}/restore`, { app: appId }),
+  restoreApp: (backupId: string, appId: string, withoutOmitted: boolean) =>
+    call<void>("POST", `/backups/${encodeURIComponent(backupId)}/restore`, { app: appId, withoutOmitted }),
+  retention: () => call<{ retention: AppRetention[] }>("GET", "/backups/retention"),
+  setRetention: (app: string, destination: string, choice: Pick<AppRetention, "data" | "media">) =>
+    call<void>("PUT", `/backups/retention/${encodeURIComponent(app)}/${destination}`, choice),
   destinations: () => call<{ destinations: Destination[]; filesystems: string[] }>("GET", "/backups/destinations"),
   setDestination: (name: "external" | "bucket", settings: Record<string, string>) =>
     call<void>("PUT", `/backups/destinations/${name}`, settings),
@@ -535,6 +664,13 @@ export const api = {
   testRestore: () => call<{ results: TestRestoreResult[] }>("POST", "/backups/test-restore"),
   recoveryKit: () => call<RecoveryKitStatus>("GET", "/recovery-kit"),
   recoveryKitSaved: (backupKey: string) => call<{ backupKeySaved: boolean }>("POST", "/recovery-kit/saved", { backupKey }),
+  startRecovery: (recoveryCode: string, password: string) =>
+    call<RecoveryStarted>("POST", "/recovery", { recoveryCode, password }),
+  completeRecovery: (recoveryToken: string, recoveryCode: string) =>
+    call<{ user: User }>("POST", "/recovery/complete", { recoveryToken, recoveryCode }),
+  newRecoveryKit: (password: string) => call<NewKit>("POST", "/recovery-kit/new", { password }),
+  newRecoveryKitSaved: (kitToken: string, recoveryCode: string) =>
+    call<void>("POST", "/recovery-kit/new/complete", { kitToken, recoveryCode }),
   keptData: () => call<{ keptData: KeptData[] }>("GET", "/kept-data"),
   purge: (id: string, confirm: string) =>
     call<void>("POST", `/kept-data/${encodeURIComponent(id)}/purge`, { confirm }),

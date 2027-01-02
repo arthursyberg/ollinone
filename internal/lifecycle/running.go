@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
+	"github.com/arthursyberg/OllinOne/internal/provisioner"
 )
 
 // Running Apps day to day: stop, start and restart, running and health
@@ -38,6 +41,8 @@ const (
 	Restarting State = "restarting"
 	// Down: a container is missing or exited, and nothing restarts it.
 	Down State = "down"
+	// Updating: the App is held while it is updated, rolled back or restored.
+	Updating State = "updating"
 )
 
 // Health is what the App's declared health check last said.
@@ -60,7 +65,8 @@ type Status struct {
 	// Restarts counts how often the App's containers crashed and were
 	// restarted since it was last started.
 	Restarts int
-	// DataBytes is the disk its App Data takes.
+	// DataBytes is the disk its App Data takes, 0 while the server it is
+	// on is down.
 	DataBytes int64
 }
 
@@ -70,6 +76,14 @@ type installedApp struct {
 	host        string
 	healthCheck string
 	stopped     bool
+	// held: the App is being updated, rolled back or restored (see hold.go).
+	held bool
+	// restoring: it is held for a restore of its App Data.
+	restoring bool
+	// preparing: it is held, and nothing of it has changed.
+	preparing bool
+	// rotating: it is held only to be given new credentials (see rotate.go).
+	rotating bool
 }
 
 // installedApps returns every installed App.
@@ -90,14 +104,18 @@ func (l *Lifecycle) installed(ctx context.Context, appID string) (installedApp, 
 }
 
 func (l *Lifecycle) queryInstalled(ctx context.Context, where string, args ...any) ([]installedApp, error) {
-	rows, err := l.db.Query(ctx, `SELECT id, name, version, source, host, coalesce(health_check, ''), stopped, replaying
+	rows, err := l.db.Query(ctx, `SELECT id, name, version, source, host, coalesce(health_check, ''), stopped, replaying,
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id),
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND rotating),
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND phase = 'preparing'),
+			EXISTS (SELECT 1 FROM app_holds WHERE app_id = apps.id AND restoring)
 		FROM apps WHERE state = 'installed' `+where+` ORDER BY name, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (installedApp, error) {
 		var a installedApp
-		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.Replaying)
+		err := r.Scan(&a.ID, &a.Name, &a.Version, &a.Source, &a.host, &a.healthCheck, &a.stopped, &a.Replaying, &a.held, &a.rotating, &a.preparing, &a.restoring)
 		a.URL = l.appURL(a.host)
 		return a, err
 	})
@@ -115,6 +133,9 @@ func (l *Lifecycle) Status(ctx context.Context, appID string) (Status, error) {
 		return Status{}, err
 	}
 	st := Status{App: a.App, State: stateOf(a.stopped, cs), Health: UnknownHealth}
+	if a.held {
+		st.State = Updating
+	}
 	for _, c := range cs {
 		st.Restarts += c.Restarts
 	}
@@ -125,7 +146,13 @@ func (l *Lifecycle) Status(ctx context.Context, appID string) (Status, error) {
 			st.Health, st.HealthDetail = Unhealthy, detail
 		}
 	}
-	if st.DataBytes, err = l.data.DataBytes(ctx, a.ID); err != nil {
+	st.DataBytes, err = l.data.DataBytes(ctx, a.ID)
+	if errors.Is(err, provisioner.ErrServerDown) {
+		// Its state still shows, and that is what says it is in trouble.
+		l.log.Warn("measuring App Data", "app", a.ID, "err", err)
+		st.DataBytes, err = 0, nil
+	}
+	if err != nil {
 		return Status{}, err
 	}
 	return st, nil
@@ -160,6 +187,7 @@ func (l *Lifecycle) checkHealth(ctx context.Context, host, path string) string {
 	if err != nil {
 		return err.Error()
 	}
+	l.router.AsHub(req)
 	resp, err := l.probe.Do(req)
 	if err != nil {
 		return err.Error()
@@ -190,11 +218,16 @@ func (l *Lifecycle) Restart(ctx context.Context, appID string) error {
 
 // run records whether an Admin wants the App stopped, then has Docker do
 // it. The record comes first, so Watch never takes an App being stopped
-// for a problem; if Docker fails, the record goes back to what it was.
+// for a problem; if Docker fails, the record goes back to what it was. An
+// App that is held cannot be stopped or started: ErrHeld.
 func (l *Lifecycle) run(ctx context.Context, appID string, stop bool, do func(context.Context, string) error) error {
+	defer l.lockRunning(appID)()
 	a, err := l.installed(ctx, appID)
 	if err != nil {
 		return err
+	}
+	if a.held {
+		return ErrHeld
 	}
 	if err := l.setStopped(ctx, appID, stop); err != nil {
 		return err
@@ -284,6 +317,12 @@ func (l *Lifecycle) Watch(ctx context.Context, interval time.Duration, al *alert
 		// An install or update under way joins what it needs itself, and
 		// can take minutes: leave it to the next check.
 		if l.mu.TryLock() {
+			if err := l.resumeInterrupted(ctx); err != nil && ctx.Err() == nil {
+				l.log.Warn("starting Apps again whose update never began", "err", err)
+			}
+			if err := l.finishRotations(ctx); err != nil && ctx.Err() == nil {
+				l.log.Warn("giving Apps their new credentials", "err", err)
+			}
 			if err := l.openConfirmed(ctx); err != nil && ctx.Err() == nil {
 				l.log.Warn("reopening Apps after User Deletions", "err", err)
 			}
@@ -347,12 +386,31 @@ func (l *Lifecycle) checkAll(ctx context.Context, al *alerts.Alerts, failures ma
 		}
 	}
 	errs = append(errs, al.ClearAllBut(ctx, alerts.AppUnhealthy, failing))
+	// What became of an update matters only while the App is installed.
+	errs = append(errs, al.ClearAllBut(ctx, alerts.AppUpdateRolledBack, slices.Collect(maps.Keys(seen))))
 	return errors.Join(errs...)
 }
 
 // problem returns what is wrong with an App that should be running, or ""
 // when nothing is.
 func (l *Lifecycle) problem(ctx context.Context, a installedApp) (string, error) {
+	if a.held {
+		// Normal for the minutes an update takes, and it ends by itself.
+		if !l.mu.TryLock() {
+			return "", nil
+		}
+		l.mu.Unlock()
+		if a.rotating {
+			return fmt.Sprintf("%s is shut because giving it new passwords did not finish. Its App Data is safe, and the Hub keeps trying by itself.", a.Name), nil
+		}
+		if a.preparing {
+			return fmt.Sprintf("%s is shut because its databases did not open again after a change that did not go ahead. Its App Data is safe, and the Hub keeps trying by itself.", a.Name), nil
+		}
+		if a.restoring {
+			return fmt.Sprintf("%s is shut because restoring a backup of its App Data did not finish. To open it again, restore that backup again on the Backups page, or an earlier one that holds all of its App Data.", a.Name), nil
+		}
+		return fmt.Sprintf("%s is shut because its update did not finish. Roll it back to open it again. If that keeps failing, its App Data stays as it is, shut, also if you Uninstall the App: installing it again first brings that App Data back from its Recovery Point.", a.Name), nil
+	}
 	if a.stopped {
 		return "", nil
 	}

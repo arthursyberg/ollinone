@@ -10,8 +10,8 @@ import (
 // places they are signed in.
 func (s *server) routesMe(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+Prefix+"/me/password", s.signedIn(s.changePassword))
-	mux.HandleFunc("POST "+Prefix+"/me/second-factor", s.signedIn(s.startSecondFactor))
-	mux.HandleFunc("POST "+Prefix+"/me/second-factor/confirm", s.signedIn(s.confirmSecondFactor))
+	mux.HandleFunc("POST "+Prefix+"/me/second-factor", s.enrolling(s.startSecondFactor))
+	mux.HandleFunc("POST "+Prefix+"/me/second-factor/confirm", s.enrolling(s.confirmSecondFactor))
 	mux.HandleFunc("DELETE "+Prefix+"/me/second-factor", s.signedIn(s.turnOffSecondFactor))
 	mux.HandleFunc("GET "+Prefix+"/me/sessions", s.signedIn(s.listSessions))
 	mux.HandleFunc("DELETE "+Prefix+"/me/sessions/{id}", s.signedIn(s.revokeSession))
@@ -72,7 +72,7 @@ func (s *server) turnOffSecondFactor(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.Identity.TurnOffSecondFactor(r.Context(), currentUser(r), in.Code); err != nil {
+	if err := s.Identity.TurnOffSecondFactor(r.Context(), currentUser(r), s.passkeySite(r).Domain, in.Code); err != nil {
 		s.identityError(w, r, err)
 		return
 	}

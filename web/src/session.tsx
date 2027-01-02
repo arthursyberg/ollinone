@@ -68,6 +68,11 @@ export function useUser(): User {
   return session.user;
 }
 
+/** managesHub says whether the User may use the Admin screens: an Admin who has set their sign-in up. */
+export function managesHub(user: User): boolean {
+  return user.role === "admin" && user.enrolled;
+}
+
 /** errorText is what to tell the User about a failed call to the Hub. */
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) return err.message;

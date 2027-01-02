@@ -27,7 +27,7 @@ func TestCanonicalDomain(t *testing.T) {
 	wantStatus(t, "activate wildcard", r, 200)
 	root, _ := acmefixture.Root()
 	const origin = "https://hub.family.example"
-	local := h.LocalAt(t, origin, root)
+	local := h.LocalWithRoot(t, origin, root)
 	var kept struct{ Notes []string }
 	local.DoURL("GET", "https://notes.family.example/notes", nil).JSON(t, &kept)
 	if len(kept.Notes) != 1 || kept.Notes[0] != "keep me" {
@@ -44,7 +44,7 @@ func TestCanonicalDomain(t *testing.T) {
 	h.Restart(t, "hub")
 	deadline := time.Now().Add(12 * time.Second)
 	for {
-		next := h.LocalAt(t, origin, root).Get("/api/v1/setup").TLS.PeerCertificates[0].SerialNumber
+		next := h.LocalWithRoot(t, origin, root).Get("/api/v1/setup").TLS.PeerCertificates[0].SerialNumber
 		if next.Cmp(first) != 0 {
 			break
 		}
@@ -73,7 +73,7 @@ func TestCanonicalHybrid(t *testing.T) {
 	body := map[string]string{"domain": "family.example", "subdomain": "delegated", "username": "household", "password": "single-record"}
 	wantStatus(t, "switch hybrid issuer certificate", admin.WithTimeout(time.Minute).Post(domainPath, body), 200)
 	root, _ := acmefixture.Root()
-	for _, client := range []*harness.Client{h.LocalAt(t, h.URL, root), h.Client(t)} {
+	for _, client := range []*harness.Client{h.LocalWithRoot(t, h.URL, root), h.Client(t)} {
 		var doc struct{ Issuer string }
 		client.Get("/oidc/.well-known/openid-configuration").JSON(t, &doc)
 		if doc.Issuer != h.URL+"/oidc" {

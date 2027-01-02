@@ -331,6 +331,11 @@ func TestJoinResetRecoveryKitAndAppSignInFlowsFit(t *testing.T) {
 			`input[name="newPassword"]`:      "a long user password",
 			`input[name="newPasswordAgain"]`: "a long user password",
 		}, `button[type="submit"]`)
+		waitForFlowText(t, b2, "Protect your sign-in")
+		waitForRole(t, b2, "button", "Add a Passkey")
+		checkAllViewports(t, b2, "protect_sign_in")
+		addAuthenticatorDevice(t, b2)
+		clickRole(t, b2, "button", "Add a Passkey")
 		waitForFlowText(t, b2, "There are no Apps here yet")
 	})
 
@@ -845,8 +850,7 @@ func TestTunnelChangeAndRepairFlowsFit(t *testing.T) {
 	bRepair := hub.Browser(t)
 	bRepair.Resize(1280, 800)
 	bRepair.NavigateHome("/tunnel-repair")
-	waitForFlowReady(t, bRepair)
-	waitForFlowText(t, bRepair, "Repair your Tunnel")
+	toRepairForm(t, bRepair)
 	checkAllViewports(t, bRepair, "repair_step1")
 
 	// Error state: wrong recovery code.

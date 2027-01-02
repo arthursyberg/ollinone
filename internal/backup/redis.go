@@ -68,7 +68,9 @@ func writeBytes(w io.Writer, b []byte) error {
 func readRedisRecords(r io.Reader, each func(redisRecord) error) error {
 	br := bufio.NewReader(r)
 	magic := make([]byte, len(redisMagic))
-	if _, err := io.ReadFull(br, magic); err != nil || string(magic) != redisMagic {
+	if _, err := io.ReadFull(br, magic); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	} else if string(magic) != redisMagic {
 		return errors.New("backup: not a file of Redis records")
 	}
 	for {
@@ -162,8 +164,8 @@ func dumpRedis(ctx context.Context, valkey *redis.Client, index int, w io.Writer
 }
 
 // restoreRedis empties the Redis database index and fills it with the
-// records in r.
-func restoreRedis(ctx context.Context, valkey *redis.Client, index int, r io.Reader) error {
+// records read calls each with.
+func restoreRedis(ctx context.Context, valkey *redis.Client, index int, read func(each func(redisRecord) error) error) error {
 	conn := valkey.Conn()
 	defer conn.Close()
 	if err := conn.Select(ctx, index).Err(); err != nil {
@@ -172,7 +174,7 @@ func restoreRedis(ctx context.Context, valkey *redis.Client, index int, r io.Rea
 	if err := conn.FlushDB(ctx).Err(); err != nil {
 		return err
 	}
-	return readRedisRecords(r, func(rec redisRecord) error {
+	return read(func(rec redisRecord) error {
 		return conn.Do(ctx, "RESTORE", rec.Key, rec.TTL, rec.Payload, "REPLACE").Err()
 	})
 }

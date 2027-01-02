@@ -41,12 +41,12 @@ func (b *Backup) publishDeletionLog(ctx context.Context, r repository) error {
 	}
 	mounts = append(mounts, volumeMount{Volume: r.volume, Target: repoMount})
 	// Rename in place so interruption leaves the last complete log.
-	res, err := b.docker.run(ctx, ResticImage, "/bin/sh", nil, mounts, r.network,
-		"-ec", `cd "$1"
+	res, err := b.docker.run(ctx, runSpec{Image: ResticImage, Command: "/bin/sh", Mounts: mounts, Network: r.network,
+		Args: []string{"-ec", `cd "$1"
 tmp=$(mktemp .history.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat "/history/$2" > "$tmp"
-mv -fT "$tmp" "$2"`, "publish", r.location, DeletionLogFile)
+mv -fT "$tmp" "$2"`, "publish", r.location, DeletionLogFile}})
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func (b *Backup) bucketHistory(ctx context.Context, r repository, mounts []volum
 	if s.Region != "" {
 		args = append(args, "--s3-region="+s.Region)
 	}
-	return b.docker.run(ctx, rcloneImage, "/usr/local/bin/rclone", r.env, mounts, r.network, args...)
+	return b.docker.run(ctx, runSpec{Image: rcloneImage, Command: "/usr/local/bin/rclone", Args: args, Env: r.env, Mounts: mounts, Network: r.network})
 }
 
 // Missing, unreadable and unauthenticated logs all require review.
@@ -73,7 +73,7 @@ func (b *Backup) destinationHistory(ctx context.Context, r repository, key strin
 	if r.bucket != nil {
 		res, err = b.bucketHistory(ctx, r, nil, "cat")
 	} else {
-		res, err = b.docker.run(ctx, ResticImage, "/bin/cat", nil, []volumeMount{{Volume: r.volume, Target: repoMount, ReadOnly: true}}, r.network, r.location+"/"+DeletionLogFile)
+		res, err = b.docker.run(ctx, runSpec{Image: ResticImage, Command: "/bin/cat", Mounts: []volumeMount{{Volume: r.volume, Target: repoMount, ReadOnly: true}}, Network: r.network, Args: []string{r.location + "/" + DeletionLogFile}})
 	}
 	if err != nil || res.err("reading deletion history") != nil {
 		return history{}

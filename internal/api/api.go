@@ -18,6 +18,7 @@ import (
 	"github.com/arthursyberg/OllinOne/internal/backup"
 	"github.com/arthursyberg/OllinOne/internal/homenet"
 	"github.com/arthursyberg/OllinOne/internal/identity"
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/lifecycle"
 	"github.com/arthursyberg/OllinOne/internal/notices"
 	"github.com/arthursyberg/OllinOne/internal/oidcprovider"
@@ -61,9 +62,12 @@ type Deps struct {
 	RootCertificate     func(context.Context) (string, error)
 	Home                *homenet.Policy
 	Proxies             homenet.Proxies
+	// CoreManagesDisk says the Core encrypts the data disk itself; where
+	// the host's administrator does, the Recovery Kit never holds a disk
+	// key, whatever DiskRecoveryKeyFile names.
+	CoreManagesDisk bool
 	// DiskRecoveryKeyFile is where the Core installer leaves the data
-	// disk's recovery key. When the file exists, first-run setup adds the
-	// key to the Recovery Kit.
+	// disk's recovery key for the Recovery Kit.
 	DiskRecoveryKeyFile string
 	// Updates is the Core's update status.
 	Updates updates.Reader
@@ -72,9 +76,11 @@ type Deps struct {
 	UpdateRequests *updates.Requester
 	// Tunnel stores the access choice and manages optional cloudflared.
 	Tunnel *tunnel.Service
-	// SSHKey is the Repair Key that may log in to the Core over SSH; nil
-	// leaves it out of the API.
+	// SSHKey is the Repair Key that may log in to the Core over SSH; nil in
+	// Scoped Host Mode, where the API refuses one.
 	SSHKey *sshkey.Store
+	// Internet says whether the Core reaches the internet.
+	Internet *internet.Monitor
 	// Restart ends the Hub so Docker starts it again, as a whole-Hub
 	// restore needs. Nil means the Hub cannot restore a backup of a whole
 	// Hub.
@@ -92,6 +98,7 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+Prefix+"/health", s.health)
 	s.routesIdentity(mux)
+	s.routesRecoveryKit(mux)
 	s.routesApps(mux)
 	s.routesAppSignIn(mux)
 	s.routesRestrictions(mux)
@@ -102,9 +109,11 @@ func New(d Deps) http.Handler {
 	s.routesTunnel(mux)
 	s.routesTunnelChange(mux)
 	s.routesTunnelRepair(mux)
+	s.routesIngressRepair(mux)
 	s.routesBackups(mux)
 	s.routesUserDeletion(mux)
 	s.routesSSHKey(mux)
+	s.routesInternet(mux)
 	mux.Handle(Prefix+"/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such API endpoint")
 	}))

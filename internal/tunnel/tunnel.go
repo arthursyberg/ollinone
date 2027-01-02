@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/arthursyberg/OllinOne/internal/internet"
 	"github.com/arthursyberg/OllinOne/internal/secrets"
 )
 
@@ -102,11 +103,18 @@ type Config struct {
 	// RepairAfter is how long the Tunnel must be down before Tunnel
 	// Repair opens and an Alert is raised.
 	RepairAfter time.Duration
+	// Internet says whether the Core reaches the internet: an Internet
+	// Outage takes the Tunnel down too, and is no TunnelDown Alert. Nil
+	// means it always does.
+	Internet *internet.Monitor
 	// Trial serves the Hub at https://hub.<domain> through the Tunnel
 	// while a change to that domain waits for its link, so the link can
 	// prove the new routes work; "" stops.
 	Trial func(ctx context.Context, domain string) error
-	Log   *slog.Logger
+	// ServeLocal makes the front door serve what LocalAccess now says, and
+	// returns once browsers at home can connect.
+	ServeLocal func(ctx context.Context) error
+	Log        *slog.Logger
 }
 
 // Service is the Tunnel.
@@ -134,6 +142,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.RepairAfter <= 0 {
 		cfg.RepairAfter = 5 * time.Minute
+	}
+	if cfg.Internet == nil {
+		cfg.Internet = internet.New(nil)
 	}
 	return &Service{cfg: cfg, outage: outage{threshold: cfg.RepairAfter}}
 }
@@ -472,7 +483,7 @@ func (s *Service) StartLocal(ctx context.Context) (string, error) {
 	return claim, nil
 }
 
-// LocalAccess reports whether local access continues after first-run setup.
+// LocalAccess reports whether Local access continues after first-run setup.
 func (s *Service) LocalAccess(ctx context.Context) (bool, error) {
 	var enabled bool
 	err := s.cfg.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tunnel WHERE local_access)`).Scan(&enabled)

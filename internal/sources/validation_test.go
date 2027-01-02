@@ -19,7 +19,7 @@ func TestShopAndDevCLIAgree(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		count int
-	}{{"valid", 0}, {"incompatible", 9}} {
+	}{{"valid", 0}, {"incompatible", 10}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join("../../pkg/apppackage/testdata", tc.name)
 			pkg := pkgFiles{}

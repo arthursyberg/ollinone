@@ -7,9 +7,13 @@
 //
 //	GET  /healthz              200 once its PostgreSQL and Redis databases answer
 //	GET  /notes, POST /notes   list notes, add {"text": "...", "owner": "<subject>", "shared": true}
+//	POST /notes/later?seconds=n  have PostgreSQL itself add a note n seconds from now
 //	GET  /notes/owners         every note with its owner and whether it is shared
 //	POST /ollinone/notices     Core notices, such as User Deletion (see notices.go)
-//	GET  /whoami               the database and role it is connected as
+//	GET  /whoami               the database and role it is connected as, and the PostgreSQL major
+//	GET  /extensions           the PostgreSQL extensions its database has
+//	PUT  /vectors?name=x&at=[1,2,3]  keep a vector; GET /vectors?near=[1,2,3] names all, nearest first
+//	PUT  /grab                 leave code in its database that tries for superuser rights; GET /grab says whether it got them
 //	GET  /sandbox              its addresses, uid, capabilities, no_new_privs, and whether / is writable
 //	GET  /reach?addr=host:port whether it can open a TCP connection there
 //	GET  /connect?database=x   whether its credentials (or &user=&password=) open a database
@@ -18,7 +22,9 @@
 //	PUT  /redis?key=k&value=v  set k in its Redis database; GET /redis?key=k reads it
 //	GET  /redis/select?db=n    whether its Redis user may switch to database n
 //	GET  /redis/cmd?arg=A&arg=B whether its Redis user may run the command A B
+//	GET  /extra                how often it has started on the databases and storage called "extra..." (see extra.go)
 //	PUT  /files?name=x         write the body to x in its storage area; GET reads it
+//	POST /ballast, GET /ballast fill its databases, and digest them (see ballast.go)
 //	POST /sick, POST /well     make /healthz fail, or pass again
 //	POST /crash                exit with an error, as a crashing App would
 //
@@ -26,7 +32,9 @@
 // read its logs through the Hub.
 //
 // With FIXTURE_MODE=crash it writes a note and exits at start, never
-// passing its health check.
+// passing its health check. With FIXTURE_MODE=migrate it is a broken next
+// version: it moves its database to a schema the working one cannot read,
+// changes a Redis key and a file, and then never passes its health check.
 package main
 
 import (
@@ -87,8 +95,18 @@ func main() {
 		log.Fatal("crashing on purpose (FIXTURE_MODE=crash)")
 	}
 
-	var sick atomic.Bool
 	mux := http.NewServeMux()
+	if err := extraRoutes(ctx, mux); err != nil {
+		log.Fatal(err)
+	}
+	var sick atomic.Bool
+	if os.Getenv("FIXTURE_MODE") == "migrate" {
+		if err := migrate(ctx, db, rdb); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("migrated the notes")
+		sick.Store(true)
+	}
 	auth := newSignIn(mux)
 	auth.personalRoutes(mux, db)
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +137,7 @@ func main() {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	newNotices(mux, db)
+	ballastRoutes(mux, db, rdb)
 	mux.HandleFunc("GET /request-info", func(w http.ResponseWriter, r *http.Request) {
 		headers := http.Header{}
 		for key, values := range r.Header {
@@ -195,6 +214,20 @@ func main() {
 		log.Printf("added note %.40q", in.Text)
 		w.WriteHeader(http.StatusCreated)
 	})
+	mux.HandleFunc("POST /notes/later", func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.URL.Query().Get("seconds"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// One statement, so its backend writes even if the App is gone.
+		go func() {
+			_, err := db.Exec(context.Background(), fmt.Sprintf(
+				`DO $$ BEGIN PERFORM pg_sleep(%d); INSERT INTO notes (text) VALUES ('written late'); END $$`, n))
+			log.Printf("the late note: %v", err)
+		}()
+		w.WriteHeader(http.StatusAccepted)
+	})
 	mux.HandleFunc("POST /sick", func(w http.ResponseWriter, _ *http.Request) {
 		sick.Store(true)
 		w.WriteHeader(http.StatusNoContent)
@@ -214,13 +247,16 @@ func main() {
 		}()
 	})
 	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
-		var database, user string
-		if err := db.QueryRow(r.Context(), `SELECT current_database(), current_user`).Scan(&database, &user); err != nil {
+		var database, user, major string
+		if err := db.QueryRow(r.Context(), `SELECT current_database(), current_user,
+			(current_setting('server_version_num')::int / 10000)::text`).Scan(&database, &user, &major); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]string{"database": database, "user": user, "appUrl": os.Getenv("OLLINONE_APP_URL")})
+		writeJSON(w, map[string]string{"database": database, "user": user, "postgresMajor": major, "appUrl": os.Getenv("OLLINONE_APP_URL")})
 	})
+	vectorRoutes(mux, db)
+	grabRoutes(mux, db)
 	mux.HandleFunc("GET /sandbox", func(w http.ResponseWriter, _ *http.Request) {
 		status := procStatus()
 		f, err := os.CreateTemp("/", "probe")
@@ -338,6 +374,30 @@ func main() {
 	})
 	log.Print("notes started")
 	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+
+// migrate changes the App Data so that only a later version can read it.
+func migrate(ctx context.Context, db *pgxpool.Pool, rdb *redis.Client) error {
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`CREATE TABLE notes_v2 (id serial PRIMARY KEY, body jsonb NOT NULL)`,
+			`INSERT INTO notes_v2 (body) SELECT jsonb_build_object('text', text) FROM notes ORDER BY id`,
+			`DROP TABLE notes`,
+			`CREATE VIEW notes AS SELECT id, body FROM notes_v2`,
+		} {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := rdb.Set(ctx, "k", "migrated", 0).Err(); err != nil {
+		return err
+	}
+	return os.WriteFile("/data/files/a.txt", []byte("migrated file"), 0o600)
 }
 
 func waitForDB(ctx context.Context, db *pgxpool.Pool) error {

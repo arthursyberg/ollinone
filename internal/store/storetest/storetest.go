@@ -27,7 +27,7 @@ type Server struct{ dir string }
 // installed the test is skipped, except in CI, where it fails.
 func Start(t testing.TB) *Server {
 	t.Helper()
-	initdb, postgres := find("initdb"), find("postgres")
+	initdb, postgres := Program("initdb"), Program("postgres")
 	if initdb == "" || postgres == "" {
 		if os.Getenv("CI") != "" {
 			t.Fatal("storetest: PostgreSQL's initdb and postgres are not installed")
@@ -64,6 +64,9 @@ func Start(t testing.TB) *Server {
 	return &Server{dir: dir}
 }
 
+// Dir is the folder of the Server's socket, for PostgreSQL's own programs.
+func (s *Server) Dir() string { return s.dir }
+
 // Open opens the Hub's database on the Server as the Hub does, with a pool
 // of at most conns connections. With one, work that needs a second while
 // it holds the first never ends, however few requests run at once.
@@ -78,9 +81,9 @@ func (s *Server) Open(t testing.TB, conns int) *pgxpool.Pool {
 	return db
 }
 
-// find returns the path of one of PostgreSQL's programs, or "". Debian and
+// Program returns the path of one of PostgreSQL's programs, or "". Debian and
 // Ubuntu keep them out of PATH.
-func find(name string) string {
+func Program(name string) string {
 	if path, err := exec.LookPath(name); err == nil {
 		return path
 	}

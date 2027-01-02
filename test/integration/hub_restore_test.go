@@ -62,16 +62,18 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := harness.FixtureSource(t,
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK},
-		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes})
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: onPostgres("16")},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: otherNotes},
+		harness.FixtureApp{Name: "notes", Variant: harness.FixtureOK, Edit: edits(thirdNotes, onMain("isolated: true", withExtensions("vector")))})
 	opts := []harness.Option{harness.WithOfficialSource(source),
 		harness.WithEnv("OLLINONE_BACKUP_HOST_FOLDERS", folders),
 		harness.WithEnv("HUBTEST_DELETION_WINDOW", "2s"),
 		harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"),
 		harness.WithEnv("OLLINONE_NOTICE_RETRY_MIN", "1s")}
 
-	// The Hub that dies: two Apps, one of them Uninstalled with its App
-	// Data kept, a User, and a deleted User the App has not erased yet.
+	// The Hub that dies: two Apps on different PostgreSQL majors, the one
+	// on the Core's Uninstalled with its App Data kept, a third on an
+	// isolated instance, a User, and a deleted User the App has not erased yet.
 	old := harness.Start(t, opts...)
 	t.Cleanup(func() { onHost(t, old.Project(), folders, "rm -rf /dest/*") })
 	ana := setUpAdminWithSecondFactor(t, old, "ana")
@@ -80,6 +82,9 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	installNotes(t, admin, otherID)
 	writeNotesData(t, admin, notesURL)
 	writeNotesData(t, admin, otherURL)
+	installNotes(t, admin, thirdNotesID)
+	putVector(t, admin, thirdNotesURL, "far", 9, 9, 9)
+	putVector(t, admin, thirdNotesURL, "near", 1, 1, 1)
 	otherBefore := readNotesData(t, admin, otherURL)
 	wantStatus(t, "uninstalling the other App", uninstall(admin, otherID, nil), http.StatusNoContent)
 	personal := signedInClient(t, old, "personal", personalPassword)
@@ -141,7 +146,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	admin = fresh.Client(t)
 	r = signIn(admin, map[string]string{"username": "ana", "password": ana.password, "code": ana.auth.code()})
 	wantStatus(t, "signing in to the restored Hub", r, http.StatusOK)
-	if apps := installedApps(t, admin); len(apps) != 1 || apps[0].ID != notesID {
+	if apps := installedApps(t, admin); len(apps) != 2 || apps[0].ID != notesID || apps[1].ID != thirdNotesID {
 		t.Fatalf("installed Apps after the restore = %+v", apps)
 	}
 	wantAppState(t, admin, notesID, "running", "healthy")
@@ -155,6 +160,11 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 		t.Fatalf("after the restore the App finds %+v, want %+v", notesAfter, notesBefore)
 	}
 
+	wantMajor(t, admin, notesURL, "16")
+	wantAppState(t, admin, thirdNotesID, "running", "healthy")
+	wantIsolated(t, fresh, thirdNotesID)
+	wantNearest(t, admin, thirdNotesURL, "near", "far")
+
 	// The deleted-User list was replayed: bo stays gone.
 	if slices.Contains(notesAfter.notes, "bo's diary") {
 		t.Fatalf("the restore brought bo's diary back: %+v", notesAfter.notes)
@@ -167,6 +177,7 @@ func TestAWholeHubIsRestoredOntoAFreshCore(t *testing.T) {
 	if got := readNotesData(t, admin, otherURL); !sameData(got, otherBefore) {
 		t.Fatalf("the reinstalled App finds %+v, want its kept %+v", got, otherBefore)
 	}
+	wantMajor(t, admin, otherURL, "17")
 	if list, _ := destinationsOf(t, admin); len(list) != 2 || list[1].Name != "external" {
 		t.Fatalf("destinations after the restore = %+v", list)
 	}
@@ -278,7 +289,7 @@ func TestAHubRestoredOntoANewDomainBringsItsAppsBackThere(t *testing.T) {
 		t.Fatalf("personal arrives at the App as %+v, want %+v", got, personalInApp)
 	}
 	bo := fresh.Client(t)
-	wantStatus(t, "bo signing in", signIn(bo, map[string]string{"username": "bo", "password": "bo's long password"}), http.StatusOK)
+	wantStatus(t, "bo signing in", signInAs(t, bo, "bo", "bo's long password"), http.StatusOK)
 	if got := continueToAppAt(t, bo, newDomain, openAppAt(t, bo, newDomain)); got.Username != "bo" {
 		t.Fatalf("bo arrives at the App as %+v", got)
 	}
