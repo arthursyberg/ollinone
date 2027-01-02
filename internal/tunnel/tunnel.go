@@ -483,9 +483,42 @@ func (s *Service) StartLocal(ctx context.Context) (string, error) {
 	return claim, nil
 }
 
+// ErrLocalOnly means Local access cannot be turned off because no Tunnel is configured.
+var ErrLocalOnly = errors.New("Local access cannot be turned off without a Tunnel")
+
 // LocalAccess reports whether Local access continues after first-run setup.
 func (s *Service) LocalAccess(ctx context.Context) (bool, error) {
 	var enabled bool
 	err := s.cfg.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tunnel WHERE local_access)`).Scan(&enabled)
 	return enabled, err
+}
+
+// SetLocalAccess turns Local access on or off after setup, without changing the
+// domain or ending sessions. Turning it off requires a configured Tunnel.
+func (s *Service) SetLocalAccess(ctx context.Context, on bool) (Status, error) {
+	ctx = context.WithoutCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok, err := s.load(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	if !ok || !v.verified {
+		return Status{}, ErrNotSetUp
+	}
+	if !on && v.token == "" {
+		return Status{}, ErrLocalOnly
+	}
+	if v.local == on {
+		return v.status(v.token != "" && s.cfg.Connector.Ready(ctx)), nil
+	}
+	if err := s.switchLocal(ctx, on); err != nil {
+		s.cfg.Log.Error("changing Local access", "on", on, "err", err)
+		if rerr := s.switchLocal(ctx, v.local); rerr != nil {
+			s.cfg.Log.Error("restoring Local access", "on", v.local, "err", rerr)
+		}
+		return Status{}, ErrLocalNotServed
+	}
+	v.local = on
+	return v.status(v.token != "" && s.cfg.Connector.Ready(ctx)), nil
 }

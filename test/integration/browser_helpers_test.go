@@ -68,7 +68,7 @@ func installAppStubs(t *testing.T, b *harness.Browser, appID, appName string) {
 			return ok({ apps });
 		}
 		if (u.pathname === "/api/v1/apps/updates") {
-			return ok({ updates: [] });
+			return ok({ updates: [], automatic: true });
 		}
 		if (u.pathname === "/api/v1/apps/" + encodeURIComponent(appID)) {
 			return ok({ app: status });

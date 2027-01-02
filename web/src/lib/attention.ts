@@ -38,6 +38,7 @@ export function problemOf(a: Alert): Problem {
     case "app_unhealthy":
       return { ...base, fix: { do: "restart", appId: a.subject }, look: { to: app(a.subject), label: "Look into it" } };
     case "app_update_rolled_back":
+    case "app_rollback_failed":
       return { ...base, look: { to: app(a.subject), label: "Look into it" } };
     case "backup_failed":
     case "backup_overdue":

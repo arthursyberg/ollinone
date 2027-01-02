@@ -18,6 +18,7 @@ import (
 // Admins choose local-only or configure a Tunnel with optional Local access.
 func (s *server) routesTunnel(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/tunnel", s.adminOnly(s.getTunnel))
+	mux.HandleFunc("PUT "+Prefix+"/tunnel/local", s.adminOnly(s.setLocalAccess))
 	mux.HandleFunc("GET "+Prefix+"/canonical-domain", s.adminOnly(s.localRecords))
 	mux.HandleFunc("POST "+Prefix+"/canonical-domain", s.adminOnly(s.canonicalDomain))
 	mux.HandleFunc("POST "+Prefix+"/setup/local", s.setupLocal)
@@ -292,6 +293,8 @@ func (s *server) tunnelError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, tunnel.ErrNoToken), errors.Is(err, tunnel.ErrNoDomain), errors.Is(err, tunnel.ErrVerified),
 		errors.Is(err, tunnel.ErrNotVerified), errors.Is(err, tunnel.ErrNotSetUp):
 		writeError(w, http.StatusConflict, "wrong_step", err.Error())
+	case errors.Is(err, tunnel.ErrLocalOnly):
+		writeError(w, http.StatusConflict, "local_only", err.Error())
 	case errors.Is(err, tunnel.ErrLocalNotServed):
 		writeError(w, http.StatusBadGateway, "local_access_failed", err.Error())
 	case errors.Is(err, tunnel.ErrNoChange):
@@ -348,6 +351,21 @@ func (s *server) getTunnel(w http.ResponseWriter, r *http.Request) {
 	st, err := s.Tunnel.Status(r.Context())
 	if err != nil {
 		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toTunnelJSON(st))
+}
+
+func (s *server) setLocalAccess(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Local bool `json:"local"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	st, err := s.Tunnel.SetLocalAccess(r.Context(), in.Local)
+	if err != nil {
+		s.tunnelError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toTunnelJSON(st))
