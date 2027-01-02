@@ -55,6 +55,10 @@ export function NotFound() {
 function Unreachable({ message }: { message: string }) {
   return (
     <FlowScreen icon={CloudOff} title="Your Hub did not answer" lede={message}>
+      <p className="text-[15px] leading-relaxed text-muted-foreground">
+        If switching between home Wi-Fi and mobile data stalls, disable <strong>HTTP/3 (with QUIC)</strong> in
+        Cloudflare (<strong>Speed → Optimization → Protocol Optimization</strong>) or in your browser&apos;s settings.
+      </p>
       <Button size="lg" className="mt-auto w-full" onClick={() => location.reload()}>
         Try again
       </Button>

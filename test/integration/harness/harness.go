@@ -178,6 +178,8 @@ func Start(t testing.TB, opts ...Option) *Hub {
 	cfg := &config{host: DefaultHost, domain: Domain, token: TunnelToken("s3cret"), env: map[string]string{
 		"OLLINONE_CLOUDFLARED_IMAGE":    CloudflaredStub(t),
 		"OLLINONE_TUNNEL_CHECK_TIMEOUT": "5s",
+		// No test is running then: Apps update only when one asks for it.
+		"OLLINONE_APP_UPDATES_AT": time.Now().UTC().Add(12 * time.Hour).Format("15:04"),
 	}}
 	for _, o := range opts {
 		o(cfg)

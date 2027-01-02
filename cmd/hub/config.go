@@ -160,6 +160,9 @@ type config struct {
 	// OLLINONE_BACKUP_AT: the time of day of the nightly backup (HH:MM,
 	// the Hub's local time).
 	BackupAt string
+	// OLLINONE_APP_UPDATES_AT: the time of day the Hub updates Apps by
+	// itself (HH:MM, the Hub's local time), unless an Admin turned that off.
+	AppUpdatesAt time.Time
 	// OLLINONE_BACKUP_MAX_AGE: how long the Hub may go without a
 	// successful backup before it raises an Alert.
 	BackupMaxAge time.Duration
@@ -301,6 +304,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, errors.New("OLLINONE_DISK_ALERT_PERCENT is not a percentage such as 90")
 	}
 	c.DiskAlertPercent = percent
+	if c.AppUpdatesAt, err = time.Parse("15:04", get("OLLINONE_APP_UPDATES_AT", "03:00")); err != nil {
+		return c, errors.New("OLLINONE_APP_UPDATES_AT is not a time of day such as 03:00")
+	}
 	maxAge, err := time.ParseDuration(get("OLLINONE_BACKUP_MAX_AGE", "24h"))
 	if err != nil || maxAge <= 0 {
 		return c, errors.New("OLLINONE_BACKUP_MAX_AGE is not a duration such as 24h")

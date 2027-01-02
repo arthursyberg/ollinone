@@ -92,7 +92,7 @@ func TestARollbackNeverGoesFurtherBackThanTheAdminAsked(t *testing.T) {
 		t.Errorf("the App was moved to %v, want 1.1.0 alone", h.ran)
 	}
 	open, err := list.List(t.Context())
-	if err != nil || len(open) != 1 || open[0].Kind != alerts.AppUpdateRolledBack || !strings.Contains(open[0].Message, "1.1.0") {
+	if err != nil || len(open) != 1 || open[0].Kind != alerts.AppUpdateRolledBack || open[0].Severity != alerts.Critical || !strings.Contains(open[0].Message, "1.1.0") {
 		t.Errorf("Alerts = %+v, %v", open, err)
 	}
 
@@ -116,7 +116,8 @@ func TestAnAppWithNothingToGoBackToStaysHeld(t *testing.T) {
 	if len(h.ran) != 0 || !h.held {
 		t.Errorf("the App was moved to %v", h.ran)
 	}
-	if open, err := list.List(t.Context()); err != nil || len(open) != 0 {
-		t.Errorf("Alerts = %+v, %v; it was not rolled back", open, err)
+	open, err := list.List(t.Context())
+	if err != nil || len(open) != 1 || open[0].Kind != alerts.AppRollbackFailed || open[0].Severity != alerts.Critical {
+		t.Errorf("Alerts = %+v, %v; want a Critical one saying it is shut, and none that it was rolled back", open, err)
 	}
 }

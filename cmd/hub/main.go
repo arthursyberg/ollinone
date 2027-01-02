@@ -326,6 +326,9 @@ func run(log *slog.Logger) error {
 	// Apps of a restored Hub come back before anything else touches them.
 	if restoring != nil {
 		backups.FinishHubRestore(ctx, restoring, apps)
+		if err := appUpdates.WaitForNextNight(ctx); err != nil {
+			return err
+		}
 	}
 
 	// Recover rolls back installs a stopped Hub left unfinished and pushes
@@ -373,6 +376,14 @@ func run(log *slog.Logger) error {
 		return err
 	})
 	go shop.Run(ctx, cfg.SourcesRefreshInterval, nil)
+	go appUpdates.Run(ctx, cfg.CheckInterval, appupdates.Nightly{
+		Hour: cfg.AppUpdatesAt.Hour(), Minute: cfg.AppUpdatesAt.Minute(),
+		Refresh: shop.Refresh, Online: online.Online,
+		Busy: func() bool {
+			st, err := updateStatus.Status()
+			return err == nil && st.UnderWay(time.Now()) != nil
+		},
+	})
 
 	select {
 	case err := <-errc:

@@ -69,6 +69,9 @@ What the harness gives you (`test/integration/harness`):
   domain and token those steps type and paste (`hub.Domain` is the domain),
   `harness.WithoutTunnel()` stops at the first step of setup, and
   `harness.WithoutLocalAccess()` chooses the Tunnel alone.
+  The harness puts Automatic Updates twelve hours away
+  (`OLLINONE_APP_UPDATES_AT`), so a newer version waits until a test asks for
+  it; `updateAtNight` in `automatic_updates_test.go` brings the night on.
 - `hub.Client(t)` is an edge client: it plays Cloudflare's edge, sending every
   request (for any name) over plain HTTP to Caddy's Tunnel listener with
   `Cf-Connecting-Ip` set, while keeping `https://` addresses so cookies and

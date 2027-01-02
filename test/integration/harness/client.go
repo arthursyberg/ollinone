@@ -201,14 +201,24 @@ func (c *Client) Post(path string, body any) *Response {
 
 // Cookies returns the cookies the client holds for the Hub.
 func (c *Client) Cookies() []*http.Cookie {
-	u, _ := url.Parse(c.base)
+	return c.CookiesFor(c.base)
+}
+
+// CookiesFor returns the cookies the client holds for rawURL.
+func (c *Client) CookiesFor(rawURL string) []*http.Cookie {
+	u, _ := url.Parse(rawURL)
 	return c.http.Jar.Cookies(u)
 }
 
 // SetCookies stores cookies for the Hub, for example to replay a
 // signed-out session from another device.
 func (c *Client) SetCookies(cookies []*http.Cookie) {
-	u, _ := url.Parse(c.base)
+	c.SetCookiesFor(c.base, cookies)
+}
+
+// SetCookiesFor stores cookies for rawURL.
+func (c *Client) SetCookiesFor(rawURL string, cookies []*http.Cookie) {
+	u, _ := url.Parse(rawURL)
 	c.http.Jar.SetCookies(u, cookies)
 }
 
