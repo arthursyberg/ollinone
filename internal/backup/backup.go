@@ -259,6 +259,8 @@ type contents struct {
 	// Parts maps the path of each database and storage area to the snapshot
 	// that holds it (see parts.go). Earlier backups have none of some.
 	Parts map[string]string `json:"parts,omitempty"`
+	// HubBytes is the size of the Hub's database, 0 in earlier backups.
+	HubBytes int64 `json:"hubBytes,omitempty"`
 }
 
 type appContents struct {
@@ -272,8 +274,11 @@ type appContents struct {
 	// instance, which has extensions other servers lack.
 	PostgresIsolated []string `json:"postgresIsolated,omitempty"`
 	Postgres         []string `json:"postgres"`
-	Redis            []string `json:"redis"`
-	Storage          []string `json:"storage"`
+	// PostgresBytes is how large each database was, which its dump, being
+	// compressed, does not tell. Earlier backups have none.
+	PostgresBytes map[string]int64 `json:"postgresBytes,omitempty"`
+	Redis         []string         `json:"redis"`
+	Storage       []string         `json:"storage"`
 	// SQLite lists the SQLite databases held as parts, not among the
 	// files of their storage area.
 	SQLite []sqliteFile `json:"sqlite,omitempty"`
@@ -573,7 +578,7 @@ func (b *Backup) resticSpec(ctx context.Context, r repository, mounts []volumeMo
 		"RESTIC_PASSWORD_FILE=" + keysMount + "/" + keyFile,
 	}, r.env...)
 	return runSpec{Image: ResticImage, Command: "/usr/bin/restic", Args: append([]string{"--no-cache"}, args...),
-		Env: env, Mounts: all, Network: r.network}, nil
+		Env: env, Mounts: all, Network: r.network, Background: r.background}, nil
 }
 
 // stage saves every database and storage area as a part, but those the
@@ -588,6 +593,10 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, error
 		return fail(err)
 	}
 	if appID == "" {
+		var err error
+		if what.HubBytes, err = b.data.PostgresSize(ctx, provisioner.SharedServer, b.db.Config().ConnConfig.Database); err != nil {
+			return fail(fmt.Errorf("backup: the Hub's database: %w", err))
+		}
 		if err := c.add(ctx, "", hubDump, func(w io.Writer) error {
 			return b.data.DumpPostgres(ctx, provisioner.SharedServer, b.db.Config().ConnConfig.Database, w)
 		}); err != nil {
@@ -602,11 +611,14 @@ func (c *capture) stage(ctx context.Context, dir, appID string) (contents, error
 		if appID != "" && a.AppID != appID {
 			continue
 		}
-		app := appContents{ID: a.AppID, DataVersion: a.DataVersion, PostgresMajors: map[string]int{}, Postgres: []string{}, Redis: []string{}, Storage: []string{}}
+		app := appContents{ID: a.AppID, DataVersion: a.DataVersion, PostgresMajors: map[string]int{}, PostgresBytes: map[string]int64{}, Postgres: []string{}, Redis: []string{}, Storage: []string{}}
 		for _, pg := range a.Postgres {
 			if err := c.add(ctx, a.AppID, postgresPath(a.AppID, pg.Name), func(w io.Writer) error {
 				return b.data.DumpPostgres(ctx, pg.Server, pg.Database, w)
 			}); err != nil {
+				return fail(fmt.Errorf("backup: %s database %s: %w", a.AppID, pg.Name, err))
+			}
+			if app.PostgresBytes[pg.Name], err = b.data.PostgresSize(ctx, pg.Server, pg.Database); err != nil {
 				return fail(fmt.Errorf("backup: %s database %s: %w", a.AppID, pg.Name, err))
 			}
 			app.Postgres = append(app.Postgres, pg.Name)
@@ -735,6 +747,11 @@ type Status struct {
 	LastTestAt    *time.Time
 	LastTestApp   string
 	LastTestError string
+	// LastTestSkippedAt is when a test was last put off for want of
+	// scratch space, if none has run since, and LastTestSkipped says why.
+	// The fields above still tell of the last test that ran.
+	LastTestSkippedAt *time.Time
+	LastTestSkipped   string
 	// PausedSince is when the next backup began to wait for the internet.
 	PausedSince *time.Time
 }
@@ -746,9 +763,11 @@ func (b *Backup) statusOf(ctx context.Context, name string) (Status, error) {
 	var s Status
 	var lastErr, testApp, testErr *string
 	err := b.db.QueryRow(ctx, `SELECT last_success_at, coalesce(last_snapshot_id, ''), last_snapshot_at,
-		last_failure_at, last_error, last_test_at, last_test_app, last_test_error, paused_since
+		last_failure_at, last_error, last_test_at, last_test_app, last_test_error, paused_since,
+		last_test_skipped_at, coalesce(last_test_skipped, '')
 		FROM backup_status WHERE repository = $1`,
-		name).Scan(&s.LastSuccessAt, &s.LastSnapshotID, &s.LastSnapshotAt, &s.LastFailureAt, &lastErr, &s.LastTestAt, &testApp, &testErr, &s.PausedSince)
+		name).Scan(&s.LastSuccessAt, &s.LastSnapshotID, &s.LastSnapshotAt, &s.LastFailureAt, &lastErr, &s.LastTestAt, &testApp, &testErr, &s.PausedSince,
+		&s.LastTestSkippedAt, &s.LastTestSkipped)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return s, err
 	}

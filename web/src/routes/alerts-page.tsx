@@ -6,6 +6,7 @@ import { Illustration } from "@/components/illustration";
 import { Loading } from "@/components/flow-screen";
 import { PageHeader } from "@/components/page-header";
 import { ProblemCard, useProblems } from "@/components/problem-card";
+import { PushCard } from "@/components/push-card";
 import { useHubApps } from "@/hub-apps";
 
 /**
@@ -49,6 +50,7 @@ export function AlertsPage() {
           </p>)}
         </section>
       )}
+      <PushCard />
       {history.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-xl font-bold">History</h2>

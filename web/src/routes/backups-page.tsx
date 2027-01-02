@@ -308,9 +308,18 @@ function DestinationItem({
                 <span className="block text-muted-foreground">{capitalize(sampleName(test.app))} came back intact</span>
               </>
             )}
+            {test.state === "skipped" && (
+              <>
+                Skipped <Ago iso={test.at} />: {test.reason}
+                <span className="block text-muted-foreground">
+                  {test.lastPassedAt ? <>Last passed: <Ago iso={test.lastPassedAt} /></> : "Not tested yet"}
+                </span>
+              </>
+            )}
             {test.state === "failed" && (
               <>
                 Failed <Ago iso={test.at} />: {test.error}
+                {test.skipped && <span className="block text-muted-foreground">Not tested again since: {test.skipped}</span>}
               </>
             )}
           </Glance>

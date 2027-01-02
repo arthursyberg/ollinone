@@ -21,7 +21,7 @@ A numbered version of everything a **Core** runs besides Debian: the **Hub** and
 _Avoid_: Version bundle, platform version, Core version
 
 **Alert**:
-A problem with a **Hub** that an **Admin** should know about, such as an **App** that keeps failing its health check, a nearly full disk or a failed backup. A Warning can be snoozed for an hour. A Critical Alert keeps a banner until the problem clears. An acknowledgement stops repeats while leaving the cause visible. A change of severity needs a new acknowledgement. The **Hub** records recoveries as Info in the Alert history.
+A problem with a **Hub** that an **Admin** should know about, such as an **App** that keeps failing its health check, a nearly full disk or a failed backup. A Warning can be snoozed for an hour. A Critical Alert keeps a banner until the problem clears. An acknowledgement stops repeats while leaving the cause visible. A change of severity needs a new acknowledgement. Only a Critical Alert is also pushed to the browsers the **Admin** turned pushes on in. The **Hub** records recoveries as Info in the Alert history.
 _Avoid_: Notification, warning, incident
 
 **Home Network**:
@@ -160,7 +160,7 @@ How long a **Backup Destination** keeps backups of an **App**'s **App Data**, by
 _Avoid_: Backup policy, retention profile, backup schedule
 
 **Test Restore**:
-The weekly proof that a **Backup Destination**'s backups can be read back: the **Hub** checks the destination's integrity, restores a sampled **App**'s **App Data** from its latest backup into a scratch area and checks it, without touching the **App** itself. A failed **Test Restore** is an **Alert**.
+The weekly proof that a **Backup Destination**'s backups can be read back: the **Hub** checks the destination's integrity, restores one **App**'s databases, configuration and a sample of its other files from its latest backup into a scratch area and checks them, without touching the **App** itself. The **Apps** take turns. A failed **Test Restore** is a Critical **Alert**. With less than twice the sample's size free it is skipped, which is a Warning and never a pass.
 _Avoid_: Restore test, backup verification, drill
 
 **Hub Restore**:

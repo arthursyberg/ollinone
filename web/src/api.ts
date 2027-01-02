@@ -267,6 +267,9 @@ export interface Destination {
   lastTestAt: string | null;
   lastTestApp: string;
   lastTestError: string;
+  /** When a Test Restore was put off for want of space, if none has run since, and why. */
+  lastTestSkippedAt: string | null;
+  lastTestSkipped: string;
   /** When the next backup there began to wait for the internet. */
   pausedSince: string | null;
   /** The Recovery Kits one of which still opens it, until it is synchronized with the newest. */
@@ -286,6 +289,8 @@ export interface TestRestoreResult {
   error?: string;
   /** Not tested, because the Hub has no internet. */
   paused?: boolean;
+  /** Why it was not tested, when there was no backup or too little space. Never with ok. */
+  skipped?: string;
 }
 
 export interface Update {
@@ -610,6 +615,10 @@ export const api = {
   alerts: () => call<{ alerts: Alert[]; history: Alert[] }>("GET", "/alerts"),
   respondAlert: (id: number, action: "acknowledge" | "snooze") =>
     call<void>("POST", `/alerts/${action}`, { id }),
+  /** The key to subscribe this browser with, and whether Critical Alerts are pushed to it. */
+  push: () => call<{ publicKey: string; registered: boolean }>("GET", "/push"),
+  registerPush: (subscription: PushSubscriptionJSON) => call<void>("PUT", "/push", subscription),
+  unregisterPush: () => call<void>("DELETE", "/push"),
   internet: () => call<Connection>("GET", "/internet"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
   setLocalAccess: (local: boolean) => call<Tunnel>("PUT", "/tunnel/local", { local }),

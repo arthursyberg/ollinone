@@ -85,10 +85,14 @@ All three options offer Hub Restore before creating accounts.
   bridge network, the only time the backup runner has a network. The SMB
   password and the bucket's secret key are sealed with the Hub's secrets key
   in its database. After the nightly backup, each destination not tested for
-  `OLLINONE_BACKUP_TEST_EVERY` gets `restic check` and a test restore of a
-  sampled App from its latest backup: its dumps stream into a scratch database,
-  its secrets open, and its files restore into a scratch volume that restic
-  verifies and where its SQLite databases are checked.
+  `OLLINONE_BACKUP_TEST_EVERY` gets `restic check` and a test restore of one
+  App, each in turn, from its latest backup: its dumps stream into a scratch
+  database, its secrets open, and its configuration and a sample of its other
+  files, at most 256 MiB, restore into a scratch volume that restic verifies
+  and where its SQLite databases are checked. It runs at the lowest CPU and I/O
+  priority. With less than twice the sample's size free on Docker's disk it is
+  skipped, with a Warning, and tried again after the next nightly backup (see
+  `docs/adr/0036-a-test-restore-reads-a-bounded-sample.md`).
 - **Restoring a whole Hub** onto a fresh Core is offered in first-run setup,
   in place of creating the first Admin: with the backup encryption key from
   the Recovery Kit and the drive, share or bucket the Hub backed up to, the

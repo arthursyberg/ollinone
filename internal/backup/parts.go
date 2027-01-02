@@ -149,15 +149,20 @@ func (w contents) holding(snap Snapshot, path string) string {
 // disk. Reading fails if restic does, so what was read whole is whole.
 // Closing it early stops restic.
 func (b *Backup) open(ctx context.Context, r repository, id, path string) io.ReadCloser {
+	return b.stream(ctx, r, "dump", id, path)
+}
+
+// stream runs a restic command on r and returns its output as it comes.
+func (b *Backup) stream(ctx context.Context, r repository, command string, args ...string) io.ReadCloser {
 	pr, pw := io.Pipe()
 	go func() {
-		spec, err := b.resticSpec(ctx, r, nil, "dump", id, path)
+		spec, err := b.resticSpec(ctx, r, nil, append([]string{command}, args...)...)
 		if err == nil {
 			spec.Stdout = pw
 			var res resticResult
 			res, err = b.docker.run(ctx, spec)
 			if err == nil {
-				err = res.err("dump")
+				err = res.err(command)
 			}
 		}
 		pw.CloseWithError(err) // EOF when nil

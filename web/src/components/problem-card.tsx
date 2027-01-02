@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useHubApps } from "@/hub-apps";
 import { useAnnounced } from "@/lib/announce";
 import { type Fix, type Problem, problemsNow } from "@/lib/attention";
+import { testRestoreSummary } from "@/lib/backup-status";
 import { useAction } from "@/lib/use-action";
 
 /** useProblems is everything that needs an Admin now, or null until the Hub has said. */
@@ -37,7 +38,7 @@ export function useFix() {
             return "A backup was taken. If a place still shows as failed, look at it under Backups.";
           case "test-restore": {
             const { results } = await api.testRestore();
-            return results.every((r) => r.ok) ? "The test restore worked." : "The test restore failed again.";
+            return testRestoreSummary(results, (name) => placeNames[name] ?? name).text;
           }
         }
       } finally {
@@ -47,6 +48,12 @@ export function useFix() {
     [reload, statusChanged],
   );
 }
+
+const placeNames: Record<string, string> = {
+  "hub-disk": "the Hub's disk",
+  external: "the external drive or share",
+  bucket: "the bucket",
+};
 
 const fixLabels: Record<Fix["do"], { label: string; pending: string }> = {
   restart: { label: "Restart it", pending: "Restarting…" },

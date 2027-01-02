@@ -482,6 +482,7 @@ function RestoreStep({
   // What the backup leaves out, once the Hub has looked: the Admin sees it
   // before the restore goes ahead.
   const [omitted, setOmitted] = React.useState<Omission[]>([]);
+  const [replaceIngress, setReplaceIngress] = React.useState(false);
   const [review, setReview] = React.useState<{
     request: Record<string, string | boolean>;
     backupTakenAt: string;
@@ -490,7 +491,7 @@ function RestoreStep({
   }>();
   const restore = useAction(async (form: HTMLFormElement) => {
     const fields = Object.fromEntries(new FormData(form)) as Record<string, string>;
-    const request = review?.request ?? { ...fields, withoutOmitted: omitted.length > 0 };
+    const request = review?.request ?? { ...fields, withoutOmitted: omitted.length > 0, replaceIngress };
     try {
       const { backup } = await api.restoreHub(request, review ? fields : undefined);
       next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
@@ -552,7 +553,7 @@ function RestoreStep({
       title="Restore from a backup"
       lede={
         <>
-          Bring back a Hub whose machine died: its Users, settings, Apps and their data. Apps will use the access settings you just chose.
+          Bring back a Hub whose machine died: its Users, settings, Apps, their data and saved access settings.
         </>
       }
       onBack={restore.pending ? undefined : onBack}
@@ -580,6 +581,15 @@ function RestoreStep({
             </Select>
           </div>
           {kind === "s3" ? <BucketFields /> : <ExternalFields kind={kind} filesystems={status.filesystems ?? []} />}
+          <label className="flex items-start gap-2.5 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 rounded border-input accent-primary"
+              checked={replaceIngress}
+              onChange={(e) => setReplaceIngress(e.target.checked)}
+            />
+            <span>Replace the backup’s saved access settings with the ones you just set up on this Core</span>
+          </label>
         </div>
         {omitted.length > 0 && <Alert className="mt-4">{omittedText(omitted, (app) => app)}</Alert>}
         <FormFooter error={restore.error} pending={restore.pending} label={omitted.length > 0 ? "Restore the rest" : "Restore this Hub"} pendingLabel="Looking for the backups…" />
@@ -588,7 +598,7 @@ function RestoreStep({
   );
 }
 
-/** Restoring follows a Hub Restore until it ends; the Hub restarts for it, and stays at this address. */
+/** Restoring follows a Hub Restore until it ends; the Hub restarts for it. */
 function Restoring({ next }: { next: (status: SetupStatus) => void }) {
   useWatch(async () => {
     const now = await api.setupStatus();
@@ -602,7 +612,7 @@ function Restoring({ next }: { next: (status: SetupStatus) => void }) {
       icon={History}
       kicker="Hub Restore"
       title="Bringing your Hub back"
-      lede="The Hub restarts, puts back its own state, then brings back each App with its data. It stays at this address, whatever domain the backup had."
+      lede="The Hub restarts, puts back its own state, then brings back each App with its data."
     >
       <Working>Restoring. This can take a while: keep this page open, and it moves on by itself.</Working>
     </FlowScreen>

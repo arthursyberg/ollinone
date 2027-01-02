@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/arthursyberg/OllinOne/internal/store/storetest"
 )
@@ -20,6 +21,8 @@ const otherMajor = 99
 type twoServers struct {
 	dirs    map[string]string
 	removed bool
+	// yielded, if set, is told the process a test load gives low priority.
+	yielded chan string
 }
 
 func (s *twoServers) Image(of Placement) string {
@@ -40,6 +43,12 @@ func (s *twoServers) Remove(context.Context, string) error {
 	return nil
 }
 func (s *twoServers) Exec(ctx context.Context, name string, env, cmd []string, stdin io.Reader, stdout io.Writer) error {
+	if cmd[0] == "gosu" {
+		if s.yielded != nil {
+			s.yielded <- cmd[len(cmd)-1]
+		}
+		return nil
+	}
 	c := exec.CommandContext(ctx, storetest.Program(cmd[0]), cmd[1:]...)
 	c.Env = append(append(os.Environ(), "PGHOST="+s.dirs[name], "PGPORT=5432"), env...)
 	c.Stdin, c.Stdout = stdin, stdout
@@ -322,6 +331,39 @@ func TestLoadingADumpGivesItsCodeNoRights(t *testing.T) {
 				t.Errorf("%s of the App's tables and indexes are not its own", got)
 			}
 		})
+	}
+}
+
+// A test load gives way to the Apps the server serves; a real one does not.
+func TestATestLoadRunsAtLowPriority(t *testing.T) {
+	ctx := context.Background()
+	p, servers, _ := stagedApp(t)
+	sql(t, servers, SharedServer, "INSERT INTO notes SELECT md5(i::text) FROM generate_series(1, 20000) i")
+	var dump bytes.Buffer
+	if err := p.DumpPostgres(ctx, SharedServer, stageDB, &dump); err != nil {
+		t.Fatal(err)
+	}
+	servers.yielded = make(chan string, 1)
+	var pid, role string
+	if err := p.TestLoad(ctx, stageApp, Placement{}, &halfway{r: bytes.NewReader(dump.Bytes()), left: dump.Len() / 2, do: func() {
+		select {
+		case pid = <-servers.yielded:
+			role = sql(t, servers, SharedServer, "SELECT usename FROM pg_stat_activity WHERE pid = "+pid)
+		case <-time.After(20 * time.Second):
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if role != loaderRole(scratchDatabase) {
+		t.Errorf("gave process %q of role %q low priority, want the test load's", pid, role)
+	}
+	st, err := p.StagePostgres(ctx, stageApp, "main", Placement{}, bytes.NewReader(dump.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Discard(ctx)
+	if len(servers.yielded) != 0 {
+		t.Error("a restore ran at low priority")
 	}
 }
 

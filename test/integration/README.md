@@ -117,6 +117,11 @@ What the harness gives you (`test/integration/harness`):
   does, and `hub.RestoreInternet` reconnects; no other stack notices.
   `hub.LocalAt(t, hub.URL)` and `browser.AtHome()` open the Hub's own domain over local
   HTTPS, without the Tunnel. Other test Hubs never look for the internet.
+- `harness.StartPushServices(t)` stands in for the browser makers' push
+  services (`test/pushfixture`): it checks the Hub's signature and decrypts
+  each message as the browser would. Pass it to a Hub with
+  `harness.WithPushServices(s)`. `browser.DeliverPush(data)` hands a push to
+  the Hub's service worker in Chromium.
 - `hub.ComposeErr(args...)` runs a `docker compose` command and returns its
   error instead of failing the test.
 - `hub.Restart(t, services...)`

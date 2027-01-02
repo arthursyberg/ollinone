@@ -34,7 +34,7 @@ func setUpTunnelOnlyAdmin(t *testing.T, hub *harness.Hub) *firstAdmin {
 	admin := hub.Client(t)
 	wantStatus(t, "sign in through the Tunnel", signIn(admin, map[string]string{"username": "ana", "password": password, "link": done.AdminLink.Token}), http.StatusOK)
 	return &firstAdmin{client: admin, password: password, recoveryCode: started.RecoveryKit.RecoveryCode,
-		auth: turnOnSecondFactor(t, admin)}
+		backupKey: started.RecoveryKit.BackupKey, auth: turnOnSecondFactor(t, admin)}
 }
 
 const repairLocalPath = "/api/v1/ingress-repair/local"

@@ -273,6 +273,28 @@ func (s *Store) Verify(appID string, kept []Sealed) error {
 	return nil
 }
 
+// VerifyAll checks that every non-pending App secret in db opens with box.
+func VerifyAll(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, box *Box) error {
+	rows, err := db.Query(ctx, `SELECT app_id, name, sealed FROM app_secrets WHERE NOT pending ORDER BY app_id, name`)
+	if err != nil {
+		return fmt.Errorf("secrets: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var appID, name string
+		var sealed []byte
+		if err := rows.Scan(&appID, &name, &sealed); err != nil {
+			return fmt.Errorf("secrets: %w", err)
+		}
+		if _, err := box.Open(label(appID, name), sealed); err != nil {
+			return fmt.Errorf("secrets: %s for %s does not open with the backup's secrets key: %w", name, appID, err)
+		}
+	}
+	return rows.Err()
+}
+
 // SealHub seals a secret of the Hub's own, such as a backup destination's
 // password, which the module that owns it keeps with its settings. name
 // says what it is; App ids are never empty, so it cannot open as an App's.
