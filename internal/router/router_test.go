@@ -337,3 +337,37 @@ func TestAMarkedAppShowsItsHoldingPageAtEveryDoor(t *testing.T) {
 		}
 	}
 }
+
+func TestBothLocalAndTunnelShareTheSameDomain(t *testing.T) {
+	r := New(Config{
+		CaddyAdmin:  "/run/caddy.sock",
+		HubHosts:    []string{"hub.home.arpa"},
+		HomeRanges:  []string{"192.168.0.0/16"},
+		HubUpstream: Upstream("hub", "ollinone_hub", "8080"),
+	})
+	raw, err := json.Marshal(r.caddyConfig("hub.example.com", []AppRoute{notes}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Apps struct {
+			HTTP struct{ Servers map[string]map[string]any }
+		}
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	localHosts := hostsOf(t, out.Apps.HTTP.Servers["local"])
+	tunnelHosts := hostsOf(t, out.Apps.HTTP.Servers["tunnel"])
+	for _, want := range []string{"hub.example.com", "notes.example.com"} {
+		if !slices.Contains(localHosts, want) {
+			t.Fatalf("local server hosts = %v, want %s", localHosts, want)
+		}
+		if !slices.Contains(tunnelHosts, want) {
+			t.Fatalf("tunnel server hosts = %v, want %s", tunnelHosts, want)
+		}
+	}
+	if !slices.Contains(localHosts, "hub.home.arpa") {
+		t.Fatalf("local server hosts = %v, want hub.home.arpa kept", localHosts)
+	}
+}

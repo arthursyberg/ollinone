@@ -2,6 +2,7 @@
 
 import type { Connection } from "./lib/connection";
 import type { CreationJSON, RequestJSON } from "./lib/passkey";
+import { retryTransient } from "./lib/retry";
 
 export interface User {
   username: string;
@@ -514,7 +515,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function callOnce<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     method,
     credentials: "same-origin",
@@ -530,16 +531,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
-// A brief connection reset while returning from an App can interrupt either
-// sign-in read. Retry once, without replaying approval or any HTTP refusal.
-async function signInRead<T>(path: string): Promise<T> {
-  try {
-    return await call<T>("GET", path);
-  } catch (err) {
-    if (!(err instanceof TypeError)) throw err;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return call<T>("GET", path);
-  }
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (method === "GET") return retryTransient(() => callOnce<T>(method, path, body));
+  return callOnce<T>(method, path, body);
 }
 
 export const api = {
@@ -556,7 +550,7 @@ export const api = {
   setupRepairKey: (key: string) => call<{ key: RepairKey }>("POST", "/setup/ssh-key", { key }),
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
   restoreHub: (body: Record<string, string | boolean>, review?: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", { ...body, review }),
-  session: () => signInRead<{ user: User }>("/session"),
+  session: () => call<{ user: User }>("GET", "/session"),
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
   signIn: (req: SignInRequest) => call<SignedIn>("POST", "/session", req),
@@ -608,6 +602,7 @@ export const api = {
     call<void>("POST", `/alerts/${action}`, { id }),
   internet: () => call<Connection>("GET", "/internet"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
+  setLocalAccess: (local: boolean) => call<Tunnel>("PUT", "/tunnel/local", { local }),
   localRecords: (domain: string, address: string) => call<{ records: string }>("GET", `/canonical-domain?${new URLSearchParams({ domain, address })}`),
   canonicalDomain: (domain: string, subdomain: string, username: string, password: string) => call<Tunnel>("POST", "/canonical-domain", { domain, subdomain, username, password }),
   startTunnelChange: (token: string, domain: string) => call<TunnelChange>("POST", "/tunnel/change", { token, domain }),
@@ -640,7 +635,7 @@ export const api = {
   appRestriction: (id: string) => call<AppRestriction>("GET", `/apps/${encodeURIComponent(id)}/restriction`),
   setAppRestriction: (id: string, r: AppRestriction) =>
     call<AppRestriction>("PUT", `/apps/${encodeURIComponent(id)}/restriction`, r),
-  appSignInQuestion: (request: string) => signInRead<AppSignInQuestion>(`/app-sign-in/${encodeURIComponent(request)}`),
+  appSignInQuestion: (request: string) => call<AppSignInQuestion>("GET", `/app-sign-in/${encodeURIComponent(request)}`),
   approveAppSignIn: (request: string) => call<{ redirect: string }>("POST", "/app-sign-in", { request }),
   install: (appId: string, release: string, settings: SettingValues = {}) =>
     call<{ app: InstalledApp }>("POST", "/apps", { appId, release, settings }),
