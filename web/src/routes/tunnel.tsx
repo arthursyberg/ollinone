@@ -44,7 +44,10 @@ export function TunnelPage() {
         lede="A Cloudflare Tunnel provides remote access to the Hub and Apps."
       />
       <LoadedView value={data} retry={reload}>
-        {(d) => !d.tunnel.domain ? <p>Home Network only. No Tunnel is configured.</p> : <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
+        {(d) => <>
+          {!d.tunnel.tunnelId ? <p>Home Network only. No Tunnel is configured.</p> : <TunnelBody tunnel={d.tunnel} last={d.last} reload={reload} />}
+          {d.tunnel.local && <CanonicalDomain tunnel={d.tunnel} />}
+        </>}
       </LoadedView>
     </div>
   );
@@ -356,4 +359,44 @@ function ChangeEnded({ outcome }: { outcome: TunnelChange | "dropped" }) {
         </div>
       );
   }
+}
+
+function CanonicalDomain({ tunnel }: { tunnel: Tunnel }) {
+  const [domain, setDomain] = React.useState(tunnel.domain ?? "");
+  const [address, setAddress] = React.useState("");
+  const [records, setRecords] = React.useState("");
+  const [subdomain, setSubdomain] = React.useState("");
+  const [hub, setHub] = React.useState("");
+  const plan = useAction(async () => setRecords((await api.localRecords(domain, address)).records));
+  const issue = useAction(async (form: FormData) => {
+    const result = await api.canonicalDomain(domain, subdomain, String(form.get("username")), String(form.get("password")));
+    setHub(result.hubUrl ?? "");
+  });
+  if (hub) return <Alert>Certificate installed. <a className="underline" href={hub}>Continue at {hub}</a></Alert>;
+  return (
+    <Card className="flex flex-col gap-4 p-4 [overflow-wrap:anywhere]">
+      <h2 className="font-semibold">Use your own domain at home</h2>
+      <p>Recommended for a shared HTTPS address on all devices. Open this page from your Home Network. The original local Hub address stays available.</p>
+      <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void plan.run(); }}>
+        <DomainField label="Domain for the Hub and Apps" required value={domain} readOnly={!!tunnel.tunnelId || issue.pending} onChange={(e) => { setDomain(e.target.value); setRecords(""); }} />
+        <DomainField label="Core IP on the Home Network" name="address" required value={address} readOnly={issue.pending} onChange={(e) => { setAddress(e.target.value); setRecords(""); }} />
+        <Button disabled={plan.pending || issue.pending}>Show local DNS records</Button>
+        {plan.error && <Alert variant="destructive">{plan.error}</Alert>}
+      </form>
+      {records && (
+        <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void issue.run(new FormData(e.currentTarget)); }}>
+          <p>Add these records only to your home DNS resolver with a 30-second TTL. Keep public Tunnel routes unchanged.</p>
+          <pre className="whitespace-pre-wrap text-sm">{records}</pre>
+          <p>Register one record at auth.acme-dns.io. In public DNS, point _acme-challenge.{tidyDomain(domain)} by CNAME to the returned fulldomain. Keep it for automatic renewal. Use only that record’s credentials.</p>
+          <DomainField label="acme-dns subdomain" name="subdomain" required value={subdomain} onChange={(e) => setSubdomain(e.target.value)} />
+          <DomainField label="acme-dns username" name="username" required />
+          <DomainField label="acme-dns password" name="password" type="password" autoComplete="new-password" required />
+          <p>Changing domains signs everyone out. Users and App Data stay on the Core.</p>
+          <label><input type="checkbox" required /> I verified local DNS and agree to the <a className="underline" href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">Let’s Encrypt terms</a>.</label>
+          {issue.error && <Alert variant="destructive">{issue.error}</Alert>}
+          <Button disabled={issue.pending}>{issue.pending ? "Checking DNS and issuing…" : "Issue certificate and use domain"}</Button>
+        </form>
+      )}
+    </Card>
+  );
 }

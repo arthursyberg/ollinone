@@ -14,7 +14,10 @@ func (s *server) canRestoreHub() bool { return s.Backup != nil && s.Restart != n
 // restoreHub restores a whole Hub from a backup, in place of first-run
 // setup: {"backupKey": "...", "backup": "<id, or empty for the latest>",
 // and the destination the backups are at, as for setDestination}. Only a
-// fresh Hub, with no Admin yet, takes it. It answers 202 with the backup
+// fresh Hub, with no Admin yet, takes it. A 409 restore_review lists the
+// accounts requiring explicit "keep" or "erase" decisions. Resubmit the
+// full backup ID and a review object keyed by username.
+// On acceptance it answers 202 with the backup
 // it restores, then restarts the Hub, which restores it as it starts;
 // GET /setup tells how the restore goes. The restored Hub keeps the Tunnel
 // setup just verified, token and domain, in place of the backup's, and
@@ -27,11 +30,12 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		backup.DestinationSettings
-		Password        string `json:"password"`
-		SecretAccessKey string `json:"secretAccessKey"`
-		BackupKey       string `json:"backupKey"`
-		Backup          string `json:"backup"`
-		WithoutOmitted  bool   `json:"withoutOmitted"`
+		Review          map[string]string `json:"review"`
+		Password        string            `json:"password"`
+		SecretAccessKey string            `json:"secretAccessKey"`
+		BackupKey       string            `json:"backupKey"`
+		Backup          string            `json:"backup"`
+		WithoutOmitted  bool              `json:"withoutOmitted"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -54,7 +58,8 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == backup.KindS3 {
 		secret = in.SecretAccessKey
 	}
-	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, in.WithoutOmitted, keep)
+	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, in.WithoutOmitted, keep, in.Review)
+	var review *backup.RestoreReview
 	var bad *backup.InvalidDestinationError
 	var unreachable *backup.DestinationTestError
 	var omits *backup.OmitsError
@@ -67,6 +72,11 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 			f.Flush()
 		}
 		s.Restart()
+	case errors.As(err, &review):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  map[string]string{"code": "restore_review", "message": review.Error()},
+			"backup": review.Snapshot.ID, "backupTakenAt": review.Snapshot.TakenAt, "historyAt": review.HistoryAt, "users": review.Users,
+		})
 	case errors.Is(err, backup.ErrWrongKey):
 		writeError(w, http.StatusUnprocessableEntity, "wrong_backup_key",
 			"that backup key does not open the backups there: type it as your Recovery Kit shows it")

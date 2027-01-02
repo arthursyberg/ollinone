@@ -40,6 +40,9 @@ func (r *Router) waitForLocalTLS(ctx context.Context, both bool) error {
 	if !pool.AppendCertsFromPEM([]byte(root)) {
 		return fmt.Errorf("router: invalid local CA")
 	}
+	if r.chain != "" && !pool.AppendCertsFromPEM([]byte(r.chain)) {
+		return fmt.Errorf("router: invalid ACME chain")
+	}
 	for _, host := range hosts {
 		dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 2 * time.Second}, Config: &tls.Config{RootCAs: pool, ServerName: host}}
 		for {

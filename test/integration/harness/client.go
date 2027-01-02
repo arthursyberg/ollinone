@@ -245,6 +245,13 @@ func (h *Hub) Local(t testing.TB) *Client {
 	}
 }
 
+// LocalWithRoot uses the local listener with a test issuer's public root.
+func (h *Hub) LocalWithRoot(t testing.TB, base string, root *x509.Certificate) *Client {
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	return h.newClient(t, base, &http.Transport{DialContext: h.dial(&h.httpsAddr), TLSClientConfig: &tls.Config{RootCAs: pool}})
+}
+
 // LocalAt is Local at another of the Hub's addresses, such as hub.URL while
 // Local access serves the Admin's domain at home.
 func (h *Hub) LocalAt(t testing.TB, base string) *Client {

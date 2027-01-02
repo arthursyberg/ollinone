@@ -459,11 +459,39 @@ func TestRestoringAPreSisterAppBackupBringsBackUsersAndAppsWithoutPhones(t *test
 	phoneAccess, phoneRefresh := pairPre89Phone(t, old, bo, notesID, "Bo's phone")
 
 	wantStatus(t, "adding the drive", setDestination(admin, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
+	roster := admin.Get("/api/v1/users")
+	wantStatus(t, "legacy household roster", roster, http.StatusOK)
+	var beforeUsers userListing
+	roster.JSON(t, &beforeUsers)
 	takeBackup(t, admin)
 
 	fresh := harness.Start(t, opts...)
-	r := fresh.SetupClient(t).WithTimeout(3*time.Minute).Post("/api/v1/setup/restore",
-		map[string]string{"backupKey": ana.backupKey, "kind": "folder", "path": drive})
+	c := fresh.SetupClient(t).WithTimeout(3 * time.Minute)
+	body := map[string]any{"backupKey": ana.backupKey, "kind": "folder", "path": drive}
+	r := c.Post("/api/v1/setup/restore", body)
+	wantError(t, "legacy backup has no deletion history", r, http.StatusConflict, "restore_review")
+	var review struct {
+		Backup    string
+		HistoryAt *time.Time
+		Users     []string
+	}
+	r.JSON(t, &review)
+	if review.Backup == "" || review.HistoryAt != nil || len(review.Users) != len(beforeUsers.Users) || len(review.Users) == 0 {
+		t.Fatalf("unexpected legacy backup review: %+v", review)
+	}
+	// Legacy Admins also owned personal data. Confirm each name against
+	// the original roster before allowing the restored Hub to reopen.
+	decisions := map[string]string{}
+	for _, u := range beforeUsers.Users {
+		decisions[u.Username] = "keep"
+	}
+	for _, name := range review.Users {
+		if decisions[name] != "keep" {
+			t.Fatalf("unrecognized account in restore review: %q", name)
+		}
+	}
+	body["backup"], body["review"] = review.Backup, decisions
+	r = c.Post("/api/v1/setup/restore", body)
 	wantStatus(t, "restoring pre-#89 backup", r, http.StatusAccepted)
 	if st := waitRestored(t, fresh); st.Open || st.Restore.State != "restored" || len(st.Restore.Problems) != 0 {
 		t.Fatalf("after restore, setup = %+v %+v", st, st.Restore)

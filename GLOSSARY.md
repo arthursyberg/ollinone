@@ -36,7 +36,7 @@ _Avoid_: SSH key, authorized key, root key, admin key
 An optional Cloudflare connection at the **Admin**'s domain. Cloudflare can see traffic on this route. The **Admin** can choose **Local access**, a **Tunnel** or both during setup, and can later change a configured **Tunnel**'s token or domain.
 
 **Local access**:
-HTTPS on the **Home Network**. Devices trust the **Core**'s certificate authority after verifying its root. Without a domain, the **Hub** and **Apps** use local names.
+HTTPS on the **Home Network**. With a canonical domain, the **Hub** and **Apps** use the same names at home and through any **Tunnel**. Without a domain, devices trust the **Core**'s certificate authority after verifying its root and use local names.
 
 **Internet Outage**:
 A time when the **Hub** cannot reach the internet at all. Sign-in, **Apps** and backups at home go on; the **Shop**, the **Tunnel** and backups to a bucket pause, and catch up by themselves. It raises no **Alert**: the **Hub** shows every **User** a notice instead.

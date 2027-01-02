@@ -43,29 +43,59 @@ func logCipher(key string) (cipher.AEAD, error) {
 // OpenDeletionLog authenticates the complete recovery artifact before
 // returning any subjects. Missing or damaged history is never an empty log.
 func OpenDeletionLog(raw []byte, key string) ([]Tombstone, error) {
+	h, err := openHistory(raw, key)
+	return h.Records, err
+}
+
+type history struct {
+	SyncedAt time.Time   `json:"syncedAt"`
+	Records  []Tombstone `json:"records"`
+}
+
+func openHistory(raw []byte, key string) (history, error) {
 	aead, err := logCipher(key)
 	if err != nil {
-		return nil, err
+		return history{}, err
 	}
 	plain, err := aead.Open(nil, nil, raw, nil)
 	if err != nil {
-		return nil, fmt.Errorf("opening deletion history: %w", err)
+		return history{}, fmt.Errorf("opening deletion history: %w", err)
 	}
-	var records []Tombstone
-	if err := json.Unmarshal(plain, &records); err != nil {
-		return nil, err
+	var h history
+	// Earlier exports carried a bare array. Apply every record but
+	// never infer a sync time from the last erasure.
+	if len(plain) > 0 && plain[0] == '[' {
+		err = json.Unmarshal(plain, &h.Records)
+	} else {
+		err = json.Unmarshal(plain, &h)
 	}
-	return records, nil
+	if err != nil {
+		return history{}, err
+	}
+	if h.Records == nil {
+		return history{}, errors.New("missing deletion records")
+	}
+	return h, nil
 }
 
 // DeletionLog returns the encrypted artifact to sync after a snapshot.
 // Even a household with no erasures gets authenticated empty history.
 func (b *Backup) DeletionLog(ctx context.Context) ([]byte, error) {
+	// Date the read, even when unchanged. Destination file times are
+	// neither authenticated nor preserved by every transport.
+	at := time.Now().UTC()
 	raw, err := b.syncDeletionLog(ctx)
-	if err == nil && raw == nil {
-		return sealDeletionLog(b.key, []Tombstone{})
+	if err != nil {
+		return nil, err
 	}
-	return raw, err
+	records := []Tombstone{}
+	if raw != nil {
+		records, err = OpenDeletionLog(raw, b.key)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return sealDeletionLog(b.key, history{SyncedAt: at, Records: records})
 }
 
 // SyncDeletionLog publishes committed erasures only. The database retains
@@ -122,7 +152,7 @@ func (b *Backup) syncDeletionLog(ctx context.Context) ([]byte, error) {
 			// A fresh Core may still adopt a different Recovery Kit.
 			return nil
 		}
-		raw, err = sealDeletionLog(b.key, records)
+		raw, err = sealDeletionLog(b.key, history{Records: records})
 		if err != nil {
 			return err
 		}
@@ -134,7 +164,7 @@ func (b *Backup) syncDeletionLog(ctx context.Context) ([]byte, error) {
 	return raw, nil
 }
 
-func sealDeletionLog(key string, records []Tombstone) ([]byte, error) {
+func sealDeletionLog(key string, records history) ([]byte, error) {
 	plain, err := json.Marshal(records)
 	if err != nil {
 		return nil, err

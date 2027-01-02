@@ -370,6 +370,7 @@ export interface InstalledApp {
 }
 
 export interface Tunnel {
+  local?: boolean;
   domain?: string;
   tunnelId?: string;
   connected: boolean;
@@ -554,7 +555,7 @@ export const api = {
   claimSetup: (token: string) => call<SetupStatus>("POST", "/setup/claim", { token }),
   setupRepairKey: (key: string) => call<{ key: RepairKey }>("POST", "/setup/ssh-key", { key }),
   skipRepairKey: () => call<void>("POST", "/setup/ssh-key/skip"),
-  restoreHub: (body: Record<string, string | boolean>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", body),
+  restoreHub: (body: Record<string, string | boolean>, review?: Record<string, string>) => call<{ backup: { id: string; takenAt: string } }>("POST", "/setup/restore", { ...body, review }),
   session: () => signInRead<{ user: User }>("/session"),
   migrateAdmin: (req: { operator: string; username: string; password: string; recoveryCode: string }) =>
     call<SignedIn>("POST", "/admin-migration", req),
@@ -607,6 +608,8 @@ export const api = {
     call<void>("POST", `/alerts/${action}`, { id }),
   internet: () => call<Connection>("GET", "/internet"),
   tunnel: () => call<Tunnel>("GET", "/tunnel"),
+  localRecords: (domain: string, address: string) => call<{ records: string }>("GET", `/canonical-domain?${new URLSearchParams({ domain, address })}`),
+  canonicalDomain: (domain: string, subdomain: string, username: string, password: string) => call<Tunnel>("POST", "/canonical-domain", { domain, subdomain, username, password }),
   startTunnelChange: (token: string, domain: string) => call<TunnelChange>("POST", "/tunnel/change", { token, domain }),
   tunnelChange: () => call<TunnelChange>("GET", "/tunnel/change"),
   cancelTunnelChange: () => call<TunnelChange>("DELETE", "/tunnel/change"),

@@ -294,3 +294,43 @@ func TestBucketRecoversDespiteLocalSyncFailure(t *testing.T) {
 		t.Fatalf("bucket restore: %+v", x)
 	}
 }
+
+// The selected snapshot includes bo's working credentials. Only the
+// separate log knows the later erasure.
+func TestBucketHistoryProtectsOlderSnapshot(t *testing.T) {
+	t.Parallel()
+	hub := harness.Start(t, harness.WithEnv("HUBTEST_DELETION_WINDOW", "1s"), harness.WithEnv("OLLINONE_CHECK_INTERVAL", "1s"))
+	admin := setUpAdminWithSecondFactor(t, hub, "ana")
+	endpoint, server := s3Server(t, hub.Project())
+	bucket := map[string]string{"kind": "s3", "endpoint": endpoint, "bucket": "hub", "prefix": "home", "accessKeyId": "testkey", "secretAccessKey": "testsecret123"}
+	wantStatus(t, "save bucket", setDestination(admin.client, "bucket", bucket), http.StatusNoContent)
+	invite(t, hub, admin.client, "bo", "bo's long password")
+	takeBackup(t, admin.client)
+	// Keep the earlier snapshot outside the daily pruning policy.
+	bucket["prefix"] = "later"
+	wantStatus(t, "save second prefix", setDestination(admin.client, "bucket", bucket), http.StatusNoContent)
+	bo := deleteUser(t, admin.client, "bo")
+	eventually(t, time.Minute, "bo erased", func() string {
+		if deletionOf(t, admin.client, bo.ID).ErasedAt == nil {
+			return "still pending"
+		}
+		return ""
+	})
+	takeBackup(t, admin.client)
+	if out, err := exec.Command("docker", "exec", server, "rclone", "copyto",
+		"/data/hub/later/deletions.enc", ":s3:hub/home/deletions.enc",
+		"--config=/dev/null", "--s3-provider=Other", "--s3-access-key-id=testkey",
+		"--s3-secret-access-key=testsecret123", "--s3-no-check-bucket",
+		"--s3-endpoint=http://127.0.0.1:9000", "--ignore-times", "--retries=1").CombinedOutput(); err != nil {
+		t.Fatalf("sync deletion history: %v %s", err, out)
+	}
+	fresh := harness.Start(t)
+	bucket["prefix"] = "home"
+	bucket["backupKey"] = admin.backupKey
+	wantStatus(t, "restore earlier snapshot", fresh.SetupClient(t).WithTimeout(3*time.Minute).Post("/api/v1/setup/restore", bucket), http.StatusAccepted)
+	if st := waitRestored(t, fresh); st.Restore.State != "restored" {
+		t.Fatalf("restore: %+v", st.Restore)
+	}
+	wantError(t, "later deletion", signIn(fresh.Client(t), map[string]string{"username": "bo", "password": "bo's long password"}), 401, "bad_credentials")
+	signedInClient(t, fresh, "personal", personalPassword)
+}

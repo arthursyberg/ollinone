@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/arthursyberg/OllinOne/internal/homenet"
@@ -17,6 +18,8 @@ import (
 // Admins choose local-only or configure a Tunnel with optional Local access.
 func (s *server) routesTunnel(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/tunnel", s.adminOnly(s.getTunnel))
+	mux.HandleFunc("GET "+Prefix+"/canonical-domain", s.adminOnly(s.localRecords))
+	mux.HandleFunc("POST "+Prefix+"/canonical-domain", s.adminOnly(s.canonicalDomain))
 	mux.HandleFunc("POST "+Prefix+"/setup/local", s.setupLocal)
 	mux.HandleFunc("POST "+Prefix+"/setup/tunnel", s.setupTunnelToken)
 	mux.HandleFunc("POST "+Prefix+"/setup/domain", s.setupTunnelDomain)
@@ -323,6 +326,7 @@ func (s *server) tunnelError(w http.ResponseWriter, r *http.Request, err error) 
 }
 
 type tunnelJSON struct {
+	Local     bool   `json:"local"`
 	Domain    string `json:"domain,omitempty"`
 	TunnelID  string `json:"tunnelId,omitempty"`
 	Connected bool   `json:"connected"`
@@ -333,7 +337,7 @@ type tunnelJSON struct {
 }
 
 func toTunnelJSON(st tunnel.Status) tunnelJSON {
-	out := tunnelJSON{Domain: st.Domain, TunnelID: st.TunnelID, Connected: st.Connected, Origin: tunnelOrigin}
+	out := tunnelJSON{Local: st.Local, Domain: st.Domain, TunnelID: st.TunnelID, Connected: st.Connected, Origin: tunnelOrigin}
 	if st.Domain != "" {
 		out.HubURL = tunnel.HubURL(st.Domain)
 	}
@@ -384,4 +388,50 @@ func (s *server) setupLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.giveClaim(w, r, claim)
+}
+
+func (s *server) canonicalDomain(w http.ResponseWriter, r *http.Request) {
+	if s.door(r) != router.DoorLocal {
+		writeError(w, 403, "local_https_required", "Use HTTPS on the Home Network")
+		return
+	}
+	var d tunnel.Delegation
+	if !readJSON(w, r, &d) {
+		return
+	}
+	err := s.Tunnel.Canonical(r.Context(), d)
+	if errors.Is(err, tunnel.ErrIssuance) {
+		writeError(w, 502, "issuance_failed", err.Error())
+		return
+	}
+	if err != nil {
+		s.tunnelError(w, r, err)
+		return
+	}
+	s.getTunnel(w, r)
+}
+
+// localRecords builds the private view only. Public DNS needs just the
+// challenge delegation and any separately configured Tunnel routes.
+func (s *server) localRecords(w http.ResponseWriter, r *http.Request) {
+	if s.door(r) != router.DoorLocal {
+		writeError(w, 403, "local_https_required", "Use HTTPS on the Home Network")
+		return
+	}
+	domain, err := tunnel.ParseDomain(r.URL.Query().Get("domain"))
+	if err != nil {
+		s.tunnelError(w, r, err)
+		return
+	}
+	addr, err := netip.ParseAddr(r.URL.Query().Get("address"))
+	if err != nil || addr.Zone() != "" || addr.IsLoopback() || !s.Home.ContainsAddr(addr.String()) {
+		writeError(w, 400, "bad_address", "Enter the Core IP on your Home Network")
+		return
+	}
+	kind := "A"
+	if addr.Unmap().Is6() {
+		kind = "AAAA"
+	}
+	records := fmt.Sprintf("hub.%s. 30 IN %s %s\n*.%s. 30 IN %s %s\n", domain, kind, addr.Unmap(), domain, kind, addr.Unmap())
+	writeJSON(w, 200, map[string]string{"records": records})
 }

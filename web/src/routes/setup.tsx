@@ -377,7 +377,7 @@ function RoutesStep({
         <RouteList routes={status.routes ?? []} />
         <NotConnected status={status} />
         <div className="mt-auto pt-2">
-          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For Local access, point both names at the Core IP in your router’s local DNS."}</p>
+          <p className="mb-3 [overflow-wrap:anywhere]">Check {status.hubUrl} before continuing. {status.local && "For Local access, point both names at the Core IP in your router’s local DNS with a 30-second TTL."}</p>
           {proceed.error && <Alert variant="destructive">{proceed.error}</Alert>}
           <Button className="w-full" size="lg" disabled={proceed.pending} onClick={() => void proceed.run()}>Continue setup</Button>
         </div>
@@ -482,18 +482,69 @@ function RestoreStep({
   // What the backup leaves out, once the Hub has looked: the Admin sees it
   // before the restore goes ahead.
   const [omitted, setOmitted] = React.useState<Omission[]>([]);
+  const [review, setReview] = React.useState<{
+    request: Record<string, string | boolean>;
+    backupTakenAt: string;
+    historyAt: string | null;
+    users: string[];
+  }>();
   const restore = useAction(async (form: HTMLFormElement) => {
-    const body: Record<string, string | boolean> = { withoutOmitted: omitted.length > 0 };
-    for (const [k, v] of new FormData(form).entries()) if (typeof v === "string") body[k] = v;
+    const fields = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    const request = review?.request ?? { ...fields, withoutOmitted: omitted.length > 0 };
     try {
-      const { backup } = await api.restoreHub(body);
+      const { backup } = await api.restoreHub(request, review ? fields : undefined);
       next({ ...status, restore: { state: "restoring", backupTakenAt: backup.takenAt, updatedAt: new Date().toISOString() } });
     } catch (err) {
       const left = omittedBy(err);
-      if (!left) throw err;
-      setOmitted(left);
+      if (left) {
+        setOmitted(left);
+        return;
+      }
+      if (!(err instanceof ApiError) || err.code !== "restore_review") throw err;
+      const { backup, backupTakenAt, historyAt, users } = err.data;
+      setReview({
+        request: { ...request, backup: String(backup) },
+        backupTakenAt: String(backupTakenAt),
+        historyAt: historyAt ? String(historyAt) : null,
+        users: users as string[],
+      });
     }
   });
+  if (review) {
+    return (
+      <FlowScreen
+        icon={History}
+        {...stepOf("Logins")}
+        title="Review restored Users"
+        lede="Deletion history may be incomplete. Check each User before sign-in resumes. Erasing a User removes their private data from the restored Hub."
+        onBack={restore.pending ? undefined : () => { setReview(undefined); setOmitted([]); restore.setError(""); }}
+      >
+        <dl className="mb-5 grid gap-1 text-sm">
+          <dt className="font-medium">Backup taken</dt>
+          <dd>{new Date(review.backupTakenAt).toLocaleString()}</dd>
+          <dt className="mt-2 font-medium">Deletion history synced</dt>
+          <dd>{review.historyAt ? new Date(review.historyAt).toLocaleString() : "Unavailable"}</dd>
+        </dl>
+        <form className="flex flex-1 flex-col gap-4" onSubmit={(e) => {
+          e.preventDefault();
+          void restore.run(e.currentTarget);
+        }}>
+          {review.users.length === 0 && <p>No personal accounts remain to review.</p>}
+          {review.users.map((name, index) => (
+            <div key={name} className="grid gap-2">
+              <Label htmlFor={`decision-${index}`}>{name}</Label>
+              <Select id={`decision-${index}`} name={name} defaultValue="" required>
+                <option value="" disabled>Choose an action</option>
+                <option value="keep">Keep this User</option>
+                <option value="erase">Erase this User</option>
+              </Select>
+            </div>
+          ))}
+          <FormFooter error={restore.error} pending={restore.pending} label="Confirm and restore" pendingLabel="Checking review…" />
+        </form>
+      </FlowScreen>
+    );
+  }
   return (
     <FlowScreen
       icon={History}
