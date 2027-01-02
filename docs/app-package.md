@@ -369,14 +369,20 @@ Containers run in a sandbox, so build images for it:
 
 ## Updates
 
-Publish a new version by replacing the package in the Source with one that has the same `id` and a higher `version` (a semantic version, compared by its precedence rules). Say what changed in `changes`, a few lines of plain text the Admin reads before deciding to update:
+Publish a new version by replacing the package in the Source with one that has the same `id` and a higher `version` (a semantic version, compared by its precedence rules). Say what changed in `changes`, a few lines of plain text for the Admin:
 
 ```yaml
 version: 1.3.0
 changes: Notes can be pinned to the top. Fixes slow search with many notes.
 ```
 
-A Hub offers the new version to its Admins and updates only when one approves it. An App installed from the Official Source is only offered versions the Official Source lists, so a new version waits for review there. To update, the Hub:
+A Hub installs the new version by itself the next night, unless its Admin turned that off; the Admin can also do it at once. These wait for the Admin:
+
+- a version that [asks for more](../pkg/apppackage/upgrade.go) than the one installed: a database, database server, PostgreSQL extension or storage area it did not have, another `web.address`, or lower `retention`;
+- a version that was rolled back on that Hub. Publish the fix under a new version number;
+- an App that is stopped or not healthy.
+
+An App installed from the Official Source is only offered versions the Official Source lists, so a new version waits for review there. To update, the Hub:
 
 1. backs the App's App Data up;
 2. stops the App's containers and starts the new version's on the same App Data, with the same secrets and the settings the Admin filled in at install (a new setting takes its default; a new `required` setting without one cannot be added in an update);

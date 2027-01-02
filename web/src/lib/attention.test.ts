@@ -26,6 +26,9 @@ test("Alerts the Hub can do something about say what", () => {
   const rolledBack = problemOf(alert("app_update_rolled_back", "x.notes"));
   assert.equal(rolledBack.fix, undefined);
   assert.equal(rolledBack.look.to, "/settings/apps/x.notes");
+  const shut = problemOf(alert("app_rollback_failed", "x.notes"));
+  assert.equal(shut.fix, undefined);
+  assert.equal(shut.look.to, "/settings/apps/x.notes");
   assert.equal(problemOf(alert("a_newer_kind", "x")).look.to, "/settings");
 });
 

@@ -460,9 +460,9 @@ function RunningCard({ st, onChange }: { st: AppStatus; onChange: (st: AppStatus
 }
 
 /**
- * VersionCard offers a newer version of the App for the Admin to approve,
- * with what changed, and rolling back its last update. Nothing updates
- * without the Admin pressing the button.
+ * VersionCard offers a newer version of the App, with what changed and why
+ * it waits for the Admin if the Hub does not install it by itself, and
+ * rolling back the last update.
  */
 function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<void> }) {
   const [confirmRollback, setConfirmRollback] = React.useState(false);
@@ -508,6 +508,7 @@ function VersionCard({ st, onChange }: { st: AppStatus; onChange: () => Promise<
             The Hub backs {st.name} up just before updating it, so you can roll the update back. Nobody can use{" "}
             {st.name} until the update is done.
           </p>
+          {st.update.waits && <Alert>Not installed automatically. {st.update.waits}</Alert>}
           {st.update.warning && <Alert>{st.update.warning}</Alert>}
           {update.pending && (
             <Working>

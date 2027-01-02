@@ -124,12 +124,13 @@ Set these in the environment of `docker compose` (or a `.env` file next to
 | `OLLINONE_TUNNEL_REPAIR_AFTER` | `5m` | How long the Tunnel must stay disconnected before the Hub raises an Alert and offers Ingress Repair over local HTTPS, on the home network. |
 | `OLLINONE_INTERNET_CHECK` | `github.com:443,region1.v2.argotunnel.com:7844` | Comma-separated `host:port` addresses the Hub tries to connect to, sending nothing, to tell an Internet Outage from other problems: while none answers, the Shop and backups to a bucket pause without an Alert. `off` never looks. |
 | `OLLINONE_BACKUP_AT` | `02:30` | Time of day (HH:MM, in `TZ`) of the nightly backup. |
+| `OLLINONE_APP_UPDATES_AT` | `03:00` | Time of day (HH:MM, in `TZ`) at which the Hub updates Apps by itself, unless an Admin turned that off. A night it missed is caught up with. |
 | `OLLINONE_NOTICE_RETRY_MIN` | `30s` | How long the Hub waits before sending an App a notice it did not acknowledge again; the wait doubles at each failure, up to an hour. |
 | `OLLINONE_BACKUP_MAX_AGE` | `24h` | How long the Hub may go without a successful backup to a destination before it raises an Alert. |
 | `OLLINONE_BACKUP_TEST_EVERY` | `168h` | How often each Backup Destination is checked and test-restored from, after the nightly backup. |
 | `OLLINONE_BACKUP_HOST_FOLDERS` | `/media,/mnt` | Comma-separated folders of the machine in which an Admin may pick a folder (where a drive or share is already mounted) as a Backup Destination. |
 | `OLLINONE_UPDATE_RESERVE_MB` | `512` | Disk space, in MB, that updating an App must leave free besides the App's recovery point. With less, the update is refused and the App runs on. |
-| `TZ` | *(UTC)* | The Hub's time zone, such as `America/Chicago`, for the nightly backup's time. |
+| `TZ` | *(UTC)* | The Hub's time zone, such as `America/Chicago`, for the time of the nightly backup and App updates. |
 | `OLLINONE_CORE_DIR` | *(empty volume)* | Folder the Core installer leaves files in for the Hub, mounted read-only. If it holds `disk-recovery-key`, the Recovery Kit includes that key, unless `OLLINONE_DISK_ENCRYPTION` is `host`. A Core sets it to `/var/lib/ollinone/core`. |
 | `OLLINONE_DISK_ENCRYPTION` | `core` | Who manages encryption of the data disk: `core` puts its recovery key in the Recovery Kit, `host` (the machine's own administrator) never does. |
 | `OLLINONE_SSH_DIR` | *(empty volume)* | One of the two Core folders the Hub may write: it keeps the SSH key for repairs there as `authorized_keys`, which the Core's sshd reads. A Core sets it to `/var/lib/ollinone/ssh`; elsewhere nothing reads it. |
