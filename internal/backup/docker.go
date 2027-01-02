@@ -92,6 +92,9 @@ type runSpec struct {
 	// Sandboxed runs the command as root with no capability but those that
 	// read, write and own files whoever owns them.
 	Sandboxed bool
+	// Background runs the command at the lowest CPU and I/O priority, so
+	// it only takes what live Apps leave.
+	Background bool
 	// Stdin, if set, writes the command's input. The command is never told
 	// the input ended unless Stdin succeeds; see stdinFrames.
 	Stdin func(io.Writer) error
@@ -140,6 +143,12 @@ func (d *docker) run(ctx context.Context, s runSpec) (resticResult, error) {
 		cfg.User = "0:0"
 		host.CapDrop = []string{"ALL"}
 		host.CapAdd = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER"}
+	}
+	if s.Background {
+		// nice only ranks a container's own processes; its share of the
+		// CPU is what yields to the other containers.
+		cfg.Entrypoint = []string{"nice", "-n", "19", "ionice", "-c", "3", s.Command}
+		host.CPUShares = 2
 	}
 	c, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: host})
 	if err != nil {

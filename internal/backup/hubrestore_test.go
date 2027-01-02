@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/arthursyberg/OllinOne/internal/tunnel"
 )
 
 func TestCanonicalKeyWritesATypedKeyAsTheHubSavedIt(t *testing.T) {
@@ -35,5 +37,18 @@ func TestDestinationNameFollowsItsKind(t *testing.T) {
 		if got := destinationName(kind); got != want {
 			t.Errorf("destinationName(%q) = %q, want %q", kind, got, want)
 		}
+	}
+}
+
+func TestHubRestoreKeepsSavedIngressUnlessExplicitlyReplaced(t *testing.T) {
+	hr := &HubRestore{plan: hubRestorePlan{}}
+	if _, ok := hr.ReplaceIngress(); ok {
+		t.Fatal("HubRestore replaced saved Ingress by default")
+	}
+	want := tunnel.Settings{Local: true, Domain: "new.example.com", Token: "tok"}
+	hrExplicit := &HubRestore{plan: hubRestorePlan{ReplaceIngress: &want}}
+	got, ok := hrExplicit.ReplaceIngress()
+	if !ok || got != want {
+		t.Fatalf("ReplaceIngress() = %+v, %v; want %+v, true", got, ok, want)
 	}
 }

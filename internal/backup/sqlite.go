@@ -43,12 +43,20 @@ const (
 // sqliteTool runs `hub sqlite` from the Hub's own image in a container that
 // mounts an App's storage, which the Hub does not.
 func (b *Backup) sqliteTool(ctx context.Context, mounts []volumeMount, args ...string) (resticResult, error) {
-	hub, err := b.docker.platformContainer(ctx, "hub")
+	spec, err := b.sqliteSpec(ctx, mounts, args...)
 	if err != nil {
 		return resticResult{}, err
 	}
-	return b.docker.run(ctx, runSpec{Image: hub.Image, Command: "/usr/local/bin/hub", Args: append([]string{"sqlite"}, args...),
-		Mounts: mounts, Network: "none", Sandboxed: true})
+	return b.docker.run(ctx, spec)
+}
+
+func (b *Backup) sqliteSpec(ctx context.Context, mounts []volumeMount, args ...string) (runSpec, error) {
+	hub, err := b.docker.platformContainer(ctx, "hub")
+	if err != nil {
+		return runSpec{}, err
+	}
+	return runSpec{Image: hub.Image, Command: "/usr/local/bin/hub", Args: append([]string{"sqlite"}, args...),
+		Mounts: mounts, Network: "none", Sandboxed: true}, nil
 }
 
 // addSQLite adds every SQLite database in the storage area to the backup,
@@ -135,10 +143,15 @@ func spaceLeft(total, free int64) int64 {
 
 func megabytes(n int64) string { return fmt.Sprintf("%.1f MB", float64(n)/1e6) }
 
+// literalPattern is the restic pattern that matches path alone.
+func literalPattern(path string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(path)
+}
+
 // excludeSQLite returns the restic arguments that leave db's live files out
 // of the snapshot of the App's storage.
 func excludeSQLite(appID string, db sqliteFile) []string {
-	pattern := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(db.path(appID))
+	pattern := literalPattern(db.path(appID))
 	var args []string
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		args = append(args, "--exclude", pattern+suffix)
@@ -199,7 +212,7 @@ func (b *Backup) restoreStorage(ctx context.Context, r repository, snap Snapshot
 }
 
 // checkSQLite reads the App's SQLite databases restored into volume and
-// reports any that is damaged.
+// reports any that is damaged, at low priority: only Test Restores do this.
 func (b *Backup) checkSQLite(ctx context.Context, a appContents, storage, volume string) error {
 	args := []string{"check"}
 	for _, db := range a.SQLite {
@@ -210,7 +223,12 @@ func (b *Backup) checkSQLite(ctx context.Context, a appContents, storage, volume
 	if len(args) == 1 {
 		return nil
 	}
-	res, err := b.sqliteTool(ctx, []volumeMount{{Volume: volume, Target: appMount}}, args...)
+	spec, err := b.sqliteSpec(ctx, []volumeMount{{Volume: volume, Target: appMount}}, args...)
+	if err != nil {
+		return err
+	}
+	spec.Background = true
+	res, err := b.docker.run(ctx, spec)
 	if err == nil {
 		err = res.err("checking SQLite databases")
 	}

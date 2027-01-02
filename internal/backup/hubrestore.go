@@ -17,6 +17,7 @@ import (
 
 	"github.com/arthursyberg/OllinOne/internal/alerts"
 	"github.com/arthursyberg/OllinOne/internal/provisioner"
+	"github.com/arthursyberg/OllinOne/internal/secrets"
 	"github.com/arthursyberg/OllinOne/internal/store"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
 )
@@ -104,18 +105,23 @@ type hubRestorePlan struct {
 	Settings    DestinationSettings `json:"settings"`
 	Secret      string              `json:"secret,omitempty"`
 	Snapshot    Snapshot            `json:"snapshot"`
-	// Tunnel is the fresh Hub's Tunnel, which the restored Hub keeps.
-	Tunnel tunnel.Settings `json:"tunnel"`
+	// ReplaceIngress is non-nil only when the Admin explicitly chose to
+	// replace the backup's saved Ingress with this Core's access settings.
+	ReplaceIngress *tunnel.Settings `json:"replaceIngress,omitempty"`
 }
 
 // HubRestore is a whole-Hub restore whose Hub state is back in place,
 // waiting for FinishHubRestore.
 type HubRestore struct{ plan hubRestorePlan }
 
-// Tunnel is the Tunnel set up on the fresh Core before the restore, which
-// the restored Hub runs on in place of the backup's: put it in place
-// (tunnel.Service.Adopt) before anything reads the Tunnel's domain.
-func (hr *HubRestore) Tunnel() tunnel.Settings { return hr.plan.Tunnel }
+// ReplaceIngress returns the fresh Core's access settings when the Admin
+// explicitly asked to replace the backup's saved Ingress.
+func (hr *HubRestore) ReplaceIngress() (tunnel.Settings, bool) {
+	if hr.plan.ReplaceIngress == nil {
+		return tunnel.Settings{}, false
+	}
+	return *hr.plan.ReplaceIngress, true
+}
 
 // HubRebuilder is App Lifecycle as a whole-Hub restore needs it.
 type HubRebuilder interface {
@@ -154,12 +160,14 @@ func destinationName(kind string) string {
 // StartHubRestore readies a whole-Hub restore from the destination s
 // (with its password or secret key), opened with the backup key typed from
 // the Recovery Kit: the backup with id backupID, or the latest when it is
-// empty. keep is the fresh Hub's Tunnel, which the restored Hub keeps in
-// place of the backup's. Nothing changes yet: the Hub must restart, and
-// the restore runs as it starts again (ResumeHubRestore). It is for a
-// fresh Hub only, which the caller checks. A backup that does not hold
-// everything is an *OmitsError unless withoutOmitted, as for Restore.
-func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, secret, key, backupID string, withoutOmitted bool, keep tunnel.Settings, review map[string]string) (Snapshot, error) {
+// empty. replaceIngress, when non-nil, explicitly replaces the backup's
+// saved Ingress with the fresh Core's access settings; when nil, the
+// restored Hub keeps the backup's saved Ingress. Nothing changes yet: the
+// Hub must restart, and the restore runs as it starts again
+// (ResumeHubRestore). It is for a fresh Hub only, which the caller checks.
+// A backup that does not hold everything is an *OmitsError unless
+// withoutOmitted, as for Restore.
+func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, secret, key, backupID string, withoutOmitted bool, replaceIngress *tunnel.Settings, review map[string]string) (Snapshot, error) {
 	ctx = context.WithoutCancel(ctx)
 	key, err := canonicalKey(key)
 	if err != nil {
@@ -194,7 +202,7 @@ func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, sec
 	}
 	if err == nil {
 		err = writeJSON(filepath.Join(b.cfg.HubSecretsDir, planFile),
-			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, Tunnel: keep, Deletions: h.Records})
+			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, ReplaceIngress: replaceIngress, Deletions: h.Records})
 	}
 	if err != nil {
 		os.Remove(keyPath)
@@ -357,8 +365,35 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 	if err != nil {
 		return fail(err)
 	}
+	var stagedBox *secrets.Box
+	for _, k := range keys {
+		rawKey, err := os.ReadFile(k + ".restoring")
+		if err != nil {
+			return fail(err)
+		}
+		if len(rawKey) == 32 {
+			if stagedBox, err = secrets.NewBox(rawKey); err != nil {
+				return fail(err)
+			}
+			break
+		}
+	}
+	if stagedBox == nil {
+		return fail(errors.New("backup: the backup holds no valid secrets key"))
+	}
 	if err := b.loadHubDatabase(ctx, databaseURL, r, plan.Snapshot, dir, true, func(c *pgx.Conn) error {
-		return applyDeletions(ctx, c, plan.Deletions)
+		if err := applyDeletions(ctx, c, plan.Deletions); err != nil {
+			return err
+		}
+		if err := secrets.VerifyAll(ctx, c, stagedBox); err != nil {
+			return err
+		}
+		if plan.ReplaceIngress == nil {
+			if err := tunnel.ValidateRestored(ctx, c, stagedBox); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		var placed *replacedError
 		if errors.As(err, &placed) {

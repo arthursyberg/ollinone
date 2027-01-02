@@ -190,6 +190,10 @@ type destinationJSON struct {
 	LastTestAt     *time.Time `json:"lastTestAt"`
 	LastTestApp    string     `json:"lastTestApp"`
 	LastTestError  string     `json:"lastTestError"`
+	// LastTestSkippedAt is when a test was put off, if none ran since, and
+	// LastTestSkipped why. lastTest* still tell of the last that ran.
+	LastTestSkippedAt *time.Time `json:"lastTestSkippedAt"`
+	LastTestSkipped   string     `json:"lastTestSkipped"`
 	// PausedSince is when the next backup began to wait for the internet.
 	PausedSince *time.Time `json:"pausedSince"`
 }
@@ -210,6 +214,7 @@ func (s *server) listDestinations(w http.ResponseWriter, r *http.Request) {
 			LastSnapshotID: d.Status.LastSnapshotID, LastSnapshotAt: d.Status.LastSnapshotAt,
 			LastSuccessAt: d.Status.LastSuccessAt, LastFailureAt: d.Status.LastFailureAt, LastError: d.Status.LastError,
 			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError,
+			LastTestSkippedAt: d.Status.LastTestSkippedAt, LastTestSkipped: d.Status.LastTestSkipped,
 			PausedSince: d.Status.PausedSince})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": out, "filesystems": backup.Filesystems})
@@ -279,10 +284,16 @@ func (s *server) testRestore(w http.ResponseWriter, r *http.Request) {
 		Error       string `json:"error,omitempty"`
 		// Paused says it was not tested, for want of the internet.
 		Paused bool `json:"paused,omitempty"`
+		// Skipped says why it was not tested, and SampleBytes and FreeBytes
+		// how large the sample is and how much was free.
+		Skipped     string `json:"skipped,omitempty"`
+		SampleBytes int64  `json:"sampleBytes,omitempty"`
+		FreeBytes   int64  `json:"freeBytes,omitempty"`
 	}
 	out := make([]resultJSON, 0, len(results))
 	for _, x := range results {
-		res := resultJSON{Destination: x.Destination, App: x.App, OK: x.Err == nil && !x.Paused, Paused: x.Paused}
+		res := resultJSON{Destination: x.Destination, App: x.App, OK: x.Passed(), Paused: x.Paused,
+			Skipped: x.Skipped, SampleBytes: x.SampleBytes, FreeBytes: x.FreeBytes}
 		if x.Err != nil {
 			res.Error = x.Err.Error()
 		}

@@ -292,6 +292,8 @@ type repository struct {
 	// repository's password, when it is not the backup key: a key an
 	// Admin typed to restore a whole Hub.
 	keyFile string
+	// background runs restic here at low priority, for Test Restores.
+	background bool
 }
 
 // redact keeps r's secret out of err's message, should restic or Docker
@@ -607,6 +609,6 @@ func (b *Backup) RemoveDestination(ctx context.Context, name string) error {
 // clearAlerts closes every backup Alert about the destination.
 func clearAlerts(ctx context.Context, tx pgx.Tx, name string) error {
 	_, err := tx.Exec(ctx, `DELETE FROM alerts WHERE subject = $1 AND kind = ANY($2)`, name,
-		[]string{string(alerts.BackupFailed), string(alerts.BackupOverdue), string(alerts.TestRestoreFailed)})
+		[]string{string(alerts.BackupFailed), string(alerts.BackupOverdue), string(alerts.TestRestoreFailed), string(alerts.TestRestoreSkipped)})
 	return err
 }
