@@ -44,6 +44,7 @@ export function problemOf(a: Alert): Problem {
     case "backup_overdue":
       return { ...base, fix: { do: "back-up" }, look: backups };
     case "test_restore_failed":
+    case "test_restore_skipped":
       return { ...base, fix: { do: "test-restore" }, look: backups };
     case "restore_failed":
       return { ...base, look: backups };

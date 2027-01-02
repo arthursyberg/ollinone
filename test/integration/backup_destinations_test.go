@@ -32,7 +32,10 @@ type destinationInfo struct {
 	LastTestAt     *time.Time
 	LastTestApp    string
 	LastTestError  string
-	PausedSince    *time.Time
+
+	LastTestSkippedAt *time.Time
+	LastTestSkipped   string
+	PausedSince       *time.Time
 }
 
 func destinationsOf(t *testing.T, admin *harness.Client) ([]destinationInfo, string) {
@@ -56,6 +59,9 @@ type testRestoreResult struct {
 	OK          bool
 	Error       string
 	Paused      bool
+	Skipped     string
+	SampleBytes int64
+	FreeBytes   int64
 }
 
 func testRestoreNow(t *testing.T, admin *harness.Client) map[string]testRestoreResult {
