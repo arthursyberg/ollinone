@@ -42,6 +42,10 @@ const (
 	// Destination, or the test restore from it, failed. Subject: the
 	// destination.
 	TestRestoreFailed Kind = "test_restore_failed"
+	// TestRestoreSkipped: the weekly test of a Backup Destination was put
+	// off, because its scratch area has too little free space. Subject: the
+	// destination. The next test that runs clears it.
+	TestRestoreSkipped Kind = "test_restore_skipped"
 	// RestoreFailed: restoring a whole Hub could not bring an App, or its
 	// kept App Data, back. Subject: the App's id. A later restore of that
 	// App clears it.

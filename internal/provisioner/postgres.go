@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -518,6 +519,18 @@ func (p *Provisioner) DumpPostgres(ctx context.Context, server, database string,
 		[]string{"pg_dump", "--dbname", database, "--format", "custom", "--no-owner", "--no-acl"}, nil, out)
 }
 
+// PostgresSize is how many bytes a database on the server called server
+// takes on disk.
+func (p *Provisioner) PostgresSize(ctx context.Context, server, database string) (int64, error) {
+	s, err := p.server(ctx, server)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	err = s.db.QueryRow(ctx, `SELECT pg_database_size($1::text)`, database).Scan(&n)
+	return n, err
+}
+
 // load makes the database anew and fills it from the dump. Everything in it
 // is owner's, or the loader's own if owner is empty.
 //
@@ -548,6 +561,12 @@ func (p *Provisioner) load(ctx context.Context, s *pgServer, database, owner str
 	}
 	if _, err := s.db.Exec(ctx, create); err != nil {
 		return err
+	}
+	if owner == loader {
+		// A test's indexes are built by its one connection, which yields.
+		if _, err := s.db.Exec(ctx, `ALTER ROLE `+ident(loader)+` SET max_parallel_maintenance_workers = 0`); err != nil {
+			return err
+		}
 	}
 	if err := s.createDatabase(ctx, database, owner); err != nil {
 		return err
@@ -813,8 +832,43 @@ func (p *Provisioner) TestLoad(ctx context.Context, appID string, taken Placemen
 		return err
 	}
 	defer release()
+	loading, stop := context.WithCancel(ctx)
+	yielded := make(chan struct{})
+	go func() {
+		defer close(yielded)
+		p.yield(loading, s, loaderRole(scratchDatabase))
+	}()
 	err = p.load(ctx, s, scratchDatabase, "", dump)
+	stop()
+	<-yielded
 	return errors.Join(err, s.unload(context.WithoutCancel(ctx), scratchDatabase))
+}
+
+// yieldLook is how often yield looks for the role's connection.
+const yieldLook = 50 * time.Millisecond
+
+// yield gives the server's process for the role's connection, once there is
+// one, the lowest CPU and I/O priority: it shares the server with the
+// processes that serve Apps. It gives up when ctx ends. Failing to only
+// costs speed elsewhere, so it is not an error.
+func (p *Provisioner) yield(ctx context.Context, s *pgServer, role string) {
+	look := time.NewTicker(yieldLook)
+	defer look.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-look.C:
+		}
+		var pid int
+		if err := s.db.QueryRow(ctx, `SELECT pid FROM pg_stat_activity WHERE usename = $1 AND backend_type = 'client backend'`, role).Scan(&pid); err != nil {
+			continue // not there yet
+		}
+		// As the processes' owner: the container's root may not.
+		_ = p.cfg.Servers.Exec(ctx, s.name, nil, []string{"gosu", "postgres", "sh", "-c",
+			`renice -n 19 -p "$1"; ionice -c 3 -p "$1"`, "yield", strconv.Itoa(pid)}, nil, nil)
+		return
+	}
 }
 
 // RestoringName is the name of the database a dump is loaded into before

@@ -266,6 +266,9 @@ export interface Destination {
   lastTestAt: string | null;
   lastTestApp: string;
   lastTestError: string;
+  /** When a Test Restore was put off for want of space, if none has run since, and why. */
+  lastTestSkippedAt: string | null;
+  lastTestSkipped: string;
   /** When the next backup there began to wait for the internet. */
   pausedSince: string | null;
 }
@@ -277,6 +280,8 @@ export interface TestRestoreResult {
   error?: string;
   /** Not tested, because the Hub has no internet. */
   paused?: boolean;
+  /** Why it was not tested, when there was no backup or too little space. Never with ok. */
+  skipped?: string;
 }
 
 export interface Update {
