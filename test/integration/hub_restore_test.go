@@ -246,7 +246,12 @@ func TestAHubRestoreKeepsSavedIngressByDefault(t *testing.T) {
 	r = signIn(admin, map[string]string{"username": "ana", "password": ana.password, "code": ana.auth.code()})
 	wantStatus(t, "signing in at the saved domain", r, http.StatusOK)
 	want := tunnelStatus{Domain: harness.Domain, TunnelID: harness.TunnelID, Connected: true, HubURL: old.URL, Origin: "http://caddy:8081"}
-	if got := getTunnel(t, admin); got != want {
+	// The Tunnel connects a moment after the Hub is back.
+	got := getTunnel(t, admin)
+	for deadline := time.Now().Add(30 * time.Second); got != want && time.Now().Before(deadline); got = getTunnel(t, admin) {
+		time.Sleep(500 * time.Millisecond)
+	}
+	if got != want {
 		t.Fatalf("after the restore the Tunnel is %+v, want %+v", got, want)
 	}
 	var discovery struct{ Issuer string }
