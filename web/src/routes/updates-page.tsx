@@ -28,17 +28,17 @@ function releaseName(v: string | null): string {
 
 /**
  * UpdatesPage is the Release this Hub runs and how updating it went, and
- * the new versions of installed Apps waiting for an Admin's approval, with
- * what changed in each.
+ * whether Apps update by themselves, with the new versions not installed yet
+ * and what changed in each.
  */
 export function UpdatesPage() {
   const [release, reloadRelease] = useLoad(() => api.updates());
   const [apps, reloadApps] = useLoad(async () => {
     try {
-      return (await api.appUpdates()).updates;
+      return await api.appUpdates();
     } catch (err) {
       // A Hub without App updates has nothing to offer.
-      if (err instanceof ApiError && err.status === 404) return [];
+      if (err instanceof ApiError && err.status === 404) return null;
       throw err;
     }
   });
@@ -87,27 +87,31 @@ export function UpdatesPage() {
           {feedback && <Alert>{feedback}</Alert>}
         </div>
         <LoadedView value={apps} retry={reloadApps}>
-          {(list) =>
-            list.length === 0 ? (
-              <Card className="flex items-center gap-3 p-4">
-                <CircleCheck className="size-5 shrink-0 text-primary" aria-hidden="true" />
-                <p>Every App is up to date.</p>
-              </Card>
-            ) : (
-              <ul className="flex flex-col gap-3">
-                {list.map((u) => (
-                  <AppUpdateItem
-                    key={u.appId}
-                    update={u}
-                    onUpdated={async (text) => {
-                      setFeedback(text);
-                      await reloadApps();
-                    }}
-                  />
-                ))}
-              </ul>
-            )
-          }
+          {(u) => (
+            <>
+              {u && <AutomaticUpdates automatic={u.automatic} onSaved={reloadApps} />}
+              {!u || u.updates.length === 0 ? (
+                <Card className="flex items-center gap-3 p-4">
+                  <CircleCheck className="size-5 shrink-0 text-primary" aria-hidden="true" />
+                  <p>Every App is up to date.</p>
+                </Card>
+              ) : (
+                <ul className="flex flex-col gap-3">
+                  {u.updates.map((update) => (
+                    <AppUpdateItem
+                      key={update.appId}
+                      update={update}
+                      automatic={u.automatic}
+                      onUpdated={async (text) => {
+                        setFeedback(text);
+                        await reloadApps();
+                      }}
+                    />
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
         </LoadedView>
       </section>
 
@@ -116,8 +120,43 @@ export function UpdatesPage() {
   );
 }
 
-/** AppUpdateItem offers one App's new version, with its notes, for the Admin to approve. */
-function AppUpdateItem({ update: u, onUpdated }: { update: AppUpdate; onUpdated: (feedback: string) => Promise<void> }) {
+/** AutomaticUpdates turns updating Apps at night on or off. */
+function AutomaticUpdates({ automatic, onSaved }: { automatic: boolean; onSaved: () => Promise<void> }) {
+  const save = useAction(async (on: boolean) => {
+    await api.setAutomaticAppUpdates(on);
+    await onSaved();
+  });
+  return (
+    <Card className="flex flex-col gap-2 p-4">
+      <label className="flex min-h-11 cursor-pointer items-center gap-3">
+        <input
+          type="checkbox"
+          checked={automatic}
+          disabled={save.pending}
+          onChange={(e) => void save.run(e.target.checked)}
+          className="size-5 shrink-0 accent-primary"
+        />
+        <span className="font-semibold">Update Apps automatically at night</span>
+      </label>
+      <p className="text-sm text-muted-foreground">
+        The Hub backs each App up first, and goes back to the earlier version if the new one does not work. A version that
+        asks for more than the one you have, or that was rolled back, waits for you.
+      </p>
+      {save.error && <Alert variant="destructive">{save.error}</Alert>}
+    </Card>
+  );
+}
+
+/** AppUpdateItem is one App's new version, with its notes, for the Admin to install now. */
+function AppUpdateItem({
+  update: u,
+  automatic,
+  onUpdated,
+}: {
+  update: AppUpdate;
+  automatic: boolean;
+  onUpdated: (feedback: string) => Promise<void>;
+}) {
   const action = useAction(async () => {
     await api.updateApp(u.appId, u.version);
     await onUpdated(`${u.name} was updated to ${u.version}.`);
@@ -139,6 +178,11 @@ function AppUpdateItem({ update: u, onUpdated }: { update: AppUpdate; onUpdated:
             {u.changes || "The App Author did not say what changed."}
           </p>
         </div>
+        {u.waits ? (
+          <Alert>Not installed automatically. {u.waits}</Alert>
+        ) : (
+          automatic && <p className="text-sm">The Hub installs it at night. You can also do it now.</p>
+        )}
         {u.warning && <Alert>{u.warning}</Alert>}
         {action.error && <Alert variant="destructive">{action.error}</Alert>}
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

@@ -244,7 +244,7 @@ function BackupsTile() {
 
 function UpdatesTile() {
   const [release] = useLoad(() => api.updates());
-  const [apps] = useLoad(async () => (await api.appUpdates().catch(() => ({ updates: [] }))).updates);
+  const [apps] = useLoad(async () => (await api.appUpdates().catch(() => ({ updates: [], automatic: false }))).updates);
   const offers = apps.state === "loaded" ? apps.data : [];
   const failed = release.state === "loaded" && !!release.data.checkError;
   return (

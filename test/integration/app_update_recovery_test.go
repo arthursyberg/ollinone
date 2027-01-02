@@ -95,7 +95,7 @@ func TestAFailedMigrationIsReversed(t *testing.T) {
 	// The Admin is told, and stays told after the App is healthy again.
 	time.Sleep(3 * time.Second)
 	a, ok := findAlert(alerts(t, admin), "app_update_rolled_back", notesID)
-	if !ok || !strings.Contains(a.Message, "1.1.0") || !strings.Contains(a.Message, "1.0.0") {
+	if !ok || a.Severity != "critical" || !strings.Contains(a.Message, "1.1.0") || !strings.Contains(a.Message, "1.0.0") {
 		t.Errorf("the Alert for the rollback is %+v", a)
 	}
 
@@ -184,6 +184,9 @@ func TestAnAppWhoseRollbackFailsStaysShut(t *testing.T) {
 			}
 			return ""
 		})
+		if a, ok := findAlert(alerts(t, admin), "app_rollback_failed", notesID); !ok || a.Severity != "critical" {
+			t.Errorf("%s, the Critical Alert for the failed rollback is %+v", when, a)
+		}
 		if a, ok := findAlert(alerts(t, admin), "app_update_rolled_back", notesID); ok {
 			t.Errorf("%s, an Alert says it was rolled back: %+v", when, a)
 		}
@@ -209,6 +212,9 @@ func TestAnAppWhoseRollbackFailsStaysShut(t *testing.T) {
 		}
 		return ""
 	})
+	if a, ok := findAlert(alerts(t, admin), "app_rollback_failed", notesID); ok {
+		t.Errorf("once the App is back there is still %+v", a)
+	}
 }
 
 func TestAHubThatStopsAfterAMigrationReversesItWhenItIsBack(t *testing.T) {

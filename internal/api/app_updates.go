@@ -15,13 +15,14 @@ import (
 	"github.com/arthursyberg/OllinOne/pkg/apppackage"
 )
 
-// New versions of installed Apps, applied on an Admin's approval, and
-// rolling one back (Admin-only).
+// New versions of installed Apps, applied by the Hub at night or when an
+// Admin asks, and rolling one back (Admin-only).
 func (s *server) routesAppUpdates(mux *http.ServeMux) {
 	if s.AppUpdates == nil {
 		return
 	}
 	mux.HandleFunc("GET "+Prefix+"/apps/updates", s.adminOnly(s.listAppUpdates))
+	mux.HandleFunc("PUT "+Prefix+"/apps/updates/automatic", s.adminOnly(s.setAutomaticAppUpdates))
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/update", s.adminOnly(s.updateApp))
 	mux.HandleFunc("POST "+Prefix+"/apps/{id}/rollback", s.adminOnly(s.rollBackApp))
 }
@@ -38,10 +39,13 @@ type appUpdateJSON struct {
 	// Warning says what to expect when the App has so much App Data that
 	// backing it up keeps it shut for long; empty otherwise.
 	Warning string `json:"warning,omitempty"`
+	// Waits says why the Hub does not install it by itself; empty when it
+	// does, if automatic updates are on.
+	Waits string `json:"waits,omitempty"`
 }
 
 func toAppUpdateJSON(o appupdates.Offer) appUpdateJSON {
-	out := appUpdateJSON{AppID: o.AppID, Name: o.Name, From: o.From, Version: o.To, Changes: o.Changes, Source: string(o.Source)}
+	out := appUpdateJSON{AppID: o.AppID, Name: o.Name, From: o.From, Version: o.To, Changes: o.Changes, Source: string(o.Source), Waits: o.Waits}
 	if o.Slow() {
 		out.Warning = o.Name + " keeps " + alerts.Bytes(uint64(o.DataBytes)) +
 			" of App Data, which the Hub backs up before updating it. Nobody can use it meanwhile, which may take a long time."
@@ -64,9 +68,14 @@ func toRollbackJSON(p *appupdates.RollbackPoint) *rollbackJSON {
 }
 
 // listAppUpdates answers the installed Apps whose Source lists a newer
-// version, with what changed.
+// version, with what changed, and whether the Hub installs them by itself.
 func (s *server) listAppUpdates(w http.ResponseWriter, r *http.Request) {
 	offers, err := s.AppUpdates.Offers(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	automatic, err := s.AppUpdates.Automatic(r.Context())
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -75,10 +84,30 @@ func (s *server) listAppUpdates(w http.ResponseWriter, r *http.Request) {
 	for _, o := range offers {
 		out = append(out, toAppUpdateJSON(o))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"updates": out})
+	writeJSON(w, http.StatusOK, map[string]any{"updates": out, "automatic": automatic})
 }
 
-// updateApp applies the version an Admin approved: {"version": "1.1.0"}.
+// setAutomaticAppUpdates turns updating Apps at night on or off:
+// {"automatic": false}. An Admin can update and roll back by hand either way.
+func (s *server) setAutomaticAppUpdates(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Automatic *bool `json:"automatic"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Automatic == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "automatic must be true or false")
+		return
+	}
+	if err := s.AppUpdates.SetAutomatic(r.Context(), *in.Automatic); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"automatic": *in.Automatic})
+}
+
+// updateApp applies the version an Admin asks for: {"version": "1.1.0"}.
 // It answers once the App runs it, or once a failed update was rolled
 // back.
 func (s *server) updateApp(w http.ResponseWriter, r *http.Request) {

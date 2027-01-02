@@ -78,7 +78,7 @@ function TunnelBody({ tunnel, last, reload }: { tunnel: Tunnel; last: TunnelChan
   return (
     <>
       {ended && <ChangeEnded outcome={ended} />}
-      <TunnelStatus tunnel={tunnel} />
+      <TunnelStatus tunnel={tunnel} reload={reload} />
       <ChangeForm
         tunnel={tunnel}
         onStarted={(change) => {
@@ -90,7 +90,11 @@ function TunnelBody({ tunnel, last, reload }: { tunnel: Tunnel; last: TunnelChan
   );
 }
 
-function TunnelStatus({ tunnel }: { tunnel: Tunnel }) {
+function TunnelStatus({ tunnel, reload }: { tunnel: Tunnel; reload: () => Promise<void> }) {
+  const toggleLocal = useAction(async () => {
+    await api.setLocalAccess(!tunnel.local);
+    await reload();
+  });
   return (
     <Card className="flex flex-col gap-4 p-4">
       <div className="flex items-center gap-3">
@@ -114,7 +118,38 @@ function TunnelStatus({ tunnel }: { tunnel: Tunnel }) {
         <Fact name="Domain" value={tunnel.domain ?? ""} />
         <Fact name="Tunnel id" value={tunnel.tunnelId ?? ""} mono copy />
         <Fact name="Its routes lead to" value={tunnel.origin} mono copy />
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3">
+          <dt className="text-sm text-muted-foreground">Local access</dt>
+          <dd className="col-start-1 font-semibold">
+            {tunnel.local ? "On (Home Network and Tunnel share this domain)" : "Off (Tunnel only)"}
+          </dd>
+          <dd className="col-start-2 row-span-2 row-start-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={toggleLocal.pending}
+              onClick={() => void toggleLocal.run()}
+            >
+              {toggleLocal.pending ? "Saving…" : tunnel.local ? "Turn off" : "Turn on"}
+            </Button>
+          </dd>
+        </div>
       </dl>
+      {toggleLocal.error && <Alert variant="destructive">{toggleLocal.error}</Alert>}
+      {tunnel.local && (
+        <details className="rounded-2xl bg-secondary px-4 py-3 text-[15px] leading-relaxed">
+          <summary className="cursor-pointer font-semibold">
+            If switching between Wi-Fi and mobile data stalls
+          </summary>
+          <p className="mt-2 text-muted-foreground">
+            Browsers keep your session when moving between your Home Network and the Tunnel on the same domain, but
+            persistent stalls can happen over HTTP/3 (QUIC). Disable <strong>HTTP/3 (with QUIC)</strong> in your
+            Cloudflare dashboard under <strong>Speed → Optimization → Protocol Optimization</strong>, or turn off
+            HTTP/3 in your browser&apos;s settings if stalls persist.
+          </p>
+        </details>
+      )}
     </Card>
   );
 }
