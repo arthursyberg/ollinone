@@ -178,7 +178,9 @@ func TestConcurrentSetupFromTwoBrowsersSurvivesRestart(t *testing.T) {
 	wantStatus(t, "winning browser", a, http.StatusOK)
 	wantError(t, "second browser", b, http.StatusConflict, "setup_completed")
 	hub.Restart(t, "hub")
-	admin := signedInClient(t, hub, "operator", setup["password"])
+	admin := hub.Client(t)
+	wantStatus(t, "sign in with the Recovery Kit", signIn(admin, map[string]string{
+		"username": "operator", "password": setup["password"], "recoveryCode": started.RecoveryKit.RecoveryCode}), http.StatusOK)
 	turnOnSecondFactor(t, admin)
 	var users userListing
 	admin.Get("/api/v1/users").JSON(t, &users)

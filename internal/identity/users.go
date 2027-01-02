@@ -47,6 +47,7 @@ type UserInfo struct {
 	Username     string
 	Role         Role
 	SecondFactor bool
+	Passkey      bool
 	CreatedAt    time.Time
 	LastSignInAt *time.Time
 }
@@ -119,16 +120,18 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, password, u
 	return session, err
 }
 
-// ListUsers returns every User with their role and last sign-in.
-func (s *Service) ListUsers(ctx context.Context) ([]UserInfo, error) {
-	rows, err := s.db.Query(ctx, `SELECT username, role, totp_secret IS NOT NULL, created_at, last_sign_in_at
-		FROM users WHERE deleted_at IS NULL ORDER BY username`)
+// ListUsers returns every User with their role, last sign-in and how they
+// can sign in at domain.
+func (s *Service) ListUsers(ctx context.Context, domain string) ([]UserInfo, error) {
+	rows, err := s.db.Query(ctx, `SELECT username, role, totp_secret IS NOT NULL,
+			EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = users.id AND p.domain = $1), created_at, last_sign_in_at
+		FROM users WHERE deleted_at IS NULL ORDER BY username`, domain)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UserInfo, error) {
 		var u UserInfo
-		err := r.Scan(&u.Username, &u.Role, &u.SecondFactor, &u.CreatedAt, &u.LastSignInAt)
+		err := r.Scan(&u.Username, &u.Role, &u.SecondFactor, &u.Passkey, &u.CreatedAt, &u.LastSignInAt)
 		return u, err
 	})
 }
@@ -151,7 +154,7 @@ func (s *Service) CreatePasswordReset(ctx context.Context, by User, username str
 
 // CompletePasswordReset sets a new password from a reset link and signs
 // the User out everywhere. It does not sign them in: they sign in with the
-// new password, and their second factor if they have one.
+// new password and their second step.
 func (s *Service) CompletePasswordReset(ctx context.Context, token, password string) error {
 	if err := validatePassword(password); err != nil {
 		return err
@@ -178,14 +181,19 @@ func (s *Service) CompletePasswordReset(ctx context.Context, token, password str
 	})
 }
 
-// ResetSecondFactor turns off a User's second factor for them, when they
-// lost their authenticator app. It refuses for Admins: an Admin who loses
-// theirs gets past it with the Recovery Kit, so one Admin can never strip
-// another's second factor.
+// ResetSecondFactor forgets a User's Passkeys and authenticator app for
+// them, when they lost the device, and signs them out everywhere. They need
+// a sign-in link to get in again. It refuses for the Admin, who uses the
+// Recovery Kit instead.
 func (s *Service) ResetSecondFactor(ctx context.Context, username string) error {
-	var role Role
-	err := s.db.QueryRow(ctx, `UPDATE users SET `+clearSecondFactor+`
-		WHERE username = $1 AND role = 'user' AND deleted_at IS NULL RETURNING role`, username).Scan(&role)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var userID int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM users
+			WHERE username = $1 AND role = 'user' AND deleted_at IS NULL FOR UPDATE`, username).Scan(&userID); err != nil {
+			return err
+		}
+		return removeSecondFactors(ctx, tx, userID)
+	})
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

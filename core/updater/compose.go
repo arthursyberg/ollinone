@@ -69,8 +69,40 @@ func (c *Compose) SaveHubDatabase(ctx context.Context) error {
 }
 
 func (c *Compose) Start(ctx context.Context, images map[string]string) error {
-	_, err := c.run(ctx, images, nil, nil, c.up()...)
-	return err
+	if _, err := c.run(ctx, images, nil, nil, c.up()...); err != nil {
+		return err
+	}
+	return c.healthy(ctx, images)
+}
+
+// healthy returns an error unless every container runs and passes its
+// health check. Compose's --wait alone does not tell: some versions, such as
+// Ubuntu 24.04's 2.40, can exit 0 when the time runs out.
+func (c *Compose) healthy(ctx context.Context, images map[string]string) error {
+	var out bytes.Buffer
+	if _, err := c.run(ctx, images, nil, &out, "ps", "--all", "--format", "{{.Service}} {{.State}} {{.Health}}"); err != nil {
+		return err
+	}
+	var unhealthy []string
+	found := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		service, status, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if service == "" {
+			continue
+		}
+		found = true
+		// A service without a health check has only its state.
+		if status != "running healthy" && status != "running" {
+			unhealthy = append(unhealthy, fmt.Sprintf("%s (%s)", service, status))
+		}
+	}
+	if !found {
+		return fmt.Errorf("not healthy: no containers")
+	}
+	if len(unhealthy) > 0 {
+		return fmt.Errorf("not healthy in time: %s", strings.Join(unhealthy, ", "))
+	}
+	return nil
 }
 
 func (c *Compose) Rollback(ctx context.Context, images map[string]string) error {
@@ -96,7 +128,7 @@ func (c *Compose) Rollback(ctx context.Context, images map[string]string) error 
 			return err
 		}
 	}
-	return nil
+	return c.healthy(ctx, images)
 }
 
 // postgres runs a command in the postgres container as the Hub's role,

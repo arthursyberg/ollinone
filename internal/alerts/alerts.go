@@ -23,6 +23,11 @@ const (
 	// AppUnhealthy: an App that should be running keeps failing its
 	// health check, or keeps crashing. Subject: the App's id.
 	AppUnhealthy Kind = "app_unhealthy"
+	// AppUpdateRolledBack: an App's update failed, or the Hub stopped
+	// during it, and the Hub went back to the earlier version by itself.
+	// Subject: the App's id. A later update that works, or a rollback by
+	// an Admin, clears it.
+	AppUpdateRolledBack Kind = "app_update_rolled_back"
 	// DiskNearlyFull: the disk holding App Data is nearly full. Subject:
 	// the disk.
 	DiskNearlyFull Kind = "disk_nearly_full"
@@ -47,7 +52,7 @@ const (
 	// App clears it.
 	RestoreFailed Kind = "restore_failed"
 	// TunnelDown: the Tunnel has been disconnected from Cloudflare for
-	// longer than Tunnel Repair waits, so nobody can reach the Hub.
+	// longer than Tunnel Repair waits, so nobody can reach the Hub from away.
 	// Subject: "tunnel".
 	TunnelDown Kind = "tunnel_down"
 )

@@ -19,6 +19,7 @@ type keptData struct {
 	Name          string
 	UninstalledAt *time.Time
 	Bytes         *int64
+	Unsafe        bool
 }
 
 func keptDataOf(t *testing.T, c *harness.Client) []keptData {

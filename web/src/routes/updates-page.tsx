@@ -139,13 +139,15 @@ function AppUpdateItem({ update: u, onUpdated }: { update: AppUpdate; onUpdated:
             {u.changes || "The App Author did not say what changed."}
           </p>
         </div>
+        {u.warning && <Alert>{u.warning}</Alert>}
         {action.error && <Alert variant="destructive">{action.error}</Alert>}
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Button type="button" disabled={action.pending} onClick={() => void action.run()}>
             {action.pending ? "Updating…" : `Update to ${u.version}`}
           </Button>
           <p className="text-sm text-muted-foreground">
-            The Hub backs the App up just before updating it, so the update can be rolled back from Apps.
+            The Hub backs the App up just before updating it, so the update can be rolled back from Apps. Nobody can use the App
+            until the update is done.
           </p>
         </div>
       </Card>

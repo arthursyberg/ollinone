@@ -69,6 +69,57 @@ The Hub's platform is `/opt/ollinone/compose.yaml` (the repo's
 machine's IP), `OLLINONE_CORE_DIR`, `OLLINONE_SSH_DIR`,
 `OLLINONE_UPDATE_REQUEST_DIR` and a random `OLLINONE_DB_PASSWORD`.
 
+## Alongside existing services
+
+On a Debian Stable or Ubuntu LTS machine that already does other things,
+OllinOne installs in **Scoped Host Mode** (ADR 0020). It adds its systemd
+units (`/etc/systemd/system/ollinone*`), `/var/lib/ollinone` and its own
+Docker objects, and leaves SSH, the firewall, disk encryption, packages,
+Docker's settings and other services alone.
+
+The machine needs Docker 25 or newer with Compose (Debian: `docker.io` and
+`docker-compose`; Ubuntu: `docker.io` and `docker-compose-v2`), and ports 80
+and 443 free at one of its IPv4 addresses. The installer adds no packages and
+refuses, changing nothing, when something is missing or in the way.
+
+Take the Hub image, with its digest, from a Release whose signature you
+checked (`release.json`, see below), then as root:
+
+```sh
+image=ghcr.io/…/ollinone-hub:…@sha256:…
+docker create --name ollinone-files "$image"
+docker cp ollinone-files:/usr/share/ollinone/core ollinone-core
+docker rm ollinone-files
+sh ollinone-core/scoped/install.sh --hub-image "$image"
+```
+
+`--address <IPv4>` keeps OllinOne to one of the machine's addresses, so a web
+server can keep ports 80 and 443 at another. `--hub-name` changes the Hub's
+name. Other settings go in `/var/lib/ollinone/platform/.env`
+(`deploy/README.md`); `systemctl restart ollinone` applies them. Releases
+install as on a Core, below. To bring the units and `compose.yaml` up to date,
+run `scoped/install.sh` again from a newer image's files (not `upgrade.sh`).
+
+What stays the administrator's: who may log in, the firewall, updates of the
+system, and encryption of the disk. App Data is in Docker volumes, so it is
+encrypted only if Docker's storage is. Docker opens the ports it publishes
+itself, in its own firewall chains, so a rule in `ufw` does not close 80 and
+443. OllinOne listens on IPv4 only.
+
+To take OllinOne off again:
+
+```sh
+sh /var/lib/ollinone/bin/rollback.sh --erase-data
+```
+
+That destroys all App Data and the backups on this machine, so first check
+that a Backup Destination elsewhere has a recent one. Docker keeps the
+downloaded images; the script lists them.
+
+`TestScopedHostInstallRestartAndRollback` (`test/integration`) compares the
+machine's whole configuration before installing and after rolling back, on
+both distributions, with other services running throughout.
+
 ## Updates
 
 Debian security updates install automatically through unattended-upgrades,
@@ -124,6 +175,12 @@ systemd units or `compose.yaml` on an installed Core. The Hub image carries
 the current ones, with a script that installs them. Cores installed from
 OllinOne 0.1.1 need this once for the Updates screen's button; until then
 the Hub does not show it and the Core updates every night as before.
+
+They need it too to stop publishing ports 80 and 443 on IPv6. Docker makes
+visitors over IPv6 look like the Home Network to the Hub, so where the router
+lets IPv6 in, strangers reach what only the Home Network should. Until then,
+block both ports for IPv6 at the router. To see whether a Core is concerned,
+run `docker port ollinone-caddy-1`: it then lists `[::]:80` and `[::]:443`.
 
 First let the Core update to a Release that has the files (any after 0.1.1).
 Then log in as root with the Repair Key and run:

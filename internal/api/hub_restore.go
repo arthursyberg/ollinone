@@ -21,7 +21,8 @@ func (s *server) canRestoreHub() bool { return s.Backup != nil && s.Restart != n
 // it restores, then restarts the Hub, which restores it as it starts;
 // GET /setup tells how the restore goes. The restored Hub keeps the Tunnel
 // setup just verified, token and domain, in place of the backup's, and
-// every App comes back at that domain's addresses.
+// every App comes back at that domain's addresses. See writeOmits for a
+// backup that leaves something out.
 func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	if !s.canRestoreHub() {
 		writeError(w, http.StatusNotFound, "not_found", "this Hub cannot restore a backup")
@@ -34,6 +35,7 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 		SecretAccessKey string            `json:"secretAccessKey"`
 		BackupKey       string            `json:"backupKey"`
 		Backup          string            `json:"backup"`
+		WithoutOmitted  bool              `json:"withoutOmitted"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -56,11 +58,14 @@ func (s *server) restoreHub(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == backup.KindS3 {
 		secret = in.SecretAccessKey
 	}
-	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, keep, in.Review)
+	snap, err := s.Backup.StartHubRestore(r.Context(), in.DestinationSettings, secret, in.BackupKey, in.Backup, in.WithoutOmitted, keep, in.Review)
 	var review *backup.RestoreReview
 	var bad *backup.InvalidDestinationError
 	var unreachable *backup.DestinationTestError
+	var omits *backup.OmitsError
 	switch {
+	case errors.As(err, &omits):
+		writeOmits(w, omits)
 	case err == nil:
 		writeJSON(w, http.StatusAccepted, map[string]any{"backup": toBackupJSON(snap)})
 		if f, ok := w.(http.Flusher); ok {

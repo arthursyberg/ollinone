@@ -141,12 +141,18 @@ func (s staticProxies) Trusts(ip netip.Addr) bool { return s[ip] }
 // to, re-resolving at most every ttl. On a Docker network this follows
 // Caddy's container across restarts.
 func ResolvingProxies(hosts []string, ttl time.Duration) Proxies {
-	return &resolvingProxies{hosts: hosts, ttl: ttl}
+	return &resolvingProxies{hosts: hosts, ttl: ttl, lookup: net.DefaultResolver.LookupNetIP}
 }
 
+// missAfter is how soon an unknown peer may cause another look. Caddy takes
+// longer to start, so a look made while it was away never turns away its
+// first requests.
+const missAfter = 100 * time.Millisecond
+
 type resolvingProxies struct {
-	hosts []string
-	ttl   time.Duration
+	hosts  []string
+	ttl    time.Duration
+	lookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
 	mu       sync.Mutex
 	ips      staticProxies
@@ -157,9 +163,9 @@ func (p *resolvingProxies) Trusts(ip netip.Addr) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	age := time.Since(p.resolved)
-	if p.ips == nil || age > p.ttl || (!p.ips[ip] && age > time.Second) {
-		// Re-resolve when stale, and also on a miss (at most once a
-		// second) so a restarted Caddy with a new address is trusted.
+	if p.ips == nil || age > p.ttl || (!p.ips[ip] && age > missAfter) {
+		// Re-resolve when stale, and also on a miss, so a restarted
+		// Caddy with a new address is trusted.
 		p.resolve()
 	}
 	return p.ips[ip]
@@ -174,7 +180,7 @@ func (p *resolvingProxies) resolve() {
 			ips[ip.Unmap()] = true
 			continue
 		}
-		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		addrs, err := p.lookup(ctx, "ip", h)
 		if err != nil {
 			continue
 		}

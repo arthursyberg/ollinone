@@ -38,7 +38,7 @@ func (b *Backup) reviewRestore(ctx context.Context, r repository, snap Snapshot,
 	}
 	valid := id == snap.ID && decisions != nil
 	// Legacy Admins own personal data.
-	err := b.loadHubDatabase(ctx, b.db.Config().ConnConfig.ConnString(), filepath.Join(dir, "hub.dump"), false, func(c *pgx.Conn) error {
+	err := b.loadHubDatabase(ctx, b.db.Config().ConnConfig.ConnString(), r, snap, dir, false, func(c *pgx.Conn) error {
 		rows, err := c.Query(ctx, `SELECT id, username FROM users WHERE NOT dedicated_admin AND deleted_at IS NULL ORDER BY username`)
 		if err != nil {
 			return err

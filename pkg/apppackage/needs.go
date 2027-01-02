@@ -23,6 +23,11 @@ func (c *checker) database(field string, db Database) {
 	if db.Isolated && db.Engine != "postgres" {
 		c.add(field+".isolated", "requires postgres")
 	}
+	switch db.Retention {
+	case "", "standard", "critical":
+	default:
+		c.add(field+".retention", "%q must be standard or critical", db.Retention)
+	}
 	seen := map[string]bool{}
 	for i, ext := range db.Extensions {
 		key := fmt.Sprintf("%s.extensions[%d]", field, i)

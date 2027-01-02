@@ -23,6 +23,9 @@ type keptDataJSON struct {
 	UninstalledAt *time.Time `json:"uninstalledAt"`
 	// Bytes is null when the size could not be measured.
 	Bytes *int64 `json:"bytes"`
+	// Unsafe says the App Data may be half changed: installing the App
+	// again brings it back first.
+	Unsafe bool `json:"unsafe"`
 }
 
 func (s *server) uninstallApp(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +62,7 @@ func (s *server) listKeptData(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]keptDataJSON, 0, len(kept))
 	for _, k := range kept {
-		j := keptDataJSON{AppID: k.AppID, Name: k.Name}
+		j := keptDataJSON{AppID: k.AppID, Name: k.Name, Unsafe: k.Unsafe}
 		if k.Bytes >= 0 {
 			j.Bytes = &k.Bytes
 		}
