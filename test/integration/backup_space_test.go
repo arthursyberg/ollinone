@@ -338,8 +338,23 @@ func earlierBackupsStayRestorable(t *testing.T, commit string) {
 
 	// The drive holds only the earlier Hub's backup: restore it whole.
 	fresh := harness.Start(t, opts...)
-	wantStatus(t, "restoring the whole Hub", fresh.SetupClient(t).WithTimeout(3*time.Minute).Post("/api/v1/setup/restore",
-		map[string]string{"backupKey": ana.backupKey, "kind": "folder", "path": drive}), http.StatusAccepted)
+	setup := fresh.SetupClient(t).WithTimeout(3 * time.Minute)
+	body := map[string]any{"backupKey": ana.backupKey, "kind": "folder", "path": drive}
+	// Earlier Hubs did not say when their deletion history was written, so
+	// the Admin reviews every User first.
+	r := setup.Post("/api/v1/setup/restore", body)
+	wantError(t, "restoring the whole Hub without a review", r, http.StatusConflict, "restore_review")
+	var review struct {
+		Backup    string
+		HistoryAt *time.Time
+		Users     []string
+	}
+	r.JSON(t, &review)
+	if review.Backup == "" || review.HistoryAt != nil || !slices.Equal(review.Users, []string{"personal"}) {
+		t.Fatalf("review = %+v, want a backup and its one User", review)
+	}
+	body["backup"], body["review"] = review.Backup, map[string]string{"personal": "keep"}
+	wantStatus(t, "restoring the whole Hub", setup.Post("/api/v1/setup/restore", body), http.StatusAccepted)
 	if st := waitRestored(t, fresh); st.Restore.State != "restored" || len(st.Restore.Problems) != 0 {
 		t.Fatalf("after the restore, setup = %+v %+v", st, st.Restore)
 	}
