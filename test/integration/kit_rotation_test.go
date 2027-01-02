@@ -314,11 +314,28 @@ func TestADriveRemovedWhileAwayIsSynchronizedWhenAddedAgain(t *testing.T) {
 // new one opens every destination, and the Hub finishes by itself.
 func TestReplacingAKitSurvivesTheHubDying(t *testing.T) {
 	t.Parallel()
+	replaceKitsWhileTheHubDies(t, 0, 2*time.Second, 7*time.Second, 16*time.Second)
+}
+
+func TestReplacingAKitSurvivesTheHubDyingEarly(t *testing.T) {
+	t.Parallel()
+	replaceKitsWhileTheHubDies(t, 300*time.Millisecond, 3500*time.Millisecond, 9*time.Second)
+}
+
+func TestReplacingAKitSurvivesTheHubDyingLate(t *testing.T) {
+	t.Parallel()
+	replaceKitsWhileTheHubDies(t, time.Second, 5*time.Second, 12*time.Second)
+}
+
+// replaceKitsWhileTheHubDies saves a new Kit for each of times and kills the
+// Hub that long after. The tests above share the times out, as each takes
+// about a minute.
+func replaceKitsWhileTheHubDies(t *testing.T, times ...time.Duration) {
+	t.Helper()
 	k := startKitRotation(t)
 	places := []string{k.hub.Project() + "-backups", filepath.Join(k.drive(), "ollinone-backups"), "bucket"}
 	old := []string{k.admin.backupKey}
-	for _, after := range []time.Duration{0, 300 * time.Millisecond, time.Second, 2 * time.Second, 3500 * time.Millisecond,
-		5 * time.Second, 7 * time.Second, 9 * time.Second, 12 * time.Second, 16 * time.Second} {
+	for _, after := range times {
 		key := k.newKit(t).RecoveryKit.BackupKey
 		time.Sleep(after)
 		k.hub.Compose(t, "kill", "-s", "KILL", "hub")
