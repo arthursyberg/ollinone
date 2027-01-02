@@ -22,6 +22,7 @@ test("an App's tone", () => {
 test("Alerts the Hub can do something about say what", () => {
   assert.deepEqual(problemOf(alert("app_unhealthy", "x.notes")).fix, { do: "restart", appId: "x.notes" });
   assert.deepEqual(problemOf(alert("backup_overdue", "bucket")).fix, { do: "back-up" });
+  assert.equal(problemOf(alert("backup_key_pending", "external")).look.to, "/settings/backups");
   assert.equal(problemOf(alert("tunnel_down", "tunnel")).fix, undefined);
   const rolledBack = problemOf(alert("app_update_rolled_back", "x.notes"));
   assert.equal(rolledBack.fix, undefined);

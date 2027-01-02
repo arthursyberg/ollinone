@@ -42,6 +42,7 @@ export function problemOf(a: Alert): Problem {
       return { ...base, look: { to: app(a.subject), label: "Look into it" } };
     case "backup_failed":
     case "backup_overdue":
+    case "backup_key_pending":
       return { ...base, fix: { do: "back-up" }, look: backups };
     case "test_restore_failed":
     case "test_restore_skipped":

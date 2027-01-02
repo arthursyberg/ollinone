@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The backup encryption key: the password of every restic repository the
@@ -69,11 +68,16 @@ func createKey(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return key, writeKey(path, key)
+}
+
+// writeKey puts key in the file at path, readable only by the Hub.
+func writeKey(path, key string) error {
 	// Written whole under another name, then renamed, so a Hub stopped
 	// halfway never leaves a short key behind.
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".backup-key-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return "", fmt.Errorf("backup: key %s: %w", path, err)
+		return fmt.Errorf("backup: key %s: %w", path, err)
 	}
 	defer os.Remove(tmp.Name())
 	// restic, run as root in the backup runner, reads it too.
@@ -88,12 +92,25 @@ func createKey(path string) (string, error) {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		err = renameKey(tmp.Name(), path)
 	}
 	if err != nil {
-		return "", fmt.Errorf("backup: key %s: %w", path, err)
+		return fmt.Errorf("backup: key %s: %w", path, err)
 	}
-	return key, nil
+	return nil
+}
+
+// renameKey renames a key's file, for good once it returns.
+func renameKey(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(to))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func keyHash(key string) []byte {
@@ -102,12 +119,17 @@ func keyHash(key string) []byte {
 }
 
 // KeySaved reports whether an Admin confirmed saving the current backup
-// key in their Recovery Kit.
+// key in their Recovery Kit, or the one about to replace it.
 func (b *Backup) KeySaved(ctx context.Context) (bool, error) {
-	return keySaved(ctx, b.db, b.key)
+	saved, err := keySaved(ctx, b.db, b.Key())
+	if saved || err != nil {
+		return saved, err
+	}
+	next, err := b.confirmedKey(ctx, b.db)
+	return next != "", err
 }
 
-func keySaved(ctx context.Context, db *pgxpool.Pool, key string) (bool, error) {
+func keySaved(ctx context.Context, db querier, key string) (bool, error) {
 	var saved []byte
 	err := db.QueryRow(ctx, `SELECT key_hash FROM backup_key_saved`).Scan(&saved)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -125,19 +147,28 @@ var ErrWrongKey = errors.New("backup: that is not the backup key")
 // ConfirmKeySaved records that an Admin saved the backup key, which they
 // prove by typing it back.
 func (b *Backup) ConfirmKeySaved(ctx context.Context, typed string) error {
-	if subtle.ConstantTimeCompare([]byte(NormalizeKey(typed)), []byte(NormalizeKey(b.key))) != 1 {
+	if subtle.ConstantTimeCompare([]byte(NormalizeKey(typed)), []byte(NormalizeKey(b.Key()))) != 1 {
 		return ErrWrongKey
 	}
-	return b.MarkKeySaved(ctx)
+	return b.changingKeys(ctx, func(tx pgx.Tx) error {
+		if next, err := b.confirmedKey(ctx, tx); err != nil || next != "" {
+			return err // a newer Kit was saved already
+		}
+		return markKeySaved(ctx, tx, b.Key())
+	})
 }
 
 // MarkKeySaved records that the Admin saved the current backup key, as
 // first-run setup does once the Admin confirmed saving the whole Kit.
 func (b *Backup) MarkKeySaved(ctx context.Context) error {
-	_, err := b.db.Exec(ctx, `INSERT INTO backup_key_saved (id, key_hash) VALUES (true, $1)
-		ON CONFLICT (id) DO UPDATE SET key_hash = excluded.key_hash, saved_at = now()`, keyHash(b.key))
+	return markKeySaved(ctx, b.db, b.Key())
+}
+
+func markKeySaved(ctx context.Context, db querier, key string) error {
+	_, err := db.Exec(ctx, `INSERT INTO backup_key_saved (id, key_hash) VALUES (true, $1)
+		ON CONFLICT (id) DO UPDATE SET key_hash = excluded.key_hash, saved_at = now()`, keyHash(key))
 	return err
 }
 
-// Key is the backup key, for the Recovery Kit.
-func (b *Backup) Key() string { return b.key }
+// Key is the backup key in force, for the Recovery Kit.
+func (b *Backup) Key() string { return *b.key.Load() }

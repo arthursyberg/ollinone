@@ -18,6 +18,7 @@ import { Select } from "@/components/ui/select";
 import { Working } from "@/components/working";
 import { backupGlance, testRestoreGlance, testRestoreSummary } from "@/lib/backup-status";
 import { when } from "@/lib/format";
+import { olderKitText } from "@/lib/older-kits";
 import { omittedText } from "@/lib/retention";
 import { useAction } from "@/lib/use-action";
 import { useFormFocus } from "@/lib/use-form-focus";
@@ -323,6 +324,12 @@ function DestinationItem({
             )}
           </Glance>
         </dl>
+        {!!d.olderKits?.length && (
+          <Alert>
+            Not synchronized with your new Recovery Kit yet. The backups here open only with {olderKitText(d.olderKits)}: keep that Kit. Once
+            this place is connected, the Hub synchronizes it by itself.
+          </Alert>
+        )}
         {d.name !== "hub-disk" &&
           (editing ? (
             <div ref={focus.form} className="border-t border-border pt-4">
@@ -341,7 +348,9 @@ function DestinationItem({
                 variant="outline"
                 size="sm"
                 title="Stop backing up here?"
-                question={`Backups no longer go to ${d.description}. The backups already there stay.`}
+                question={`Backups no longer go to ${d.description}. The backups already there stay.${
+                  d.olderKits?.length ? ` They open only with ${olderKitText(d.olderKits)}: keep that Kit.` : ""
+                }`}
                 confirmLabel="Stop backing up here"
                 pendingLabel="Stopping…"
                 confirm={async () => {

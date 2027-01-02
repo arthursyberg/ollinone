@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/arthursyberg/OllinOne/internal/backup"
+	"github.com/arthursyberg/OllinOne/internal/identity"
 	"github.com/arthursyberg/OllinOne/internal/tunnel"
 )
 
@@ -20,9 +24,11 @@ import (
 //	GET  /recovery-kit              (Admin) whether the backup key was saved
 //	POST /recovery-kit/saved        (Admin) {"backupKey"}: it was
 //	POST /recovery-kit/new          (Admin) {"password"}: answers a token and a whole new
-//	                                Kit; the one before still works
+//	                                Kit, backup key included; the one before still works
 //	POST /recovery-kit/new/complete (Admin) {"kitToken", "recoveryCode"}: the new code
-//	                                typed back, so the Kit before stops working
+//	                                typed back, so the code before stops working, and each
+//	                                Backup Destination is given the new backup key from now
+//	                                on: GET /backups/destinations says which still wait
 func (s *server) routesRecoveryKit(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+Prefix+"/recovery", s.startRecovery)
 	mux.HandleFunc("POST "+Prefix+"/recovery/complete", s.completeRecovery)
@@ -138,15 +144,30 @@ func (s *server) startNewKit(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	p, err := s.Identity.StartNewKit(r.Context(), currentUser(r), in.Password)
+	var p identity.PendingKit
+	var backupKey string
+	begin := func(keyHash []byte) (err error) {
+		p, err = s.Identity.StartNewKit(r.Context(), currentUser(r), in.Password, keyHash)
+		return err
+	}
+	var err error
+	if s.Backup == nil {
+		err = begin(nil)
+	} else {
+		backupKey, err = s.Backup.ProposeKey(r.Context(), begin)
+	}
+	if errors.Is(err, backup.ErrKeyChanging) {
+		writeError(w, http.StatusConflict, "kit_in_progress",
+			"the Hub is still putting your last new Recovery Kit in force; try again in a few minutes")
+		return
+	}
 	if err != nil {
 		s.identityError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"kitToken":    p.Token,
-		"recoveryKit": s.fullKit(r, p.Username, p.RecoveryCode),
-	})
+	kit := s.fullKit(r, p.Username, p.RecoveryCode)
+	kit.BackupKey = backupKey
+	writeJSON(w, http.StatusCreated, map[string]any{"kitToken": p.Token, "recoveryKit": kit})
 }
 
 func (s *server) completeNewKit(w http.ResponseWriter, r *http.Request) {
@@ -157,12 +178,26 @@ func (s *server) completeNewKit(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.Identity.CompleteNewKit(r.Context(), currentUser(r), in.KitToken, in.RecoveryCode); err != nil {
+	if err := s.Identity.CompleteNewKit(r.Context(), currentUser(r), in.KitToken, in.RecoveryCode, s.adoptKey); err != nil {
 		s.identityError(w, r, err)
 		return
 	}
-	s.markKeySaved(r)
+	if s.Backup != nil {
+		s.Backup.SynchronizeKeys()
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// adoptKey puts a new Kit's backup key in force with its code.
+func (s *server) adoptKey(ctx context.Context, tx pgx.Tx, keyHash []byte) error {
+	if s.Backup == nil {
+		return identity.ErrRecoveryNotStarted
+	}
+	err := s.Backup.AdoptKey(ctx, tx, keyHash)
+	if errors.Is(err, backup.ErrNoNewKey) {
+		return identity.ErrRecoveryNotStarted
+	}
+	return err
 }
 
 // markKeySaved records that the Admin confirmed saving a whole Kit, backup

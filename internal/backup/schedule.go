@@ -40,7 +40,9 @@ func (c clock) next(now time.Time) time.Time {
 // older than TestEvery; and every interval checks that a backup to each
 // destination succeeded within MaxAge, raising or clearing its "no backup
 // for over a day" Alert, and takes the backups that waited for the
-// internet. It returns when ctx ends.
+// internet. It also gives every destination the backup key in force, once an
+// Admin replaced it and whenever one that missed it may be back. It returns
+// when ctx ends.
 func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 	if err := b.ensureStatus(ctx, HubDisk); err != nil {
 		b.log.Error("starting backups", "err", err)
@@ -49,6 +51,7 @@ func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 	defer nightly.Stop()
 	check := time.NewTicker(interval)
 	defer check.Stop()
+	b.synchronizeKeys(ctx, 0)
 	b.checkOverdue(ctx)
 	for {
 		select {
@@ -62,7 +65,10 @@ func (b *Backup) Run(ctx context.Context, interval time.Duration) {
 				b.log.Error("weekly test restore", "err", err)
 			}
 			nightly.Reset(time.Until(b.at.next(time.Now())))
+		case <-b.keyConfirmed:
+			b.synchronizeKeys(ctx, 0)
 		case <-check.C:
+			b.synchronizeKeys(ctx, 10*interval)
 			b.resume(ctx)
 			b.checkOverdue(ctx)
 		}

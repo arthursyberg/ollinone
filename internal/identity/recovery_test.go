@@ -133,22 +133,36 @@ func TestRecoveryEndsWhenItsCodeIsReplaced(t *testing.T) {
 func TestTheAdminMakesANewRecoveryKit(t *testing.T) {
 	ctx := t.Context()
 	s, _, admin, code := household(t)
-	_, err := s.StartNewKit(ctx, admin.User, "not the password")
+	_, err := s.StartNewKit(ctx, admin.User, "not the password", nil)
 	wantErr(t, "without the password", err, identity.ErrBadCredentials)
 
-	p, err := s.StartNewKit(ctx, admin.User, adminPassword)
+	p, err := s.StartNewKit(ctx, admin.User, adminPassword, []byte("the new key's hash"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CheckRecoveryCode(ctx, code); err != nil {
 		t.Fatalf("the old Kit stopped working before the new one was saved: %v", err)
 	}
+	var adopted []byte
+	adopt := func(_ context.Context, _ pgx.Tx, backupKey []byte) error { adopted = backupKey; return nil }
 	// A new Kit is not a recovery: its token resets nobody.
 	_, err = s.CompleteRecovery(ctx, p.Token, p.RecoveryCode, "phone", keepAppGrants)
 	wantErr(t, "a new Kit used as a recovery", err, identity.ErrRecoveryNotStarted)
-	wantErr(t, "a wrong code", s.CompleteNewKit(ctx, admin.User, p.Token, code), identity.ErrRecoveryKitNotConfirmed)
-	if err := s.CompleteNewKit(ctx, admin.User, p.Token, p.RecoveryCode); err != nil {
+	wantErr(t, "a wrong code", s.CompleteNewKit(ctx, admin.User, p.Token, code, adopt), identity.ErrRecoveryKitNotConfirmed)
+	if adopted != nil {
+		t.Fatal("the new backup key was adopted without the new code")
+	}
+	refused := errors.New("the new backup key is gone")
+	wantErr(t, "a Kit whose backup key cannot be adopted", s.CompleteNewKit(ctx, admin.User, p.Token, p.RecoveryCode,
+		func(context.Context, pgx.Tx, []byte) error { return refused }), refused)
+	if err := s.CheckRecoveryCode(ctx, code); err != nil {
+		t.Fatalf("the old code stopped working though the old backup key did not: %v", err)
+	}
+	if err := s.CompleteNewKit(ctx, admin.User, p.Token, p.RecoveryCode, adopt); err != nil {
 		t.Fatal(err)
+	}
+	if string(adopted) != "the new key's hash" {
+		t.Fatalf("adopted the backup key %q", adopted)
 	}
 	wantErr(t, "the old Kit", s.CheckRecoveryCode(ctx, code), identity.ErrBadRecoveryCode)
 	if err := s.CheckRecoveryCode(ctx, p.RecoveryCode); err != nil {

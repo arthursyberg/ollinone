@@ -108,6 +108,9 @@ type hubRestorePlan struct {
 	// ReplaceIngress is non-nil only when the Admin explicitly chose to
 	// replace the backup's saved Ingress with this Core's access settings.
 	ReplaceIngress *tunnel.Settings `json:"replaceIngress,omitempty"`
+	// RecoveryCode is the hash of the typed Kit's recovery code, when the
+	// Kit may be newer than the snapshot.
+	RecoveryCode []byte `json:"recoveryCode,omitempty"`
 }
 
 // HubRestore is a whole-Hub restore whose Hub state is back in place,
@@ -200,9 +203,12 @@ func (b *Backup) StartHubRestore(ctx context.Context, s DestinationSettings, sec
 	if err == nil && (h.SyncedAt.Before(snap.TakenAt) || h.SyncedAt.After(time.Now()) || review != nil) {
 		err = b.reviewRestore(ctx, r, snap, &h, backupID, review)
 	}
+	if h.SyncedAt.Before(snap.TakenAt) {
+		h.RecoveryCode = nil // the snapshot knows better
+	}
 	if err == nil {
 		err = writeJSON(filepath.Join(b.cfg.HubSecretsDir, planFile),
-			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, ReplaceIngress: replaceIngress, Deletions: h.Records})
+			hubRestorePlan{Destination: name, Settings: s, Secret: secret, Snapshot: snap, ReplaceIngress: replaceIngress, Deletions: h.Records, RecoveryCode: h.RecoveryCode})
 	}
 	if err != nil {
 		os.Remove(keyPath)
@@ -354,6 +360,7 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 	// The typed key is in place of the backup key once a start got that
 	// far, and the restore carries on from the top.
 	r := b.repositoryFor(plan.Destination, plan.Settings, plan.Secret)
+	r.keyFile = filepath.Base(cfg.KeyFile)
 	if _, err := os.Stat(filepath.Join(cfg.HubSecretsDir, restoreKeyFile)); err == nil {
 		r.keyFile = restoreKeyFile
 	}
@@ -382,6 +389,11 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 		return fail(errors.New("backup: the backup holds no valid secrets key"))
 	}
 	if err := b.loadHubDatabase(ctx, databaseURL, r, plan.Snapshot, dir, true, func(c *pgx.Conn) error {
+		if plan.RecoveryCode != nil {
+			if _, err := c.Exec(ctx, `UPDATE admin_recovery_code SET code_hash = $1`, plan.RecoveryCode); err != nil {
+				return err
+			}
+		}
 		if err := applyDeletions(ctx, c, plan.Deletions); err != nil {
 			return err
 		}
@@ -408,7 +420,7 @@ func ResumeHubRestore(ctx context.Context, cfg Config, databaseURL string, log *
 			return nil, fmt.Errorf("backup: putting the Hub's keys back: %w", err)
 		}
 	}
-	if r.keyFile != "" {
+	if r.keyFile == restoreKeyFile {
 		if err := os.Rename(filepath.Join(cfg.HubSecretsDir, restoreKeyFile), cfg.KeyFile); err != nil {
 			return nil, fmt.Errorf("backup: putting the backup key back: %w", err)
 		}
@@ -598,6 +610,7 @@ func (b *Backup) FinishHubRestore(ctx context.Context, hr *HubRestore, apps HubR
 	defer b.mu.Unlock()
 	plan := hr.plan
 	r := b.repositoryFor(plan.Destination, plan.Settings, plan.Secret)
+	r.keyFile = filepath.Base(b.cfg.KeyFile) // the one typed
 	problems := map[string]error{}
 
 	var what contents

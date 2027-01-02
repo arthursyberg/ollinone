@@ -43,6 +43,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -154,9 +155,10 @@ type Backup struct {
 	apps    AppRestorer
 	alerts  *alerts.Alerts
 	docker  *docker
-	key     string
-	log     *slog.Logger
-	at      clock
+	// key is the backup key in force. Only settleKey replaces it, holding mu.
+	key atomic.Pointer[string]
+	log *slog.Logger
+	at  clock
 	// reaches is internet.Reaches, but in tests.
 	reaches func(ctx context.Context, timeout time.Duration, addresses ...string) bool
 	// silentSince is when each paused destination was first found silent
@@ -165,6 +167,14 @@ type Backup struct {
 	// copies is the newest copy of each item at each destination, as of the
 	// last backup there since the Hub started, if that worked.
 	copies map[string]map[item]time.Time
+
+	// kits serialises ProposeKey.
+	kits sync.Mutex
+	// keyConfirmed wakes Run once an Admin confirmed a new Kit.
+	keyConfirmed chan struct{}
+	// keysTried is when each destination last failed to get the key in
+	// force.
+	keysTried map[string]time.Time
 
 	// mu serialises every job on the repository: restic's forget and
 	// check need it to themselves, and the staging area is shared.
@@ -208,10 +218,24 @@ func New(cfg Config, db *pgxpool.Pool, data *provisioner.Provisioner, sec *secre
 			log.Warn("clearing backups' working space", "err", err)
 		}
 	}
-	return &Backup{cfg: cfg, db: db, data: data, secrets: sec, valkey: valkey, apps: apps, alerts: al,
-		docker: &docker{cli: cli, instance: cfg.Instance}, key: key, log: log, at: at,
+	b := &Backup{cfg: cfg, db: db, data: data, secrets: sec, valkey: valkey, apps: apps, alerts: al,
+		docker: &docker{cli: cli, instance: cfg.Instance}, log: log, at: at,
 		reaches: internet.Reaches, silentSince: map[string]time.Time{},
-		copies: map[string]map[item]time.Time{}}, nil
+		copies: map[string]map[item]time.Time{}, keyConfirmed: make(chan struct{}, 1), keysTried: map[string]time.Time{}}
+	b.key.Store(&key)
+	// A Hub that stopped while it replaced the key goes on from there. A
+	// key it was still writing was never shown to anyone.
+	halves, _ := filepath.Glob(cfg.KeyFile + ".*tmp-*")
+	for _, f := range halves {
+		if err := os.Remove(f); err != nil {
+			log.Warn("removing a half-written backup key", "err", err)
+		}
+	}
+	if err := b.settleKey(context.Background()); err != nil {
+		cli.Close()
+		return nil, err
+	}
+	return b, nil
 }
 
 // Close releases the Docker client.
@@ -367,6 +391,9 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string)
 		return Snapshot{}, err
 	}
 	defer release()
+	if err := b.synchronize(ctx, r); err != nil {
+		return Snapshot{}, err
+	}
 	if err := b.openRepository(ctx, r); err != nil {
 		return Snapshot{}, err
 	}
@@ -428,7 +455,7 @@ func (b *Backup) backupTo(ctx context.Context, r repository, kind, appID string)
 		tag = tagPreUpdate
 	}
 	args := []string{"backup", root, "--host", "ollinone", "--tag", tag, "--tag", kind, "--tag", setTag + c.set, "--tag", tagByItem,
-		"--exclude", root + "/hub/keys/" + filepath.Base(b.cfg.KeyFile), "--exclude", root + "/hub/keys/" + DeletionLogFile + "*", "--json"}
+		"--exclude", root + "/hub/keys/" + filepath.Base(b.cfg.KeyFile) + "*", "--exclude", root + "/hub/keys/" + DeletionLogFile + "*", "--json"}
 	for _, a := range what.Apps {
 		args = append(args, "--tag", "app="+a.ID)
 		if len(a.Postgres)+len(a.Redis)+len(a.Storage) > 0 {
@@ -542,9 +569,9 @@ func (b *Backup) resticSpec(ctx context.Context, r repository, mounts []volumeMo
 		all = append(all, volumeMount{Volume: r.volume, Target: repoMount})
 	}
 	all = append(all, mounts...)
-	keyFile := filepath.Base(b.cfg.KeyFile)
-	if r.keyFile != "" {
-		keyFile = r.keyFile
+	keyFile := r.keyFile
+	if keyFile == "" {
+		keyFile = b.keyFileOf(r.name)
 	}
 	env := append([]string{
 		"RESTIC_REPOSITORY=" + r.location,
