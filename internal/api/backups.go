@@ -192,6 +192,9 @@ type destinationJSON struct {
 	LastTestError  string     `json:"lastTestError"`
 	// PausedSince is when the next backup began to wait for the internet.
 	PausedSince *time.Time `json:"pausedSince"`
+	// OlderKits are the Recovery Kits it may still need, until it is
+	// synchronized with the one in force.
+	OlderKits []backup.OlderKit `json:"olderKits,omitempty"`
 }
 
 // listDestinations answers where backups go (the Hub's disk first) and how
@@ -210,7 +213,7 @@ func (s *server) listDestinations(w http.ResponseWriter, r *http.Request) {
 			LastSnapshotID: d.Status.LastSnapshotID, LastSnapshotAt: d.Status.LastSnapshotAt,
 			LastSuccessAt: d.Status.LastSuccessAt, LastFailureAt: d.Status.LastFailureAt, LastError: d.Status.LastError,
 			LastTestAt: d.Status.LastTestAt, LastTestApp: d.Status.LastTestApp, LastTestError: d.Status.LastTestError,
-			PausedSince: d.Status.PausedSince})
+			PausedSince: d.Status.PausedSince, OlderKits: d.OlderKits})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": out, "filesystems": backup.Filesystems})
 }

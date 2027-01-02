@@ -300,7 +300,7 @@ func (s *server) confirmRecoveryCode(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.Identity.CompleteNewKit(r.Context(), currentUser(r), in.KitToken, in.RecoveryCode); err != nil {
+	if err := s.Identity.CompleteNewKit(r.Context(), currentUser(r), in.KitToken, in.RecoveryCode, s.adoptKey); err != nil {
 		s.identityError(w, r, err)
 		return
 	}

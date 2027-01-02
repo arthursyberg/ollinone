@@ -68,7 +68,11 @@ All three options offer Hub Restore before creating accounts.
   as the App Package says, or as the Admin chooses in the Hub (Backups) for an
   App and destination (see `docs/adr/0031-retention-goes-by-data-class.md`).
   With the key, the
-  repository opens with plain restic (`restic -r <path> snapshots`).
+  repository opens with plain restic (`restic -r <path> snapshots`). A new
+  Recovery Kit replaces the key: the Hub gives each destination the new one and
+  removes every other restic key there. One that is away keeps its key, and a
+  Warning says which Kit it needs, until it is connected again (see
+  `docs/adr/0037-a-new-recovery-kit-replaces-the-backup-key.md`).
 - **Backup Destinations** off the machine are added in the Hub (Backups):
   an external drive or network share, and an S3-compatible bucket. Each is
   its own restic repository with the same key, and each nightly backup runs

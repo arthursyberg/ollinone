@@ -165,7 +165,7 @@ func useRecoveryCode(ctx context.Context, tx pgx.Tx, u User, code string) (Pendi
 	if err := removeSecondFactors(ctx, tx, u.ID); err != nil {
 		return PendingKit{}, err
 	}
-	return createPendingKit(ctx, tx, u, nil)
+	return createPendingKit(ctx, tx, u, nil, nil)
 }
 
 // removeSecondFactors forgets everything but the password that could sign

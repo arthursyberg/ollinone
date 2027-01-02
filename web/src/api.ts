@@ -268,6 +268,14 @@ export interface Destination {
   lastTestError: string;
   /** When the next backup there began to wait for the internet. */
   pausedSince: string | null;
+  /** The Recovery Kits one of which still opens it, until it is synchronized with the newest. */
+  olderKits?: OlderKit[];
+}
+
+/** A replaced Recovery Kit: how its backup key starts, and when it was saved. */
+export interface OlderKit {
+  keyStart: string;
+  savedAt: string | null;
 }
 
 export interface TestRestoreResult {

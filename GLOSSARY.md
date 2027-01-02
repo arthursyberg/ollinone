@@ -144,7 +144,7 @@ Removing an **App** from a **Hub**. The **Hub** keeps its **App Data**, secrets,
 _Avoid_: Remove, delete
 
 **Recovery Kit**:
-The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Ingress Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored.
+The printed page of emergency keys and instructions an **Admin** keeps outside the **Hub**: a recovery code that resets the **Admin**'s sign-in and opens **Ingress Repair**, the backup encryption key, and, where the **Core** manages disk encryption, the disk's recovery key. Anyone in the household can use it when the **Admin** is unavailable. Without it, backups of **App Data** cannot be restored. A new one the **Admin** makes replaces the code and the backup key. A **Backup Destination** that was not connected then opens only with the earlier one until the **Hub** synchronizes it.
 _Avoid_: Backup key, recovery code, recovery sheet
 
 **Backup Destination**:

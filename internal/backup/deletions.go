@@ -50,6 +50,9 @@ func OpenDeletionLog(raw []byte, key string) ([]Tombstone, error) {
 type history struct {
 	SyncedAt time.Time   `json:"syncedAt"`
 	Records  []Tombstone `json:"records"`
+	// RecoveryCode is the hash of the Recovery Kit's code at SyncedAt. A
+	// snapshot from before the Kit was replaced holds the old one.
+	RecoveryCode []byte `json:"recoveryCode,omitempty"`
 }
 
 func openHistory(raw []byte, key string) (history, error) {
@@ -84,18 +87,16 @@ func (b *Backup) DeletionLog(ctx context.Context) ([]byte, error) {
 	// Date the read, even when unchanged. Destination file times are
 	// neither authenticated nor preserved by every transport.
 	at := time.Now().UTC()
-	raw, err := b.syncDeletionLog(ctx)
+	records, err := b.syncDeletionLog(ctx)
 	if err != nil {
 		return nil, err
 	}
-	records := []Tombstone{}
-	if raw != nil {
-		records, err = OpenDeletionLog(raw, b.key)
-		if err != nil {
-			return nil, err
-		}
+	h := history{SyncedAt: at, Records: records}
+	err = b.db.QueryRow(ctx, `SELECT code_hash FROM admin_recovery_code`).Scan(&h.RecoveryCode)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
-	return sealDeletionLog(b.key, history{SyncedAt: at, Records: records})
+	return sealDeletionLog(b.Key(), h)
 }
 
 // SyncDeletionLog publishes committed erasures only. The database retains
@@ -106,8 +107,11 @@ func (b *Backup) SyncDeletionLog(ctx context.Context) error {
 	return err
 }
 
-func (b *Backup) syncDeletionLog(ctx context.Context) ([]byte, error) {
-	var raw []byte
+// syncDeletionLog is SyncDeletionLog, and returns what the log holds. A log
+// still sealed with a replaced backup key is sealed again with the one in
+// force.
+func (b *Backup) syncDeletionLog(ctx context.Context) ([]Tombstone, error) {
+	records := []Tombstone{}
 	err := pgx.BeginFunc(ctx, b.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(210021)`); err != nil {
 			return err
@@ -116,7 +120,7 @@ func (b *Backup) syncDeletionLog(ctx context.Context) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Tombstone, error) {
+		committed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Tombstone, error) {
 			var t Tombstone
 			err := row.Scan(&t.UserID, &t.ErasedAt)
 			t.ErasedAt = t.ErasedAt.UTC()
@@ -126,15 +130,19 @@ func (b *Backup) syncDeletionLog(ctx context.Context) ([]byte, error) {
 			return err
 		}
 		path := filepath.Join(b.cfg.HubSecretsDir, DeletionLogFile)
-		raw, err = os.ReadFile(path)
+		key := b.Key()
+		raw, err := os.ReadFile(path)
 		if err == nil {
-			previous, err := OpenDeletionLog(raw, b.key)
+			previous, err := OpenDeletionLog(raw, key)
+			current := err == nil
 			if err != nil {
-				return err
+				if previous, err = b.openWithOlderKey(ctx, tx, raw); err != nil {
+					return err
+				}
 			}
 			// Never replace newer history with an older database.
 			i := 0
-			for _, t := range records {
+			for _, t := range committed {
 				if i < len(previous) && previous[i].UserID == t.UserID && previous[i].ErasedAt.Equal(t.ErasedAt) {
 					i++
 				}
@@ -142,26 +150,42 @@ func (b *Backup) syncDeletionLog(ctx context.Context) ([]byte, error) {
 			if i != len(previous) {
 				return errors.New("deletion history is ahead of the Hub database")
 			}
-			if len(previous) == len(records) {
+			if current && len(previous) == len(committed) {
+				records = previous
 				return nil
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if len(records) == 0 {
+		if len(committed) == 0 && raw == nil {
 			// A fresh Core may still adopt a different Recovery Kit.
 			return nil
 		}
-		raw, err = sealDeletionLog(b.key, history{Records: records})
-		if err != nil {
+		if raw, err = sealDeletionLog(key, history{Records: committed}); err != nil {
 			return err
 		}
+		records = committed
 		return writeDeletionLog(path, raw)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return raw, nil
+	return records, nil
+}
+
+// openWithOlderKey opens the deletion log with a replaced backup key.
+func (b *Backup) openWithOlderKey(ctx context.Context, tx pgx.Tx, raw []byte) ([]Tombstone, error) {
+	older, err := b.olderKeys(ctx, tx, "")
+	if err != nil {
+		return nil, err
+	}
+	err = errors.New("opening deletion history: no backup key this Hub has opens it")
+	for _, k := range older {
+		if records, oerr := OpenDeletionLog(raw, k.key); k.key != "" && oerr == nil {
+			return records, nil
+		}
+	}
+	return nil, err
 }
 
 func sealDeletionLog(key string, records history) ([]byte, error) {

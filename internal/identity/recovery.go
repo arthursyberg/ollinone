@@ -51,7 +51,7 @@ func (s *Service) StartRecovery(ctx context.Context, code, password string) (Pen
 		if err != nil {
 			return err
 		}
-		p, err = createPendingKit(ctx, tx, u, &hash)
+		p, err = createPendingKit(ctx, tx, u, &hash, nil)
 		return err
 	})
 	return p, err
@@ -92,8 +92,9 @@ func (s *Service) CompleteRecovery(ctx context.Context, token, typed, userAgent 
 
 // StartNewKit begins replacing the Recovery Kit for the signed-in Admin u,
 // who proves it is them with their password: a Kit outlives the session it
-// was made in. The current Kit works until CompleteNewKit.
-func (s *Service) StartNewKit(ctx context.Context, u User, password string) (PendingKit, error) {
+// was made in. The current Kit works until CompleteNewKit. backupKey is the
+// hash of the new Kit's backup key, or nil if it has none.
+func (s *Service) StartNewKit(ctx context.Context, u User, password string, backupKey []byte) (PendingKit, error) {
 	var hash string
 	if err := s.db.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, u.ID).Scan(&hash); err != nil {
 		return PendingKit{}, err
@@ -105,18 +106,29 @@ func (s *Service) StartNewKit(ctx context.Context, u User, password string) (Pen
 	if !ok {
 		return PendingKit{}, ErrBadCredentials
 	}
-	return createPendingKit(ctx, s.db, u, nil)
+	return createPendingKit(ctx, s.db, u, nil, backupKey)
 }
 
 // CompleteNewKit puts the code from StartNewKit in force once u typed it
-// back. The Kit before it stops working.
-func (s *Service) CompleteNewKit(ctx context.Context, u User, token, typed string) error {
+// back. The Kit before it stops working. For a Kit with a new backup key,
+// adopt puts the key with this hash in force in the same transaction.
+func (s *Service) CompleteNewKit(ctx context.Context, u User, token, typed string,
+	adopt func(ctx context.Context, tx pgx.Tx, backupKey []byte) error) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// Read first: using the Kit removes it.
+		var backupKey []byte
+		err := tx.QueryRow(ctx, `SELECT backup_key_hash FROM recovery_kit_pending WHERE token_hash = $1`, tokenHash(token)).Scan(&backupKey)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		owner, _, err := usePendingKit(ctx, tx, token, typed, false)
 		if err == nil && owner.ID != u.ID {
 			return ErrRecoveryNotStarted
 		}
-		return err
+		if err != nil || backupKey == nil {
+			return err
+		}
+		return adopt(ctx, tx, backupKey)
 	})
 }
 
@@ -155,15 +167,16 @@ func soleAdminWithCode(ctx context.Context, db querier, code string, forUpdate b
 	return admins[0], nil
 }
 
-func createPendingKit(ctx context.Context, db querier, u User, passwordHash *string) (PendingKit, error) {
+func createPendingKit(ctx context.Context, db querier, u User, passwordHash *string, backupKey []byte) (PendingKit, error) {
 	p := PendingKit{Token: newToken(), Username: u.Username, RecoveryCode: newRecoveryCode()}
 	var id bool
-	err := db.QueryRow(ctx, `INSERT INTO recovery_kit_pending (user_id, token_hash, code_hash, password_hash, expires_at)
-		VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
+	err := db.QueryRow(ctx, `INSERT INTO recovery_kit_pending (user_id, token_hash, code_hash, password_hash, expires_at, backup_key_hash)
+		VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6)
 		ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, token_hash = EXCLUDED.token_hash,
-			code_hash = EXCLUDED.code_hash, password_hash = EXCLUDED.password_hash, expires_at = EXCLUDED.expires_at
+			code_hash = EXCLUDED.code_hash, password_hash = EXCLUDED.password_hash, expires_at = EXCLUDED.expires_at,
+			backup_key_hash = EXCLUDED.backup_key_hash
 		RETURNING id`, u.ID, tokenHash(p.Token), tokenHash(normalizeRecoveryCode(p.RecoveryCode)),
-		passwordHash, setupLifetime.Seconds()).Scan(&id)
+		passwordHash, setupLifetime.Seconds(), backupKey).Scan(&id)
 	return p, err
 }
 

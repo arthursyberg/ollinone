@@ -30,5 +30,4 @@ encryption. `OLLINONE_DISK_ENCRYPTION` says so. It defaults to `core`, because
 an installed Core keeps its older `compose.yaml`; `host` leaves the key out even
 if a key file is present.
 
-A new Kit keeps the same backup key. Rotating it across Backup Destinations is
-separate work.
+A new Kit made by the signed-in Admin also replaces the backup key (ADR 0037).

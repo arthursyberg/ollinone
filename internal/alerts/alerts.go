@@ -38,6 +38,10 @@ const (
 	// BackupOverdue: no backup to a Backup Destination has succeeded for
 	// over a day. Subject: the destination.
 	BackupOverdue Kind = "backup_overdue"
+	// BackupKeyPending: a Backup Destination still opens with an older
+	// Recovery Kit, because the Hub could not reach it since the Kit was
+	// replaced. Subject: the destination.
+	BackupKeyPending Kind = "backup_key_pending"
 	// TestRestoreFailed: the last integrity check of a Backup
 	// Destination, or the test restore from it, failed. Subject: the
 	// destination.

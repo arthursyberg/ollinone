@@ -100,7 +100,7 @@ func TestOnlyTheAdminMakesANewRecoveryKit(t *testing.T) {
 	var made kitResponse
 	r.JSON(t, &made)
 	kit := made.RecoveryKit
-	if kit.BackupKey != admin.backupKey || kit.DiskRecoveryKey != testDiskKey || kit.RecoveryCode == admin.recoveryCode || len(kit.HubURLs) != 2 {
+	if kit.BackupKey == "" || kit.BackupKey == admin.backupKey || kit.DiskRecoveryKey != testDiskKey || kit.RecoveryCode == admin.recoveryCode || len(kit.HubURLs) != 2 {
 		t.Fatalf("new Kit = %+v", kit)
 	}
 	wantStatus(t, "save it", admin.client.Post("/api/v1/recovery-kit/new/complete",
@@ -171,7 +171,10 @@ func TestAPrintedRecoveryKitRecoversTheAdminInACleanBrowser(t *testing.T) {
 	b.Run(emulation.SetEmulatedMedia().WithMedia("print"))
 	b.Eval(`document.body.innerText`, &paper)
 	b.Run(emulation.SetEmulatedMedia().WithMedia("screen"))
-	for _, want := range []string{admin.backupKey, testDiskKey, "alexander-maximilian-von-longname", "authenticator app"} {
+	if strings.Contains(paper, admin.backupKey) || !regexp.MustCompile(`(?m)^[0-9A-Z]{5}(-[0-9A-Z]{5}){7}$`).MatchString(paper) {
+		t.Errorf("the printed page lacks a new backup key:\n%s", paper)
+	}
+	for _, want := range []string{testDiskKey, "alexander-maximilian-von-longname", "authenticator app"} {
 		if !strings.Contains(paper, want) {
 			t.Errorf("the printed page lacks %q:\n%s", want, paper)
 		}
