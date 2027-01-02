@@ -328,6 +328,8 @@ func headline(kind alerts.Kind) string {
 	switch kind {
 	case alerts.AppUpdateRolledBack:
 		return "An App update failed and was rolled back."
+	case alerts.AppRollbackFailed:
+		return "An App update failed, and the App is shut."
 	case alerts.BackupFailed:
 		return "Backups keep failing."
 	case alerts.DiskNearlyFull:

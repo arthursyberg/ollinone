@@ -531,3 +531,14 @@ func TestAHubRestoreForgetsBrowsersButNotTheKey(t *testing.T) {
 	h.raise(alerts.DriveFailing, "sda", "failing")
 	wantMessages(t, "after the browser came back", b, 1)
 }
+
+func TestAnAppLeftShutByAFailedRollbackPages(t *testing.T) {
+	h := newHome(t, nil)
+	h.run(time.Hour)
+	b := h.register(h.admin, chrome)
+	h.raise(alerts.AppRollbackFailed, "org.example.diary", "Diary is shut: the Hub could not go back to version 1")
+	wantMessages(t, "the failed rollback", b, 1)
+	if m := b.Messages()[0]; m.Body != "An App update failed, and the App is shut." {
+		t.Errorf("page = %+v", m)
+	}
+}
