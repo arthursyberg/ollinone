@@ -23,6 +23,9 @@ const (
 	// Subject: the App's id. A later update that works, or a rollback by
 	// an Admin, clears it.
 	AppUpdateRolledBack Kind = "app_update_rolled_back"
+	// AppRollbackFailed: the Hub could not go back after such an update, so
+	// the App is shut. Subject: the App's id. Clears once it is open again.
+	AppRollbackFailed Kind = "app_rollback_failed"
 	// DiskNearlyFull: the disk holding App Data is nearly full. Subject:
 	// the disk.
 	DiskNearlyFull Kind = "disk_nearly_full"
@@ -88,7 +91,7 @@ func New(db *pgxpool.Pool) *Alerts { return &Alerts{db: db} }
 func (a *Alerts) Raise(ctx context.Context, kind Kind, subject, message string) error {
 	severity := Warning
 	switch kind {
-	case AppUpdateRolledBack, DriveFailing, TestRestoreFailed, TunnelDown, UpdateRolledBack, UpdateRollbackFailed:
+	case AppUpdateRolledBack, AppRollbackFailed, DriveFailing, TestRestoreFailed, TunnelDown, UpdateRolledBack, UpdateRollbackFailed:
 		severity = Critical
 	}
 	return a.raise(ctx, kind, subject, message, severity)

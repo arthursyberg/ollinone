@@ -388,6 +388,16 @@ func (l *Lifecycle) checkAll(ctx context.Context, al *alerts.Alerts, failures ma
 	errs = append(errs, al.ClearAllBut(ctx, alerts.AppUnhealthy, failing))
 	// What became of an update matters only while the App is installed.
 	errs = append(errs, al.ClearAllBut(ctx, alerts.AppUpdateRolledBack, slices.Collect(maps.Keys(seen))))
+	// Asked for only now, so an Alert raised during this round stays.
+	shut, err := l.queryInstalled(ctx, `AND id IN (SELECT app_id FROM app_holds WHERE phase = 'changing')`)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	var ids []string
+	for _, a := range shut {
+		ids = append(ids, a.ID)
+	}
+	errs = append(errs, al.ClearAllBut(ctx, alerts.AppRollbackFailed, ids))
 	return errors.Join(errs...)
 }
 
