@@ -277,6 +277,11 @@ func TestEachDestinationKeepsAYearOfBackupsItsOwnWay(t *testing.T) {
 	installNotes(t, admin, notesID)
 	writeNotesData(t, hub.Client(t), notesURL)
 	wantStatus(t, "adding the drive", setDestination(admin, "external", map[string]string{"kind": "folder", "path": drive}), http.StatusNoContent)
+	// Retention goes by UTC days, and the backups below must all be of one.
+	if left := time.Until(time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)); left < 8*time.Minute {
+		t.Logf("waiting %s for the next day", left)
+		time.Sleep(left)
+	}
 	takeBackup(t, admin)
 	now := time.Now().UTC()
 	disk, diskRepo, driveRepo := hub.Project()+"-backups", "/repo", "/repo/ollinone-backups"

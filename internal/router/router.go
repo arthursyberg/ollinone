@@ -392,8 +392,26 @@ func proxyRoute(id string, match obj, upstream string, setHeaders obj) obj {
 	return route
 }
 
-// RootCertificate reads only the public PEM root over the private admin socket.
+// RootCertificate reads only the public PEM root over the private admin
+// socket. Caddy replaces the admin API's server with every config it loads,
+// and can drop a request made right after, so it asks again for a moment.
 func (r *Router) RootCertificate(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for {
+		root, err := r.rootCertificate(ctx)
+		if err == nil {
+			return root, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (r *Router) rootCertificate(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://caddy-admin/pki/ca/local", nil)
 	if err != nil {
 		return "", err

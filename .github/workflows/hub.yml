@@ -32,8 +32,12 @@ jobs:
       - run: go test ./...
 
   integration:
-    name: Integration tests (Seam 1)
+    name: Integration tests (Seam 1, ${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +56,13 @@ jobs:
       - name: Ensure Chromium is installed for browser tests
         run: command -v google-chrome || command -v chromium || command -v chromium-browser || (sudo apt-get update && sudo apt-get install -y chromium-browser)
       - name: Seam 1 tests against real Docker, PostgreSQL and Caddy
-        run: go test -tags integration -timeout 30m -v -skip '^TestScopedHost' ./test/integration/...
+        # Each test runs in exactly one part: every third one of the list.
+        shell: bash
+        run: |
+          tests=$(go test -tags integration -list '^Test' ./test/integration/ | grep '^Test' | grep -v '^TestScopedHost' |
+            awk 'NR % 3 == ${{ matrix.part }} - 1' | paste -sd '|')
+          test -n "$tests"
+          go test -tags integration -timeout 30m -v -run "^($tests)\$" ./test/integration/
 
   scoped-host:
     name: Install alongside existing services (${{ matrix.distro }})

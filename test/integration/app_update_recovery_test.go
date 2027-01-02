@@ -241,7 +241,11 @@ func TestAHubThatStopsAfterAMigrationReversesItWhenItIsBack(t *testing.T) {
 	hub.WaitReady(t)
 	// Nobody does anything, and the App is back.
 	eventually(t, 2*time.Minute, "the App", func() string {
-		if r := c.DoURL(http.MethodGet, notesURL+"/notes", nil); r.StatusCode != http.StatusOK {
+		r, err := c.TryURL(notesURL + "/notes")
+		if err != nil {
+			return err.Error()
+		}
+		if r.StatusCode != http.StatusOK {
 			return r.Status
 		}
 		return ""
@@ -265,7 +269,11 @@ func TestAHubThatStopsAfterAMigrationReversesItWhenItIsBack(t *testing.T) {
 	hub.Compose(t, "start", "hub")
 	hub.WaitReady(t)
 	eventually(t, 2*time.Minute, "the App", func() string {
-		if r := c.DoURL(http.MethodGet, notesURL+"/notes", nil); r.StatusCode != http.StatusOK {
+		r, err := c.TryURL(notesURL + "/notes")
+		if err != nil {
+			return err.Error()
+		}
+		if r.StatusCode != http.StatusOK {
 			return r.Status
 		}
 		return ""
